@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from app.core.celery_app import celery_app
 from app.core.database import async_session_factory, engine
+from app.core.redis import close_redis
 from app.core.safe_http import (
     ProviderAuthError,
     ProviderRateLimitError,
@@ -74,6 +75,7 @@ async def _run_sync_async(
                 "conflicts_logged": run.conflicts_logged,
             }
     finally:
+        await close_redis()
         await engine.dispose()
 
 

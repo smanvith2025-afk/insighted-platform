@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -64,9 +65,15 @@ HARD_DIFFERENTIATOR_KEYS: frozenset[str] = frozenset(
 
 
 def sanitize_text(value: str, *, max_len: int = 500) -> str:
-    """Strip HTML tags/control chars and collapse whitespace for safe plain-text storage."""
-    cleaned = _HTML_TAG_RE.sub(" ", value)
-    cleaned = _CTRL_CHARS_RE.sub("", cleaned)
+    """Strip HTML tags and Unicode control/format chars, collapsing whitespace."""
+    cleaned = value
+    # Iteratively strip tags to prevent nested-tag smuggling (e.g. `<<b></b>b>`).
+    for _ in range(8):
+        updated = _HTML_TAG_RE.sub(" ", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = "".join(ch for ch in cleaned if unicodedata.category(ch) not in {"Cc", "Cf"})
     cleaned = _WS_RE.sub(" ", cleaned).strip()
     return cleaned[:max_len]
 

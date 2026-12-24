@@ -387,6 +387,145 @@ def test_partner_csv_leading_whitespace_formula_injection_b05() -> None:
         assert any("formula" in e.message.lower() for e in parsed.errors)
 
 
+def test_partner_csv_and_json_formula_bypass_hardening_b14() -> None:
+    # 1. HTML-tag, nested-tag, C0/C1 control, zero-width, BOM, bidi, and fullwidth NFKC prefixes
+    bypass_values = [
+        "<b></b>=CMD|'/C calc'!A0",
+        "<script></script>=1+1",
+        "<span>  +SUM(A1:A2)</span>",
+        "\x00=CMD|'/C calc'!A0",
+        "\x01=CMD|'/C calc'!A0",
+        "\x07+1",
+        "\x85@HYPERLINK(\"https://evil.example\")",
+        "\u200b=CMD|'/C calc'!A0",
+        "\u200c+1",
+        "\u2060-1",
+        "\u202e@A1",
+        "\ufeff=CMD|'/C calc'!A0",
+        "\uff1dCMD|'/C calc'!A0",
+        "\uff0b1+1",
+    ]
+    for bad in bypass_values:
+        # CSV path
+        csv_escaped = bad.replace('"', '""')
+        csv_bytes = f'external_item_id,raw_title\nSKU-1,"{csv_escaped}"\n'.encode()
+        res_csv = parse_partner_feed(csv_bytes, filename="bypass.csv", default_seller_name="Campus")
+        assert len(res_csv.items) == 0, f"CSV failed to reject: {bad!r}"
+        assert any("formula" in e.message.lower() for e in res_csv.errors), f"CSV missing error: {bad!r}"
+
+        # JSON path
+        json_bytes = json.dumps([{"external_item_id": "SKU-1", "raw_title": bad}]).encode("utf-8")
+        res_json = parse_partner_feed(json_bytes, filename="bypass.json", default_seller_name="Campus")
+        assert len(res_json.items) == 0, f"JSON failed to reject: {bad!r}"
+        assert any("formula" in e.message.lower() for e in res_json.errors), f"JSON missing error: {bad!r}"
+
+    # 2. Previously unchecked fields and arbitrary unmapped columns (CSV & JSON)
+    unchecked_cases = [
+        {"seller_domain": "=HYPERLINK(\"https://evil.example\")"},
+        {"region_code": "=1+1"},
+        {"currency": "+INR"},
+        {"notes": "<b></b>=CMD|calc"},
+        {"seller_name": "\u200b=CMD|seller"},
+        {"brand_name": "\x01@BRAND"},
+        {"category_slug": "\ufeff-cat"},
+        {"mpn": "\uff1dMPN1"},
+        {"model_number": "<span></span>+MOD1"},
+    ]
+    for extra in unchecked_cases:
+        row: dict[str, object] = {"external_item_id": "SKU-U", "raw_title": "Valid Title", **extra}
+        # JSON
+        res_j = parse_partner_feed(
+            json.dumps([row]).encode("utf-8"),
+            filename="u.json",
+            default_seller_name="Campus",
+        )
+        assert len(res_j.items) == 0, f"JSON unchecked field leaked: {extra!r}"
+        assert any("formula" in e.message.lower() for e in res_j.errors)
+        # CSV
+        headers = ",".join(row.keys())
+        vals = ",".join('"' + str(v).replace('"', '""') + '"' for v in row.values())
+        res_c = parse_partner_feed(f"{headers}\n{vals}\n".encode(), filename="u.csv", default_seller_name="Campus")
+        assert len(res_c.items) == 0, f"CSV unchecked field leaked: {extra!r}"
+        assert any("formula" in e.message.lower() for e in res_c.errors)
+
+    # 3. default_seller_name & default_seller_domain form parameters
+    good_csv = b"external_item_id,raw_title\nSKU-1,Arduino Uno R3\n"
+    res_ds = parse_partner_feed(good_csv, filename="ok.csv", default_seller_name="<b></b>=CMD|default")
+    assert len(res_ds.items) == 0 and any(e.field == "seller_name" for e in res_ds.errors)
+    res_dd = parse_partner_feed(
+        good_csv,
+        filename="ok.csv",
+        default_seller_name="Campus Store",
+        default_seller_domain="\u200b=evil.example",
+    )
+    assert len(res_dd.items) == 0 and any(e.field == "seller_domain" for e in res_dd.errors)
+
+    # 4. differentiators keys and nested values (CSV JSON-string & JSON dict)
+    bad_diffs_list: list[dict[str, object]] = [
+        {"ram_gb": "=CMD|calc"},
+        {"ram_gb": "<b></b>=1+1"},
+        {"=key": "safe"},
+        {"nested": {"inner": ["ok", "\u200b+SUM(A1:A2)"]}},
+        {"nested": {"@badkey": "ok"}},
+    ]
+    for bd in bad_diffs_list:
+        # JSON dict
+        j_bytes = json.dumps(
+            [{"external_item_id": "SKU-D", "raw_title": "Laptop", "differentiators": bd}]
+        ).encode("utf-8")
+        rj = parse_partner_feed(j_bytes, filename="d.json", default_seller_name="Campus")
+        assert len(rj.items) == 0, f"JSON differentiators leaked: {bd!r}"
+        assert any("formula" in e.message.lower() for e in rj.errors)
+        # CSV JSON-string
+        d_str = json.dumps(bd).replace('"', '""')
+        c_bytes = f'external_item_id,raw_title,differentiators\nSKU-D,Laptop,"{d_str}"\n'.encode()
+        rc = parse_partner_feed(c_bytes, filename="d.csv", default_seller_name="Campus")
+        assert len(rc.items) == 0, f"CSV differentiators leaked: {bd!r}"
+        assert any("formula" in e.message.lower() for e in rc.errors)
+
+    # 5. Invalid JSON-string differentiators in CSV are cleanly rejected
+    bad_json_diff = b'external_item_id,raw_title,differentiators\nSKU-BAD,Laptop,"{not-json}"\n'
+    r_bad_jd = parse_partner_feed(bad_json_diff, filename="bj.csv", default_seller_name="Campus")
+    assert len(r_bad_jd.items) == 0 and any(e.field == "differentiators" for e in r_bad_jd.errors)
+
+    # 6. Legitimate non-formula text (including inline HTML, symbols, hyphens) remains accepted
+    legit_rows = [
+        {
+            "external_item_id": "SKU-OK-1",
+            "raw_title": "Arduino Uno R3",
+            "mpn": "A000066",
+            "differentiators": {"voltage": "5V / 3.3V", "model": "Rev3"},
+        },
+        {
+            "external_item_id": "SKU-OK-2",
+            "raw_title": "<b>Breadboard</b>",
+            "mpn": "ESP32-WROOM-32E-N4",
+            "differentiators": {"ram_gb": "16GB", "voltage": "3.3V"},
+        },
+        {
+            "external_item_id": "SKU-OK-3",
+            "raw_title": "Fluke 117 True-RMS (CAT III 600V)",
+        },
+        {
+            "external_item_id": "SKU-OK-4",
+            "raw_title": "C++ Primer (5th Edition)",
+            "brand_name": "Addison-Wesley",
+            "notes": "5V / 3.3V Supply",
+        },
+    ]
+    res_legit = parse_partner_feed(
+        json.dumps(legit_rows).encode("utf-8"),
+        filename="legit.json",
+        default_seller_name="Campus Store",
+        default_seller_domain="store.campus.ac.in",
+    )
+    assert len(res_legit.errors) == 0
+    assert len(res_legit.items) == 4
+    assert res_legit.items[1].raw_title == "Breadboard"
+    assert res_legit.items[1].raw_payload_excerpt.get("raw_title") == "Breadboard"
+    assert res_legit.items[3].raw_title == "C++ Primer (5th Edition)"
+
+
 async def test_adapter_contract_fixes_b08() -> None:
     # 1. Digi-Key OAuth token skips Search rate_limit_hook, accurate quota_consumed & relative URL
     rl_calls = 0
