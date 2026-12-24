@@ -489,6 +489,7 @@ erDiagram
 
 - **`price_history` & `audit_logs`**: Ready for declarative monthly range partitioning on `observed_at` / `created_at` once row counts exceed ~10M rows.
 - **No Duplication**: Denormalized snapshot columns on `offers` reflect *only* the latest verified `price_history` observation per `(variant_id, seller_id)` for sub-10ms catalog reads; `price_history` remains the single source of truth.
+- **Phase 3 Checkpoint C Verification**: Full disposable-database round-trip (`upgrade head` 51 → `downgrade 20261224_0002` 49 → `downgrade 20261224_0001` 46 → `downgrade base` 0 → `upgrade head` 51) verified alongside `pg_trgm`, `btree_gist`, FKs, CHECKs, GIST exclusion, and idempotent sample seeding (`is_demo_seed=true`, `is_verified=false`).
 - **Retention**:
   - `id_verification_requests.ephemeral_object_key` deleted from encrypted object storage immediately after approval/rejection (max 7-day TTL safety sweep).
   - Deleted user accounts retain zero email/name/IP PII (GDPR/DPDP erasure compliance).

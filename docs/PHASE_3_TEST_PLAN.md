@@ -85,7 +85,8 @@
 | Test Area | Verification Method | Pass Criterion |
 |-----------|--------------------|----------------|
 | End-to-End S1 + S2 User Journey | `tests/test_phase3_integration.py` | Register → Login → OTP Verify → Onboarding (`PATCH /profile` valid S2 FKs) → `POST /checklist/sync` → Update checklist → Refresh token → Logout → Revoke verified → DPDP Erase |
-| Full Additive Migration Round-Trip | CLI on live PostgreSQL 16 | `alembic upgrade head` (51) → `alembic downgrade 20261224_0001` (46, Phase 2 intact!) → `alembic upgrade head` (51) |
+| Full Additive Migration Round-Trip | Disposable DB `insighted_migration_test` | `upgrade head` (51) → `downgrade 0002` (49) → `downgrade 0001` (46) → `downgrade base` (0) → `upgrade head` (51) + extensions/FK/CHECK/GIST/GIN & seed idempotency |
+| R-19 Rate-Limiter Fail-Closed | `tests/test_phase3_security_regression.py` | Staging/prod startup rejects `rate_limit_fail_closed=False` / `rate_limit_enabled=False`; simulated Redis outage returns `503` (`Retry-After: 30`) when fail-closed and fails open in local dev |
 | Phase 2 Regression Preservation | Existing `test_uuid7.py`, `test_health_and_modules.py`, `test_schema_and_celery.py` | 100% pass (table-count assertion updated to 51) |
 | OpenAPI Contract Check | Fetch `/openapi.json` | All S1/S2 routes documented with typed Pydantic request/response schemas |
 | Docker Stack & RAM Check | `docker compose ps` & `docker stats --no-stream` | All 6 containers running/healthy; total RAM `< 500 MiB` |

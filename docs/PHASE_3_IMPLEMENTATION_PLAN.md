@@ -1,7 +1,7 @@
 # InsightEd — Phase 3 Implementation Plan & Readiness Assessment
 
 **Scope**: S1 (`auth_profiles`) — Identity & Authentication + S2 (`academic`) — Academic Intelligence  
-**Status**: Planning & Readiness Assessment **COMPLETE** (zero application code written; awaiting human approval before creating the working branch and starting Checkpoint A)  
+**Status**: **COMPLETE — Checkpoints A (`9bfb35a`), B (`7b59edb`), and C (Integration, Regression & R-19 Safeguards) verified** on `feat/phase-3-identity-academic` (51 tables at revision `20261224_0003`). Phase 4 has NOT started.  
 **Baseline Commit**: `main` @ `3fffa3e`  
 **Planned Working Branch**: `feat/phase-3-identity-academic` (branched cleanly from `3fffa3e` upon approval)
 

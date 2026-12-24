@@ -31,7 +31,7 @@
   - `Authorization: Bearer <short-lived-jwt-15m>`
   - Rotating refresh token in `HttpOnly; Secure; SameSite=Lax` cookie (`POST /auth/refresh`).
 - **RBAC Roles**: `student`, `verified_student`, `senior_contributor`, `college_admin`, `platform_admin`.
-- **Rate Limit Headers**: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After` (429).
+- **Rate Limit Headers**: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After` (`429`). In staging/production (`RATE_LIMIT_FAIL_CLOSED=true` enforced by startup validator), Redis unavailability returns `503 Service Unavailable` with `Retry-After: 30` (`R-19`).
 - **Idempotency**: Mutating endpoints supporting retries (bookings, pledges, listing creation, verification submit) accept `Idempotency-Key` header.
 
 ---

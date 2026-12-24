@@ -44,11 +44,13 @@ flowchart TB
 
 - **Password Hashing**: `Argon2id` (`argon2-cffi`, memory-hard OWASP-recommended parameters). Minimum 10-char password check against common breached passwords.
 - **Session Management**:
-  - Access JWT: 15-minute TTL, asymmetric/RS256 or strong 256-bit secret HS256 rotated via config, contains `sub`, `role`, `ver`, `jti`.
-  - Refresh Token: 14-day TTL stored hashed in DB/Redis, delivered exclusively via `HttpOnly; Secure; SameSite=Lax` cookie, rotated on every use with reuse-detection revoking the entire token family.
+  - Access JWT: 15-minute TTL held **strictly in memory** inside the frontend `AuthProvider` (zero `localStorage`/`sessionStorage`), signed HS256 (`sub`, `role`, `email`, `typ="access"`, `iss="insighted-api"`, `jti`).
+  - Refresh Token: 14-day TTL CSPRNG opaque token stored exclusively as SHA-256 hash in PostgreSQL (`auth_refresh_tokens`), delivered via `HttpOnly; SameSite=Lax; Path=/api/v1/auth` cookie (`Secure` enforced outside `development`/`test`). Rotated on every use with token-family replay detection revoking *only* the compromised `family_id`.
+- **Dual CSRF Protection**: Cookie-authenticated auth mutations (`/auth/refresh`, `/auth/logout`) require **both** `Origin`/`Referer` matching `CORS_ORIGINS` **and** constant-time double-submit `X-CSRF-Token` header matching `insighted_csrf` cookie. `GET /api/v1/auth/csrf` (`no-store`, CORS-restricted) re-syncs the CSRF token in memory after SPA reload.
+- **Rate Limiting (`R-19`)**: Redis 7 sliding-window limiter (`app/core/rate_limit.py`). Startup config validation **forbids** `RATE_LIMIT_ENABLED=false` or `RATE_LIMIT_FAIL_CLOSED=false` outside `development`/`test`. Staging/production fail closed (`HTTP 503` + `Retry-After: 30`) on Redis outage; local dev/test permits fail-open resilience with `rate_limit_redis_unavailable` warning logs. Production deployment requires Redis Sentinel / managed HA, alerting on `rate_limit_redis_unavailable`, and edge/WAF rate limiting.
 - **In-House Student Verification Security**:
-  - **Tier 1 (`.ac.in`/`.edu.in` Email OTP)**: CSPRNG 6-digit OTP stored as SHA-256 hash, 10-min TTL, max 5 attempts, max 3 requests/hour.
-  - **Tier 2 (Moderated College ID Upload)**: Validates MIME type & magic bytes (JPEG/PNG/PDF, max 5 MB), strips EXIF metadata, stores encrypted at rest (AES-256/SSE-KMS) in private non-public bucket, served to admins strictly via 60-second signed URLs, **permanently deleted immediately upon approval/rejection** (with automated 7-day sweep backup). Database retains only `verification_status`, `college_id`, salted `id_hash` (preventing duplicate reuse), and `expires_at`.
+  - **Tier 1 (`.ac.in`/`.edu.in` Email OTP)**: CSPRNG 6-digit OTP stored as SHA-256 hash in `email_verification_challenges`, 10-min TTL, max 5 attempts, max 3 requests/hour.
+  - **Tier 2 (Moderated College ID Upload)**: Validates size (`<= 5 MB`), declared MIME type, and actual JPEG/PNG/PDF magic bytes; encrypts with **AES-256-GCM** (`ID_ENCRYPTION_KEY`, fresh 12-byte random nonce) onto private non-webroot Docker volume (`0700`/`0600`); streamed to authorized admins in memory with `Cache-Control: no-store` (audit-logged); **permanently deleted immediately upon approval/rejection** (with daily Celery Beat 7-day fallback sweep). Database retains only `verification_status`, `college_id`, salted `id_hash`, and `expires_at`.
 
 ---
 

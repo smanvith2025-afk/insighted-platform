@@ -3,8 +3,8 @@
 Covers **all 50 core characteristics (#1–#50)** across Modules 1–5 and **all 10 mandatory ecosystem capabilities (#51–#60)** in Module 6.  
 Every single feature maps to one of the **13 logical backend services**, a **target implementation phase (3–10)**, and defines all 8 required specification fields.
 
-**Status Key**: `Planned` (Phase 0/1 spec complete; zero code implemented yet) | `Checkpoint A Ready` (S1 identity/verification implemented & verified) | `Checkpoint B Ready` (S2 academic catalogue/checklists implemented & verified with clearly labeled demo archetypes; cross-module S8/S10 integrations pending later phases).  
-**Phase 3 Checkpoint B Update**: S2 (`academic`) is implemented & verified on `feat/phase-3-identity-academic` (Migration `20261224_0003`, **51 tables**), seeding 3 clearly labeled unverified Indian engineering college archetypes (`is_demo_seed=true`, `is_verified=false`) plus default degrees, academic years, 8 branches, and semesters `1..10`. Features `#2`, `#3`, `#5` updated to `Checkpoint B Ready`.  
+**Status Key**: `Planned` (Phase 0/1 spec complete; zero code implemented yet) | `Checkpoint A Ready` (S1 identity/verification) | `Phase 3 Complete` (S1 + S2 implemented, integration-tested & verified in Checkpoint C; Phase 4+ integrations pending).  
+**Phase 3 Checkpoint C Update**: Full 15-step S1+S2 student journey, checklist evolution & persistence, cross-college/horizontal/vertical security regression suite, R-19 fail-closed production rate-limiting safeguards, and disposable DB migration round-trip (`51 -> 49 -> 46 -> 0 -> 51`) verified on `feat/phase-3-identity-academic` (Migration `20261224_0003`, **51 tables**). Features `#2`, `#3`, `#5` updated to `Phase 3 Complete` (S2 scope complete; S8/S10 enhancements remain in Phases 4/7).  
 **Service Key**: S1 Auth & Profiles | S2 Academic Curriculum | S3 Product Discovery | S4 Seller & Price Intel | S5 Review Intel | S6 Product Specs | S7 Compatibility | S8 Recommendation & Ranking | S9 AI Assistant | S10 Budget Planning | S11 Student Marketplace | S12 Notifications | S13 Analytics & Explainability.
 
 ---
@@ -14,10 +14,10 @@ Every single feature maps to one of the **13 logical backend services**, a **tar
 | ID | Feature | Module | Primary Service | Secondary Services | Target Phase | Status |
 |----|---------|--------|-----------------|--------------------|--------------|--------|
 | 1 | AI-powered engineering resource finder | M1 | S3 | S8, S9 | Phase 7 | Planned |
-| 2 | Course-wise equipment recommendations | M1 | S2 | S8 | Phase 3 | Checkpoint B Ready |
-| 3 | Branch-specific resource suggestions | M1 | S2 | S3 | Phase 3 | Checkpoint B Ready |
+| 2 | Course-wise equipment recommendations | M1 | S2 | S8 | Phase 3 | Phase 3 Complete |
+| 3 | Branch-specific resource suggestions | M1 | S2 | S3 | Phase 3 | Phase 3 Complete |
 | 4 | Budget-based product recommendations | M1 | S8 | S10, S4 | Phase 7 | Planned |
-| 5 | Semester-wise equipment checklist | M1 | S2 | S10 | Phase 3 | Checkpoint B Ready |
+| 5 | Semester-wise equipment checklist | M1 | S2 | S10 | Phase 3 | Phase 3 Complete |
 | 6 | Subject-wise textbook finder | M1 | S3 | S2, S4 | Phase 4 | Planned |
 | 7 | Laptop and PC recommendations | M1 | S8 | S6, S7 | Phase 7 | Planned |
 | 8 | Scientific calculator finder | M1 | S3 | S6, S2 | Phase 4 | Planned |

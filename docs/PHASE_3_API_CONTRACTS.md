@@ -18,8 +18,9 @@ All endpoints adhere to the existing Phase 2 conventions:
 |--------|------|------|------------|--------|-------------|
 | `POST` | `/auth/register` | Public | 5 / 15m / IP | `201` | Create `student` account; requires `dpdp_consent: true`; ignores/rejects `role` |
 | `POST` | `/auth/login` | Public | 10 / 15m / IP+email | `200` | Verify credentials (timing-safe dummy Argon2 on unknown email); issue access JWT + `HttpOnly` refresh cookie |
-| `POST` | `/auth/refresh` | Cookie + `Origin` | 20 / 5m / IP | `200` | Rotate refresh token; **if revoked token reused, revoke entire `family_id` & return `401`** |
-| `POST` | `/auth/logout` | Cookie / Bearer | 20 / 5m / IP | `204` | Revoke active refresh session & clear cookie |
+| `POST` | `/auth/refresh` | Cookie + Dual CSRF | 20 / 5m / IP | `200` | Rotate refresh token; **if revoked token reused, revoke entire `family_id` & return `401`** (requires `Origin` + `X-CSRF-Token`) |
+| `GET` | `/auth/csrf` | Public (CORS-restricted) | — | `200` | Return active double-submit CSRF cookie value (`Cache-Control: no-store`) for cross-port SPA reload sync |
+| `POST` | `/auth/logout` | Cookie + Dual CSRF | 20 / 5m / IP | `204` | Revoke active refresh session & clear cookies (`Origin` + `X-CSRF-Token`) |
 | `POST` | `/auth/logout-all` | Bearer | 10 / 5m / User | `204` | Revoke all refresh token families for current user |
 | `GET` | `/auth/me` | Bearer | 60 / min / User | `200` | Return authenticated user identity (`id`, `email`, `full_name`, `role`, `verification_status`, `onboarding_completed`) |
 | `GET` | `/auth/sessions` | Bearer | 30 / min / User | `200` | List active non-revoked refresh sessions (sanitized: `id`, `user_agent`, `created_at`, `expires_at`, `is_current`) |
@@ -122,3 +123,4 @@ All write endpoints require `role IN ('college_admin', 'platform_admin')` (`coll
 | `422` | `validation-error` | Pydantic v2 validation failure or rejected unexpected fields (`extra="forbid"`) |
 | `423` | `account-locked` | Temporary brute-force login lockout active |
 | `429` | `rate-limited` | Redis sliding-window rate limit exceeded (includes `Retry-After`) |
+| `503` | `http-503` | Staging/production fail-closed rate limiter (`R-19`) when Redis is unreachable (`Retry-After: 30`) |

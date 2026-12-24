@@ -64,6 +64,8 @@ def test_production_settings_validator_forbids_insecure_defaults() -> None:
         jwt_secret_key=good_jwt,
         hash_salt=good_salt,
         id_encryption_key=good_key,
+        rate_limit_enabled=True,
+        rate_limit_fail_closed=True,
     )
     assert ok.is_dev_or_test is False
 

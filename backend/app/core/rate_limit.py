@@ -1,13 +1,14 @@
 """Redis 7 sliding-window rate limiter dependency returning RFC 7807 HTTP 429.
 
-Production remediation note (tracked in docs/RISK_REGISTER.md as R-19):
-In local development/testing this limiter fails open with a warning log if Redis is
-unreachable so transient container restarts do not cause total outages. Before staging
-or production launch, sensitive auth/verification routes MUST adopt:
-  1. Configurable fail-closed mode (`RATE_LIMIT_FAIL_CLOSED=true` in prod) on /auth/* & /verification/*.
-  2. Redis Sentinel / managed HA deployment.
-  3. Bounded in-process token-bucket fallback for non-auth routes during brief outages.
-  4. Alerting on `rate_limit_redis_unavailable` warning spikes.
+R-19 Safeguard:
+- In staging/production (`APP_ENV` outside `development`/`test`), startup config
+  validation enforces both `RATE_LIMIT_ENABLED=true` and `RATE_LIMIT_FAIL_CLOSED=true`.
+  Any Redis outage raises HTTP 503 with `Retry-After: 30` instead of failing open.
+- In local `development`/`test`, `RATE_LIMIT_FAIL_CLOSED=false` allows transient
+  container restarts to fail open with a structured `rate_limit_redis_unavailable`
+  warning log.
+- Production HA deployment still requires Redis Sentinel / managed HA, alerting on
+  `rate_limit_redis_unavailable` log events, and edge/WAF rate limiting (R-19).
 """
 
 from __future__ import annotations
@@ -35,10 +36,17 @@ async def enforce_rate_limit(
     limit: int,
     window_seconds: int,
     response: Response | None = None,
+    fail_closed_on_outage: bool | None = None,
 ) -> None:
     """Apply a Redis sliding-window rate limit using a sorted set."""
     if not settings.rate_limit_enabled:
         return
+
+    should_fail_closed = (
+        fail_closed_on_outage
+        if fail_closed_on_outage is not None
+        else (not settings.is_dev_or_test) or settings.rate_limit_fail_closed
+    )
 
     hashed_id = salted_hash(identifier)[:32]
     key = f"rl:{scope}:{hashed_id}"
@@ -56,7 +64,18 @@ async def enforce_rate_limit(
         results = await pipe.execute()
         current_count = int(results[1]) + 1
     except Exception as exc:
-        logger.warning("rate_limit_redis_unavailable", scope=scope, error=type(exc).__name__)
+        logger.warning(
+            "rate_limit_redis_unavailable",
+            scope=scope,
+            error=type(exc).__name__,
+            fail_closed=should_fail_closed,
+        )
+        if should_fail_closed:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service temporarily unavailable. Please try again shortly.",
+                headers={"Retry-After": "30"},
+            ) from exc
         return
 
     remaining = max(0, limit - current_count)
@@ -81,6 +100,8 @@ def rate_limit_ip(
     scope: str,
     limit: int,
     window_seconds: int,
+    *,
+    fail_closed_on_outage: bool | None = None,
 ) -> Callable[[Request, Response], Coroutine[Any, Any, None]]:
     """FastAPI dependency rate-limiting requests by client IP address."""
 
@@ -92,6 +113,7 @@ def rate_limit_ip(
             limit=limit,
             window_seconds=window_seconds,
             response=response,
+            fail_closed_on_outage=fail_closed_on_outage,
         )
 
     return _dependency

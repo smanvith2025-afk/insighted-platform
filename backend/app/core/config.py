@@ -42,6 +42,7 @@ class Settings(BaseSettings):
 
     # Auth lockout & rate limiting
     rate_limit_enabled: bool = True
+    rate_limit_fail_closed: bool = False
     login_lockout_threshold: int = Field(default=5, ge=1, le=20)
     login_lockout_minutes: int = Field(default=15, ge=1, le=120)
     password_reset_expire_minutes: int = Field(default=30, ge=5, le=120)
@@ -127,6 +128,14 @@ class Settings(BaseSettings):
                 raise ValueError("HASH_SALT must be customized outside development/test")
             if not self.id_encryption_key:
                 raise ValueError("ID_ENCRYPTION_KEY is required outside development/test")
+            if not self.rate_limit_enabled:
+                raise ValueError(
+                    "RATE_LIMIT_ENABLED must be true outside development/test environments"
+                )
+            if not self.rate_limit_fail_closed:
+                raise ValueError(
+                    "RATE_LIMIT_FAIL_CLOSED must be true outside development/test environments"
+                )
         return self
 
     @property
