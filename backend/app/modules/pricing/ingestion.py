@@ -5,7 +5,10 @@ Phase 4B Invariants:
   `evaluate_candidate_match`, `compute_sku_fingerprint`).
 - NEVER auto-merges probable, ambiguous, conflicting, or insufficient-evidence items.
 - Preserves original `raw_payload_hash` and admin decisions on idempotent replay.
-- Records `SourceProvenance` for every non-dry-run ingested item.
+- Bibliographic metadata sources (e.g. Open Library) record `SourceProvenance` ONLY —
+  never creating commercial `sellers` or `seller_product_mappings` rows (B-08).
+- Unchanged replays do NOT create orphaned `SourceProvenance` rows (B-09).
+- `dry_run=True` accurately detects existing mappings/provenance with ZERO DB writes (B-09).
 - ZERO fabricated `offers`, `price_history`, sellers, shipping, or specs rows created in 4B.
 """
 
@@ -18,7 +21,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,7 +36,7 @@ from app.modules.discovery.identity import (
     sanitize_text,
 )
 from app.modules.discovery.models import SellerProductMapping
-from app.modules.pricing.models import OfferConflictLog, ProviderConfig
+from app.modules.pricing.models import OfferConflictLog, ProviderConfig, Seller
 from app.modules.pricing.providers.base import RawProviderItem
 from app.modules.specifications.models import SourceProvenance
 
@@ -109,6 +112,118 @@ def _build_signals_with_provenance(
     return signals
 
 
+async def _find_seller_readonly(
+    db: AsyncSession,
+    *,
+    name: str,
+    seller_type: str,
+) -> Seller | None:
+    return (
+        await db.execute(
+            select(Seller).where(
+                func.lower(Seller.name) == name.strip().lower(),
+                Seller.seller_type == seller_type,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def _find_provenance_readonly(
+    db: AsyncSession,
+    *,
+    provider_name: str,
+    external_ref: str,
+) -> SourceProvenance | None:
+    return (
+        await db.execute(
+            select(SourceProvenance)
+            .where(
+                SourceProvenance.provider_name == provider_name,
+                SourceProvenance.external_ref == external_ref,
+            )
+            .order_by(SourceProvenance.fetched_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _ingest_bibliographic_item(
+    db: AsyncSession,
+    *,
+    provider: ProviderConfig,
+    item: RawProviderItem,
+    candidate: Any,
+    hard_ids: list[str],
+    computed_fp: str | None,
+    dry_run: bool,
+) -> IngestedItemResult:
+    """Ingest bibliographic metadata (Open Library) WITHOUT creating commercial `sellers` rows (B-08)."""
+    ext_ref = item.external_item_id.strip()
+    existing_prov = await _find_provenance_readonly(db, provider_name=provider.provider_key, external_ref=ext_ref)
+    if existing_prov is not None:
+        return IngestedItemResult(
+            classification="idempotent_replay",
+            match_status="exact_match" if (existing_prov.confidence or 0) >= 1 else "insufficient_evidence",
+            mapping_id=None,
+            provenance_id=existing_prov.id,
+            canonical_variant_id=None,
+            candidate_variant_id=None,
+            idempotent_replay=True,
+            conflict_logged=False,
+            conflict_log_id=None,
+        )
+
+    snapshots = await discovery_repo.load_existing_variant_snapshots(
+        db,
+        category_slug=candidate.category_slug,
+        brand_name=candidate.brand_name,
+        hard_ids=hard_ids,
+        sku_fingerprint=computed_fp,
+    )
+    decision = evaluate_candidate_match(candidate, snapshots)
+    if dry_run:
+        return IngestedItemResult(
+            classification=decision.classification,
+            match_status=decision.mapping_status,
+            mapping_id=None,
+            provenance_id=None,
+            canonical_variant_id=uuid.UUID(decision.canonical_variant_id)
+            if decision.canonical_variant_id
+            else None,
+            candidate_variant_id=uuid.UUID(decision.candidate_variant_id)
+            if decision.candidate_variant_id
+            else None,
+            idempotent_replay=False,
+            conflict_logged=bool(decision.conflicts),
+            conflict_log_id=None,
+        )
+
+    prov = SourceProvenance(
+        source_type=provider.source_type,
+        provider_name=provider.provider_key,
+        external_ref=ext_ref,
+        source_url=item.external_url,
+        fetched_at=item.retrieved_at,
+        normalization_version="v1",
+        confidence=decision.confidence,
+        http_status=item.http_status,
+        provider_request_id=item.provider_request_id,
+    )
+    db.add(prov)
+    await db.flush()
+    return IngestedItemResult(
+        classification=decision.classification,
+        match_status=decision.mapping_status,
+        mapping_id=None,
+        provenance_id=prov.id,
+        canonical_variant_id=uuid.UUID(decision.canonical_variant_id) if decision.canonical_variant_id else None,
+        candidate_variant_id=uuid.UUID(decision.candidate_variant_id) if decision.candidate_variant_id else None,
+        idempotent_replay=False,
+        conflict_logged=bool(decision.conflicts),
+        conflict_log_id=None,
+    )
+
+
 async def ingest_provider_item(
     db: AsyncSession,
     *,
@@ -130,6 +245,32 @@ async def ingest_provider_item(
         region_code=item.region_code,
         differentiators=item.differentiators,
     )
+    hard_ids = [i for i in [candidate.isbn13, candidate.mpn, candidate.gtin, candidate.model_number] if i]
+    primary_id = candidate.isbn13 or candidate.mpn or candidate.model_number or candidate.gtin
+    computed_fp = (
+        compute_sku_fingerprint(
+            category_family=candidate.category_slug or "general",
+            brand_name=candidate.brand_name,
+            primary_id=primary_id,
+            differentiators=candidate.differentiators,
+            region_code=candidate.region_code,
+        )
+        if primary_id
+        else None
+    )
+
+    # Bibliographic metadata sources never enter the commercial `sellers` table (B-08).
+    if item.source_kind == "bibliographic_metadata" or provider.source_type == "open_library":
+        return await _ingest_bibliographic_item(
+            db,
+            provider=provider,
+            item=item,
+            candidate=candidate,
+            hard_ids=hard_ids,
+            computed_fp=computed_fp,
+            dry_run=dry_run,
+        )
+
     raw_identifiers: dict[str, Any] = {
         "mpn": candidate.mpn,
         "isbn13": candidate.isbn13,
@@ -142,22 +283,32 @@ async def ingest_provider_item(
     }
     payload_hash = item.raw_payload_hash
     now = datetime.now(UTC)
+    clean_seller_name = sanitize_text(item.seller_name, max_len=180)
+    ext_item_id = item.external_item_id.strip()
 
-    # Dry-run: evaluate identity strictly read-only without mutating sellers, provenance, or mappings.
+    # Dry-run: strictly read-only, accurately detects existing mappings as replays (B-09).
     if dry_run:
-        hard_ids = [i for i in [candidate.isbn13, candidate.mpn, candidate.gtin, candidate.model_number] if i]
-        primary_id = candidate.isbn13 or candidate.mpn or candidate.model_number or candidate.gtin
-        computed_fp = (
-            compute_sku_fingerprint(
-                category_family=candidate.category_slug or "general",
-                brand_name=candidate.brand_name,
-                primary_id=primary_id,
-                differentiators=candidate.differentiators,
-                region_code=candidate.region_code,
+        existing_seller = await _find_seller_readonly(db, name=clean_seller_name, seller_type=item.seller_type)
+        if existing_seller is not None:
+            existing_map = await discovery_repo.get_mapping_by_external_key(
+                db,
+                provider_config_id=provider.id,
+                seller_id=existing_seller.id,
+                external_item_id=ext_item_id,
             )
-            if primary_id
-            else None
-        )
+            if existing_map is not None:
+                return IngestedItemResult(
+                    classification="idempotent_replay",
+                    match_status=existing_map.match_status,
+                    mapping_id=existing_map.id,
+                    provenance_id=None,
+                    canonical_variant_id=existing_map.canonical_variant_id,
+                    candidate_variant_id=existing_map.candidate_variant_id,
+                    idempotent_replay=True,
+                    conflict_logged=(existing_map.raw_payload_hash != payload_hash),
+                    conflict_log_id=None,
+                )
+
         snapshots = await discovery_repo.load_existing_variant_snapshots(
             db,
             category_slug=candidate.category_slug,
@@ -184,112 +335,147 @@ async def ingest_provider_item(
 
     seller = await discovery_repo.get_or_create_seller(
         db,
-        name=sanitize_text(item.seller_name, max_len=180),
+        name=clean_seller_name,
         seller_type=item.seller_type,
         domain=sanitize_text(item.seller_domain, max_len=180) if item.seller_domain else None,
     )
 
-    async def _handle_replay(
-        existing: SellerProductMapping,
-        prov_id: uuid.UUID,
-    ) -> IngestedItemResult:
+    async def _handle_replay(existing: SellerProductMapping) -> IngestedItemResult:
         existing.last_seen_at = now
         conflict_logged = False
         conflict_log_id: uuid.UUID | None = None
-        if existing.raw_payload_hash != payload_hash:
-            target_vid = existing.canonical_variant_id or existing.candidate_variant_id
-            conflicts_found: list[dict[str, str]] = []
-            if target_vid is not None:
-                target_ctx = await discovery_repo.get_variant_with_product_context(db, target_vid)
-                if target_ctx is not None:
-                    t_var, t_prod, t_cat, t_brand = target_ctx
-                    t_snap = ExistingVariantSnapshot(
-                        variant_id=str(t_var.id),
-                        product_id=str(t_prod.id),
-                        product_title=t_prod.title,
-                        category_slug=t_cat.slug,
-                        brand_name=t_brand.name if t_brand else None,
-                        sku_fingerprint=t_var.sku_fingerprint,
-                        mpn_or_isbn=t_var.mpn_or_isbn,
-                        gtin=t_var.gtin,
-                        model_number=t_var.model_number,
-                        region_code=t_var.region_code,
-                        differentiators=dict(t_var.differentiators or {}),
-                    )
-                    re_eval = evaluate_candidate_match(candidate, [t_snap])
-                    conflicts_found = re_eval.conflicts
-                    if conflicts_found:
-                        prior_conflicts = (
-                            (
-                                await db.execute(
-                                    select(OfferConflictLog).where(
-                                        OfferConflictLog.variant_id == target_vid,
-                                        OfferConflictLog.conflict_type == "identity_conflict",
-                                        OfferConflictLog.resolved_status == "pending_review",
-                                    )
+        prov_id_out: uuid.UUID | None = None
+
+        # Unchanged replay: do NOT insert an orphaned SourceProvenance row (B-09).
+        if existing.raw_payload_hash == payload_hash:
+            stored_prov = (existing.match_signals or {}).get("provenance", {}).get("source_provenance_id")
+            if isinstance(stored_prov, str):
+                try:
+                    prov_id_out = uuid.UUID(stored_prov)
+                except ValueError:
+                    prov_id_out = None
+            await db.flush()
+            return IngestedItemResult(
+                classification="idempotent_replay",
+                match_status=existing.match_status,
+                mapping_id=existing.id,
+                provenance_id=prov_id_out,
+                canonical_variant_id=existing.canonical_variant_id,
+                candidate_variant_id=existing.candidate_variant_id,
+                idempotent_replay=True,
+                conflict_logged=False,
+                conflict_log_id=None,
+            )
+
+        # Payload hash drifted: create provenance row linked to AuditLog / OfferConflictLog.
+        drift_prov = SourceProvenance(
+            source_type=provider.source_type,
+            provider_name=provider.provider_key,
+            external_ref=ext_item_id,
+            source_url=item.external_url,
+            fetched_at=item.retrieved_at,
+            normalization_version="v1",
+            confidence=existing.match_confidence,
+            http_status=item.http_status,
+            provider_request_id=item.provider_request_id,
+        )
+        db.add(drift_prov)
+        await db.flush()
+        prov_id_out = drift_prov.id
+
+        target_vid = existing.canonical_variant_id or existing.candidate_variant_id
+        conflicts_found: list[dict[str, str]] = []
+        if target_vid is not None:
+            target_ctx = await discovery_repo.get_variant_with_product_context(db, target_vid)
+            if target_ctx is not None:
+                t_var, t_prod, t_cat, t_brand = target_ctx
+                t_snap = ExistingVariantSnapshot(
+                    variant_id=str(t_var.id),
+                    product_id=str(t_prod.id),
+                    product_title=t_prod.title,
+                    category_slug=t_cat.slug,
+                    brand_name=t_brand.name if t_brand else None,
+                    sku_fingerprint=t_var.sku_fingerprint,
+                    mpn_or_isbn=t_var.mpn_or_isbn,
+                    gtin=t_var.gtin,
+                    model_number=t_var.model_number,
+                    region_code=t_var.region_code,
+                    differentiators=dict(t_var.differentiators or {}),
+                )
+                re_eval = evaluate_candidate_match(candidate, [t_snap])
+                conflicts_found = re_eval.conflicts
+                if conflicts_found:
+                    prior_conflicts = (
+                        (
+                            await db.execute(
+                                select(OfferConflictLog).where(
+                                    OfferConflictLog.variant_id == target_vid,
+                                    OfferConflictLog.conflict_type == "identity_conflict",
+                                    OfferConflictLog.resolved_status == "pending_review",
                                 )
                             )
-                            .scalars()
-                            .all()
                         )
-                        match_prev = next(
-                            (
-                                c
-                                for c in prior_conflicts
-                                if (c.value_b or {}).get("incoming_hash") == payload_hash
-                                and (c.value_b or {}).get("mapping_id") == str(existing.id)
-                            ),
-                            None,
+                        .scalars()
+                        .all()
+                    )
+                    match_prev = next(
+                        (
+                            c
+                            for c in prior_conflicts
+                            if (c.value_b or {}).get("incoming_hash") == payload_hash
+                            and (c.value_b or {}).get("mapping_id") == str(existing.id)
+                        ),
+                        None,
+                    )
+                    if match_prev is not None:
+                        conflict_log_id = match_prev.id
+                    else:
+                        conflict = OfferConflictLog(
+                            variant_id=target_vid,
+                            conflict_type="identity_conflict",
+                            source_b_provenance_id=drift_prov.id,
+                            value_a={
+                                "external_item_id": existing.external_item_id,
+                                "original_payload_hash": existing.raw_payload_hash,
+                                "original_identifiers": dict(existing.raw_identifiers or {}),
+                            },
+                            value_b={
+                                "mapping_id": str(existing.id),
+                                "incoming_hash": payload_hash,
+                                "incoming_identifiers": raw_identifiers,
+                                "conflicts": conflicts_found,
+                            },
+                            resolution_rule="preserve_existing_binding_quarantine_diff",
+                            resolved_status="pending_review",
                         )
-                        if match_prev is not None:
-                            conflict_log_id = match_prev.id
-                        else:
-                            conflict = OfferConflictLog(
-                                variant_id=target_vid,
-                                conflict_type="identity_conflict",
-                                source_b_provenance_id=prov_id,
-                                value_a={
-                                    "external_item_id": existing.external_item_id,
-                                    "original_payload_hash": existing.raw_payload_hash,
-                                    "original_identifiers": dict(existing.raw_identifiers or {}),
-                                },
-                                value_b={
-                                    "mapping_id": str(existing.id),
-                                    "incoming_hash": payload_hash,
-                                    "incoming_identifiers": raw_identifiers,
-                                    "conflicts": conflicts_found,
-                                },
-                                resolution_rule="preserve_existing_binding_quarantine_diff",
-                                resolved_status="pending_review",
-                            )
-                            db.add(conflict)
-                            await db.flush()
-                            conflict_logged = True
-                            conflict_log_id = conflict.id
-            db.add(
-                AuditLog(
-                    actor_user_id=actor_user_id,
-                    action="identity.replay_payload_changed",
-                    resource_type="seller_product_mapping",
-                    resource_id=str(existing.id),
-                    ip_hash=hash_ip(client_ip),
-                    metadata_json={
-                        "provider_key": provider.provider_key,
-                        "previous_hash": existing.raw_payload_hash,
-                        "incoming_hash": payload_hash,
-                        "source_provenance_id": str(prov_id),
-                        "match_status": existing.match_status,
-                        "conflict_logged": conflict_logged,
-                        "conflict_log_id": str(conflict_log_id) if conflict_log_id else None,
-                    },
-                )
+                        db.add(conflict)
+                        await db.flush()
+                        conflict_logged = True
+                        conflict_log_id = conflict.id
+        db.add(
+            AuditLog(
+                actor_user_id=actor_user_id,
+                action="identity.replay_payload_changed",
+                resource_type="seller_product_mapping",
+                resource_id=str(existing.id),
+                ip_hash=hash_ip(client_ip),
+                metadata_json={
+                    "provider_key": provider.provider_key,
+                    "previous_hash": existing.raw_payload_hash,
+                    "incoming_hash": payload_hash,
+                    "source_provenance_id": str(drift_prov.id),
+                    "match_status": existing.match_status,
+                    "conflict_logged": conflict_logged,
+                    "conflict_log_id": str(conflict_log_id) if conflict_log_id else None,
+                },
             )
+        )
         await db.flush()
         return IngestedItemResult(
             classification="idempotent_replay",
             match_status=existing.match_status,
             mapping_id=existing.id,
-            provenance_id=prov_id,
+            provenance_id=prov_id_out,
             canonical_variant_id=existing.canonical_variant_id,
             candidate_variant_id=existing.candidate_variant_id,
             idempotent_replay=True,
@@ -301,38 +487,10 @@ async def ingest_provider_item(
         db,
         provider_config_id=provider.id,
         seller_id=seller.id,
-        external_item_id=item.external_item_id.strip(),
+        external_item_id=ext_item_id,
     )
-
-    hard_ids = [i for i in [candidate.isbn13, candidate.mpn, candidate.gtin, candidate.model_number] if i]
-    primary_id = candidate.isbn13 or candidate.mpn or candidate.model_number or candidate.gtin
-    computed_fp = (
-        compute_sku_fingerprint(
-            category_family=candidate.category_slug or "general",
-            brand_name=candidate.brand_name,
-            primary_id=primary_id,
-            differentiators=candidate.differentiators,
-            region_code=candidate.region_code,
-        )
-        if primary_id
-        else None
-    )
-
     if existing is not None:
-        prov = SourceProvenance(
-            source_type=provider.source_type,
-            provider_name=provider.provider_key,
-            external_ref=item.external_item_id.strip(),
-            source_url=item.external_url,
-            fetched_at=item.retrieved_at,
-            normalization_version="v1",
-            confidence=existing.match_confidence,
-            http_status=item.http_status,
-            provider_request_id=item.provider_request_id,
-        )
-        db.add(prov)
-        await db.flush()
-        return await _handle_replay(existing, prov.id)
+        return await _handle_replay(existing)
 
     snapshots = await discovery_repo.load_existing_variant_snapshots(
         db,
@@ -346,7 +504,7 @@ async def ingest_provider_item(
     prov = SourceProvenance(
         source_type=provider.source_type,
         provider_name=provider.provider_key,
-        external_ref=item.external_item_id.strip(),
+        external_ref=ext_item_id,
         source_url=item.external_url,
         fetched_at=item.retrieved_at,
         normalization_version="v1",
@@ -360,7 +518,7 @@ async def ingest_provider_item(
     mapping = SellerProductMapping(
         provider_config_id=provider.id,
         seller_id=seller.id,
-        external_item_id=item.external_item_id.strip(),
+        external_item_id=ext_item_id,
         external_url=item.external_url,
         external_url_hash=_canonical_url_hash(item.external_url),
         canonical_variant_id=uuid.UUID(decision.canonical_variant_id) if decision.canonical_variant_id else None,
@@ -384,10 +542,13 @@ async def ingest_provider_item(
             db,
             provider_config_id=provider.id,
             seller_id=seller.id,
-            external_item_id=item.external_item_id.strip(),
+            external_item_id=ext_item_id,
         )
         if concurrent is not None:
-            return await _handle_replay(concurrent, prov.id)
+            # Remove unused speculative provenance row if concurrent winner already exists.
+            await db.delete(prov)
+            await db.flush()
+            return await _handle_replay(concurrent)
         raise
 
     conflict_logged = False

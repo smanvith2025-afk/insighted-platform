@@ -1,6 +1,6 @@
 # InsightEd — Phase 4 Security, Privacy & Compliance Review
 
-**Document Status**: Checkpoint 4B Security Controls Implemented (`ADR-020`: `SafeHttpClient`, DNS pinning, redirect validation, secret scrubbing, partner CSV safety); `R-19` Remains **HIGH**  
+**Document Status**: Checkpoint 4B Implemented & Audit-Remediated (`B-01`–`B-13`: `httpcore` translation, `certifi` bundle, redirect SSRF logging, recursive container secret redaction, atomic Redis Lua quota + `SET NX` probe lock, leading-whitespace CSV formula rejection, disabled Tier-3 stub lock); `R-19` Remains **HIGH**  
 **Date**: `2026-12-24`  
 **Preserved Baseline**: Phase 3 Argon2id auth, short-lived JWT + opaque hashed refresh rotation, dual CSRF protection, RBAC, DPDP erasure, AES-256-GCM ephemeral ID storage, and **`R-19` retained as HIGH**.
 

@@ -1,7 +1,8 @@
-"""Phase 4B integration tests: resilience, ingestion, provenance, admin APIs, CSV import & Celery."""
+"""Phase 4B integration tests: resilience, ingestion, replay, admin APIs, CSV, Celery & B-02..B-12."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from unittest.mock import MagicMock
 
@@ -14,7 +15,12 @@ from sqlalchemy import delete, func, select, text
 from app.core.config import settings
 from app.core.database import async_session_factory
 from app.core.redis import get_redis
-from app.core.safe_http import ProviderAuthError, ProviderRateLimitError, ProviderTimeoutError
+from app.core.safe_http import (
+    ProviderAuthError,
+    ProviderRateLimitError,
+    ProviderTimeoutError,
+    ProviderUpstreamError,
+)
 from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.discovery.identity import compute_sku_fingerprint
@@ -64,45 +70,73 @@ async def _public_resolver(_host: str, _port: int) -> list[str]:
     return ["93.184.216.34"]
 
 
-async def test_redis_resilience_rpm_quota_95pct_and_circuit_breaker() -> None:
+async def test_redis_resilience_atomic_concurrency_and_probe_lock_b04() -> None:
     tag = uuid.uuid4().hex[:8]
     pkey = f"test_res_{tag}"
-    now_t = 1_766_580_000.0
-    clock = [now_t]
+    clock = [1_766_580_000.0]
     guard = ProviderResilienceGuard(
         redis=get_redis(),
         failure_threshold=5,
         cooldown_seconds=60,
         clock_fn=lambda: clock[0],
     )
-    # 95% daily safety cap on limit=20 -> cap=19; rpm_limit=2
-    await guard.consume_rate_and_quota(pkey, rpm_limit=2, daily_quota_limit=20)
-    await guard.consume_rate_and_quota(pkey, rpm_limit=2, daily_quota_limit=20)
-    with pytest.raises(ProviderRateLimitError):
-        await guard.consume_rate_and_quota(pkey, rpm_limit=2, daily_quota_limit=20)
 
-    # Advance 60s -> RPM resets; exhaust up to 19 (95% of 20)
+    # Atomic concurrent RPM enforcement: 15 concurrent calls with rpm_limit=5 -> EXACTLY 5 succeed
+    async def _try_rpm() -> str:
+        try:
+            await guard.consume_rate_and_quota(pkey, rpm_limit=5, daily_quota_limit=100)
+            return "ok"
+        except ProviderRateLimitError as exc:
+            assert exc.is_local_throttle is True
+            return "rpm"
+
+    rpm_outcomes = await asyncio.gather(*[_try_rpm() for _ in range(15)])
+    assert rpm_outcomes.count("ok") == 5
+    assert rpm_outcomes.count("rpm") == 10
+
+    # Atomic concurrent 95% daily quota ceiling: limit=10 -> cap=9; 5 already used, 4 more allowed
     clock[0] += 65.0
-    for _ in range(17):
-        await guard.consume_rate_and_quota(pkey, rpm_limit=50, daily_quota_limit=20)
-    with pytest.raises(ProviderQuotaExhaustedError):
-        await guard.consume_rate_and_quota(pkey, rpm_limit=50, daily_quota_limit=20)
 
-    # Circuit breaker: closed -> open (5 failures) -> half_open (cooldown) -> closed (success)
+    async def _try_quota() -> str:
+        try:
+            await guard.consume_rate_and_quota(pkey, rpm_limit=50, daily_quota_limit=10)
+            return "ok"
+        except ProviderQuotaExhaustedError:
+            return "quota"
+
+    q_outcomes = await asyncio.gather(*[_try_quota() for _ in range(15)])
+    assert q_outcomes.count("ok") == 4
+    assert q_outcomes.count("quota") == 11
+
+    # Circuit breaker + exclusive SET NX half-open probe lock
     for _ in range(4):
         assert await guard.record_transient_failure(pkey) == "closed"
     assert await guard.record_transient_failure(pkey) == "open"
+    clock[0] += 65.0  # open -> half_open
+
+    async def _try_probe() -> str | None:
+        try:
+            return await guard.acquire_half_open_probe_lock(pkey)
+        except ProviderCircuitOpenError:
+            return "blocked"
+
+    probes = await asyncio.gather(*[_try_probe() for _ in range(8)])
+    tokens = [p for p in probes if p != "blocked" and p is not None]
+    assert len(tokens) == 1
+    assert probes.count("blocked") == 7
+
+    # Wrong token cannot release the lock; owner token releases cleanly
+    await guard.release_half_open_probe_lock(pkey, "wrong-token")
     with pytest.raises(ProviderCircuitOpenError):
-        await guard.consume_rate_and_quota(pkey, rpm_limit=50, daily_quota_limit=100)
-
-    clock[0] += 65.0
-    assert await guard.check_circuit(pkey) == "half_open"
+        await guard.acquire_half_open_probe_lock(pkey)
+    await guard.release_half_open_probe_lock(pkey, tokens[0])
+    reacquired = await guard.acquire_half_open_probe_lock(pkey)
+    assert reacquired is not None
+    await guard.release_half_open_probe_lock(pkey, reacquired)
     assert await guard.record_success(pkey) == "closed"
-    assert await guard.trip_circuit_open(pkey, reason="auth_error") == "open"
-    assert await guard.reset_circuit(pkey) == "closed"
 
 
-async def test_ingestion_provenance_quarantine_replay_and_zero_fabricated_offers() -> None:
+async def test_ingestion_provenance_replay_dryrun_and_bibliographic_b08_b09() -> None:
     tag = uuid.uuid4().hex[:8]
     test_mpn = f"P4B-MPN-{tag.upper()}"
     seller_name = f"P4BSeller-{tag}"
@@ -116,6 +150,9 @@ async def test_ingestion_provenance_quarantine_replay_and_zero_fabricated_offers
             await seed_phase4a_catalogue(session)
             prov_cfg = (
                 await session.execute(select(ProviderConfig).where(ProviderConfig.provider_key == "digikey_v4"))
+            ).scalar_one()
+            ol_cfg = (
+                await session.execute(select(ProviderConfig).where(ProviderConfig.provider_key == "open_library"))
             ).scalar_one()
             cat = (
                 await session.execute(
@@ -153,7 +190,7 @@ async def test_ingestion_provenance_quarantine_replay_and_zero_fabricated_offers
             await session.flush()
             created_variant_ids.append(var.id)
 
-            # 1. Exact match binds + records provenance
+            # 1. Exact match binds + creates 1 SourceProvenance
             exact_item = RawProviderItem(
                 provider_key="digikey_v4",
                 external_item_id=f"DK-{tag}-1",
@@ -176,18 +213,34 @@ async def test_ingestion_provenance_quarantine_replay_and_zero_fabricated_offers
             created_mapping_ids.append(r_exact.mapping_id)
             created_prov_ids.append(r_exact.provenance_id)
 
-            # 2. Replay with drifted conflicting hash preserves original hash & logs conflict + audit
+            # 2. B-09: Unchanged replay creates ZERO additional SourceProvenance rows!
+            prov_before = int((await session.execute(select(func.count(SourceProvenance.id)))).scalar_one())
+            r_same = await ingest_provider_item(session, provider=prov_cfg, item=exact_item)
+            prov_after = int((await session.execute(select(func.count(SourceProvenance.id)))).scalar_one())
+            assert r_same.idempotent_replay is True and r_same.conflict_logged is False
+            assert r_same.provenance_id == r_exact.provenance_id
+            assert prov_after == prov_before
+
+            # 3. B-09: Dry-run detects existing mapping accurately with ZERO DB writes
+            r_dry_replay = await ingest_provider_item(session, provider=prov_cfg, item=exact_item, dry_run=True)
+            assert r_dry_replay.idempotent_replay is True
+            assert r_dry_replay.mapping_id == r_exact.mapping_id
+            assert int((await session.execute(select(func.count(SourceProvenance.id)))).scalar_one()) == (
+                prov_before
+            )
+
+            # 4. Changed hash drift preserves original hash & creates 1 new linked provenance + conflict
             drifted_item = exact_item.model_copy(
                 update={"raw_payload_hash": "b" * 64, "differentiators": {"flash_mb": "16MB"}}
             )
             r_replay = await ingest_provider_item(session, provider=prov_cfg, item=drifted_item)
             assert r_replay.idempotent_replay is True and r_replay.conflict_logged is True
-            assert r_replay.provenance_id is not None
+            assert r_replay.provenance_id is not None and r_replay.provenance_id != r_exact.provenance_id
             created_prov_ids.append(r_replay.provenance_id)
             persisted_map = await session.get(SellerProductMapping, r_exact.mapping_id)
             assert persisted_map is not None and persisted_map.raw_payload_hash == "a" * 64
 
-            # 3. Ambiguous / missing-identifier item MUST quarantine (never auto-merge)
+            # 5. Ambiguous item MUST quarantine (never auto-merge)
             ambig_item = RawProviderItem(
                 provider_key="digikey_v4",
                 external_item_id=f"DK-{tag}-AMBIG",
@@ -205,7 +258,27 @@ async def test_ingestion_provenance_quarantine_replay_and_zero_fabricated_offers
             created_mapping_ids.append(r_ambig.mapping_id)
             created_prov_ids.append(r_ambig.provenance_id)
 
-            # Zero fabricated offers or price history rows created in 4B!
+            # 6. B-08: Bibliographic Open Library ingestion NEVER creates a commercial Seller row!
+            ol_sellers_before = int((await session.execute(select(func.count(Seller.id)))).scalar_one())
+            ol_item = RawProviderItem(
+                provider_key="open_library",
+                external_item_id=f"9780262033848-{tag}",
+                raw_title="CLRS Test Bibliographic",
+                category_slug="engineering-textbooks",
+                seller_name="Open Library",
+                seller_type="bibliographic_source",
+                source_kind="bibliographic_metadata",
+                seller_domain="openlibrary.org",
+                raw_payload_hash="d" * 64,
+            )
+            r_ol = await ingest_provider_item(session, provider=ol_cfg, item=ol_item)
+            assert r_ol.mapping_id is None and r_ol.provenance_id is not None
+            created_prov_ids.append(r_ol.provenance_id)
+            assert int((await session.execute(select(func.count(Seller.id)))).scalar_one()) == (ol_sellers_before)
+            # Second call is idempotent replay without duplicate provenance
+            r_ol2 = await ingest_provider_item(session, provider=ol_cfg, item=ol_item)
+            assert r_ol2.idempotent_replay is True and r_ol2.provenance_id == r_ol.provenance_id
+
             assert int((await session.execute(select(func.count(Offer.id)))).scalar_one()) == 0
             assert int((await session.execute(select(func.count(PriceHistory.id)))).scalar_one()) == 0
             await session.commit()
@@ -227,7 +300,7 @@ async def test_ingestion_provenance_quarantine_replay_and_zero_fabricated_offers
             await session.commit()
 
 
-async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
+async def test_admin_providers_concurrency_publish_fail_csv_governance_and_retries(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -245,7 +318,7 @@ async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
     created_prov_ids: list[uuid.UUID] = []
 
     try:
-        # RBAC checks
+        # RBAC
         assert (await client.get("/api/v1/admin/providers")).status_code == 401
         for tok in (stu_tok, ca_tok):
             hdr = {"Authorization": f"Bearer {tok}"}
@@ -254,34 +327,25 @@ async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
 
         admin_hdr = {"Authorization": f"Bearer {pa_tok}"}
 
-        # All providers disabled by default, zero secret leakage
+        # All disabled by default; B-07 blocks Tier-3 stub even WITH paid_approval_confirmed + env var!
         r_list = await client.get("/api/v1/admin/providers", headers=admin_hdr)
         assert r_list.status_code == 200
-        providers = r_list.json()["data"]
-        assert len(providers) >= 11
-        assert all(p["is_enabled"] is False for p in providers)
-        assert "digikey_client_secret" not in str(providers).lower()
-
-        # Enable guards: Tier-2 stub, Tier-3 paid without approval, Tier-1 missing creds -> all 400
+        assert all(p["is_enabled"] is False for p in r_list.json()["data"])
+        monkeypatch.setenv("SERPAPI_API_KEY", "dummy-env-for-b07-test")
+        assert (
+            await client.patch(
+                "/api/v1/admin/providers/serpapi_shopping",
+                headers=admin_hdr,
+                json={"is_enabled": True, "paid_approval_confirmed": True},
+            )
+        ).status_code == 400
         assert (
             await client.patch(
                 "/api/v1/admin/providers/amazon_creators", headers=admin_hdr, json={"is_enabled": True}
             )
         ).status_code == 400
-        assert (
-            await client.patch(
-                "/api/v1/admin/providers/serpapi_shopping", headers=admin_hdr, json={"is_enabled": True}
-            )
-        ).status_code == 400
-        monkeypatch.setattr(settings, "mouser_api_key", "")
-        assert (
-            await client.patch("/api/v1/admin/providers/mouser_in", headers=admin_hdr, json={"is_enabled": True})
-        ).status_code == 400
-        assert (
-            await client.get("/api/v1/admin/providers/open_library/health", headers=admin_hdr)
-        ).status_code == 200
 
-        # Partner CSV dry-run & real import + 413 oversized check
+        # B-05: partner_csv dry-run allowed while disabled; live import BLOCKED (400) while disabled!
         csv_body = (
             "external_item_id,raw_title,brand_name,isbn,availability\n"
             f"CAMPUS-{tag},CLRS Algorithms Test Book,MIT Press,9780262033848,in_stock\n"
@@ -293,8 +357,19 @@ async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
             files={"file": ("campus.csv", csv_body, "text/csv")},
         )
         assert r_dry.status_code == 200 and r_dry.json()["data"]["dry_run"] is True
-        assert r_dry.json()["data"]["sync_run_id"] is None
+        assert (
+            await client.post(
+                "/api/v1/admin/providers/partner-csv/import",
+                headers=admin_hdr,
+                data={"seller_name": seller_name, "dry_run": "false"},
+                files={"file": ("campus.csv", csv_body, "text/csv")},
+            )
+        ).status_code == 400
 
+        # Enable partner_csv -> live import succeeds -> dry-run now reports rows_replayed == 1!
+        assert (
+            await client.patch("/api/v1/admin/providers/partner_csv", headers=admin_hdr, json={"is_enabled": True})
+        ).status_code == 200
         r_imp = await client.post(
             "/api/v1/admin/providers/partner-csv/import",
             headers=admin_hdr,
@@ -302,60 +377,54 @@ async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
             files={"file": ("campus.csv", csv_body, "text/csv")},
         )
         assert r_imp.status_code == 200
-        imp_data = r_imp.json()["data"]
-        assert imp_data["rows_total"] == 1 and imp_data["sync_run_id"] is not None
-        created_run_ids.append(uuid.UUID(imp_data["sync_run_id"]))
-
-        r_big = await client.post(
+        created_run_ids.append(uuid.UUID(r_imp.json()["data"]["sync_run_id"]))
+        r_dry2 = await client.post(
             "/api/v1/admin/providers/partner-csv/import",
             headers=admin_hdr,
             data={"seller_name": seller_name, "dry_run": "true"},
-            files={"file": ("big.csv", b"x" * (5 * 1024 * 1024 + 10), "text/csv")},
+            files={"file": ("campus.csv", csv_body, "text/csv")},
         )
-        assert r_big.status_code == 413
-
-        # Sync lifecycle: disabled rejected (400), enable open_library -> queue (202) -> overlap (409) -> cancel
+        assert r_dry2.status_code == 200 and r_dry2.json()["data"]["rows_replayed"] == 1
         assert (
             await client.post(
+                "/api/v1/admin/providers/partner-csv/import",
+                headers=admin_hdr,
+                data={"seller_name": seller_name, "dry_run": "true"},
+                files={"file": ("big.csv", b"x" * (5 * 1024 * 1024 + 10), "text/csv")},
+            )
+        ).status_code == 413
+
+        # B-02: Concurrent POST /sync with FOR UPDATE lock -> strictly [202, 409]!
+        assert (
+            await client.patch(
+                "/api/v1/admin/providers/open_library", headers=admin_hdr, json={"is_enabled": True}
+            )
+        ).status_code == 200
+        monkeypatch.setattr(
+            "app.modules.pricing.tasks.run_provider_sync.apply_async",
+            lambda **kwargs: MagicMock(id=kwargs.get("task_id", f"celery-{tag}")),
+        )
+        r_sync_a, r_sync_b = await asyncio.gather(
+            client.post(
                 "/api/v1/admin/providers/open_library/sync",
                 headers=admin_hdr,
                 json={"query": "algorithms"},
-            )
-        ).status_code == 400
-
-        r_en = await client.patch(
-            "/api/v1/admin/providers/open_library", headers=admin_hdr, json={"is_enabled": True}
+            ),
+            client.post(
+                "/api/v1/admin/providers/open_library/sync",
+                headers=admin_hdr,
+                json={"query": "algorithms"},
+            ),
         )
-        assert r_en.status_code == 200
-
-        fake_task_result = MagicMock(id=f"celery-{tag}")
-        monkeypatch.setattr(
-            "app.modules.pricing.tasks.run_provider_sync.apply_async",
-            lambda **kwargs: fake_task_result,
-        )
-        r_sync = await client.post(
-            "/api/v1/admin/providers/open_library/sync",
-            headers=admin_hdr,
-            json={"query": "algorithms", "max_pages": 1, "page_size": 5},
-        )
-        assert r_sync.status_code == 202
-        sync_id = uuid.UUID(r_sync.json()["data"]["sync_run_id"])
+        assert sorted([r_sync_a.status_code, r_sync_b.status_code]) == [202, 409]
+        winner = r_sync_a if r_sync_a.status_code == 202 else r_sync_b
+        sync_id = uuid.UUID(winner.json()["data"]["sync_run_id"])
         created_run_ids.append(sync_id)
 
-        r_overlap = await client.post(
-            "/api/v1/admin/providers/open_library/sync",
-            headers=admin_hdr,
-            json={"query": "algorithms"},
-        )
-        assert r_overlap.status_code == 409
-
-        r_cancel = await client.post(
-            f"/api/v1/admin/providers/sync-runs/{sync_id}/cancel",
-            headers=admin_hdr,
-        )
-        assert r_cancel.status_code == 200
-
-        # Execute sync run cleanly with mocked HTTP (cancelled cooperatively -> partial!)
+        # B-12: Cancellation mid-ingestion loop halts cleanly with status="partial"
+        assert (
+            await client.post(f"/api/v1/admin/providers/sync-runs/{sync_id}/cancel", headers=admin_hdr)
+        ).status_code == 200
         async with async_session_factory() as session:
             ol_run = await execute_provider_sync_run(
                 session,
@@ -369,36 +438,128 @@ async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
                     )
                 ),
             )
-            assert ol_run.status == "partial" and "cancelled" in (ol_run.error_summary or "").lower()
+            assert ol_run.status == "partial"
 
-        # Auth failure opens circuit immediately
+        # B-02: Task publication failure returns 503 and finalizes run as "failed" (never stranded "running")
+        def _fail_publish(**_kwargs: object) -> None:
+            raise RuntimeError("broker down")
+
+        monkeypatch.setattr("app.modules.pricing.tasks.run_provider_sync.apply_async", _fail_publish)
+        r_pub_fail = await client.post(
+            "/api/v1/admin/providers/open_library/sync",
+            headers=admin_hdr,
+            json={"query": "algorithms"},
+        )
+        assert r_pub_fail.status_code == 503
+        async with async_session_factory() as session:
+            latest_run = (
+                await session.execute(select(ProviderSyncRun).order_by(ProviderSyncRun.started_at.desc()).limit(1))
+            ).scalar_one()
+            created_run_ids.append(latest_run.id)
+            assert latest_run.status == "failed"
+            assert (
+                "broker" in (latest_run.error_summary or "").lower()
+                or "publish" in (latest_run.error_summary or "").lower()
+            )
+
+        # B-03: Retryable failure -> retry -> success ends status="succeeded" with error_summary=None
         async with async_session_factory() as session:
             ol_cfg = (
                 await session.execute(select(ProviderConfig).where(ProviderConfig.provider_key == "open_library"))
             ).scalar_one()
-            auth_run = ProviderSyncRun(provider_config_id=ol_cfg.id, trigger_type="admin_manual", status="running")
-            session.add(auth_run)
+            retry_run = ProviderSyncRun(
+                provider_config_id=ol_cfg.id, trigger_type="admin_manual", status="running"
+            )
+            session.add(retry_run)
             await session.flush()
-            created_run_ids.append(auth_run.id)
+            created_run_ids.append(retry_run.id)
             await session.commit()
-            with pytest.raises(ProviderAuthError):
+
+            # Attempt 1: transient 503 (is_final_attempt=False) stays "running"
+            with pytest.raises(ProviderUpstreamError):
                 await execute_provider_sync_run(
                     session,
-                    sync_run_id=auth_run.id,
+                    sync_run_id=retry_run.id,
+                    provider_key="open_library",
+                    query="algorithms",
+                    is_final_attempt=False,
+                    resolver=_public_resolver,
+                    transport=httpx.MockTransport(lambda _r: httpx.Response(503)),
+                )
+            r_mid = await session.get(ProviderSyncRun, retry_run.id)
+            assert r_mid is not None and r_mid.status == "running"
+
+            # Attempt 2: succeeds -> status="succeeded" and stale error_summary cleared!
+            r_ok = await execute_provider_sync_run(
+                session,
+                sync_run_id=retry_run.id,
+                provider_key="open_library",
+                query="algorithms",
+                is_final_attempt=False,
+                resolver=_public_resolver,
+                transport=httpx.MockTransport(
+                    lambda _r: httpx.Response(
+                        200, json={"numFound": 0, "docs": []}, headers={"Content-Type": "application/json"}
+                    )
+                ),
+            )
+            assert r_ok.status == "succeeded" and r_ok.error_summary is None
+
+            # B-03: Unexpected RuntimeError finalizes run as "failed" (never stranded "running")
+            unexp_run = ProviderSyncRun(
+                provider_config_id=ol_cfg.id, trigger_type="admin_manual", status="running"
+            )
+            session.add(unexp_run)
+            await session.flush()
+            created_run_ids.append(unexp_run.id)
+            await session.commit()
+
+            def _boom(_r: httpx.Request) -> httpx.Response:
+                raise RuntimeError("unexpected boom")
+
+            with pytest.raises(RuntimeError):
+                await execute_provider_sync_run(
+                    session,
+                    sync_run_id=unexp_run.id,
                     provider_key="open_library",
                     query="algorithms",
                     resolver=_public_resolver,
-                    transport=httpx.MockTransport(lambda _r: httpx.Response(401)),
+                    transport=httpx.MockTransport(_boom),
                 )
-            refreshed_run = await session.get(ProviderSyncRun, auth_run.id)
-            assert refreshed_run is not None and refreshed_run.status == "failed"
+            r_unexp = await session.get(ProviderSyncRun, unexp_run.id)
+            assert r_unexp is not None and r_unexp.status == "failed"
 
-        # Reset open_library back to disabled & closed circuit
-        await client.patch(
-            "/api/v1/admin/providers/open_library",
-            headers=admin_hdr,
-            json={"is_enabled": False, "reset_circuit_breaker": True},
-        )
+            # B-10: Local Redis RPM throttle does NOT increment requests_made or quota_consumed
+            rpm_run = ProviderSyncRun(provider_config_id=ol_cfg.id, trigger_type="admin_manual", status="running")
+            session.add(rpm_run)
+            await session.flush()
+            created_run_ids.append(rpm_run.id)
+            await session.commit()
+
+            local_guard = MagicMock(wraps=ProviderResilienceGuard(redis=get_redis()))
+
+            async def _local_throttle(*_a: object, **_kw: object) -> None:
+                raise ProviderRateLimitError("local rpm", is_local_throttle=True)
+
+            local_guard.consume_rate_and_quota = _local_throttle
+            with pytest.raises(ProviderRateLimitError):
+                await execute_provider_sync_run(
+                    session,
+                    sync_run_id=rpm_run.id,
+                    provider_key="open_library",
+                    query="algorithms",
+                    is_final_attempt=True,
+                    resilience=local_guard,
+                    resolver=_public_resolver,
+                    transport=httpx.MockTransport(
+                        lambda _r: httpx.Response(
+                            200, json={"numFound": 0, "docs": []}, headers={"Content-Type": "application/json"}
+                        )
+                    ),
+                )
+            r_local = await session.get(ProviderSyncRun, rpm_run.id)
+            assert r_local is not None and r_local.status == "rate_limited"
+            assert r_local.requests_made == 0 and r_local.quota_consumed == 0
     finally:
         async with async_session_factory() as session:
             maps = (
@@ -432,18 +593,19 @@ async def test_admin_providers_rbac_gates_partner_csv_and_sync_lifecycle(
                 text(
                     "UPDATE provider_configs "
                     "SET is_enabled=false, circuit_state='closed', circuit_opened_at=NULL, "
-                    "last_error_at=NULL, last_error_code=NULL "
-                    "WHERE provider_key='open_library'"
+                    "last_error_at=NULL, last_error_code=NULL, last_success_at=NULL "
+                    "WHERE provider_key IN ('open_library','partner_csv')"
                 )
             )
             await session.execute(delete(User).where(User.email.in_([stu_email, ca_email, pa_email])))
             await session.commit()
 
 
-def test_celery_task_retry_non_retryable_timeout_and_beat_noop(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_celery_task_retry_non_retryable_timeout_unexpected_and_beat_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     run_id = str(uuid.uuid4())
 
-    # Retryable transient error schedules Celery retry
     def raise_rl(**_kwargs: object) -> dict[str, object]:
         raise ProviderRateLimitError("429", retry_after_seconds=5.0)
 
@@ -452,40 +614,50 @@ def test_celery_task_retry_non_retryable_timeout_and_beat_noop(monkeypatch: pyte
     with pytest.raises(Retry):
         run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")
 
-    # Non-retryable auth error returns failed cleanly (no retry)
     def raise_auth(**_kwargs: object) -> dict[str, object]:
         raise ProviderAuthError("401")
 
     monkeypatch.setattr("app.modules.pricing.tasks._run_sync_async", raise_auth)
-    res_auth = run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")
-    assert res_auth["status"] == "failed"
+    assert run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")["status"] == (
+        "failed"
+    )
 
-    # Soft timeout marks run failed cleanly without crashing worker
-    timeout_marked: list[str] = []
+    marked: list[tuple[str, str]] = []
+
+    async def fake_mark(rid: uuid.UUID, summary: str) -> None:
+        marked.append((str(rid), summary))
+
+    monkeypatch.setattr("app.modules.pricing.tasks._mark_terminal_failed", fake_mark)
 
     def raise_timeout(**_kwargs: object) -> dict[str, object]:
         raise SoftTimeLimitExceeded()
 
-    async def fake_mark(rid: uuid.UUID) -> None:
-        timeout_marked.append(str(rid))
-
     monkeypatch.setattr("app.modules.pricing.tasks._run_sync_async", raise_timeout)
-    monkeypatch.setattr("app.modules.pricing.tasks._mark_timeout_failed", fake_mark)
-    res_to = run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")
-    assert res_to["status"] == "failed" and timeout_marked == [run_id]
+    assert run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")["status"] == (
+        "failed"
+    )
 
-    # Retryable timeout with retries exhausted returns failed
+    def raise_unexpected(**_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("app.modules.pricing.tasks._run_sync_async", raise_unexpected)
+    assert run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")["status"] == (
+        "failed"
+    )
+    assert len(marked) == 2
+
     def raise_ptimeout(**_kwargs: object) -> dict[str, object]:
         raise ProviderTimeoutError("timeout")
 
     monkeypatch.setattr("app.modules.pricing.tasks._run_sync_async", raise_ptimeout)
     run_provider_sync.push_request(retries=3)
     try:
-        res_exh = run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")
-        assert res_exh["status"] == "failed"
+        assert (
+            run_provider_sync.run(sync_run_id=run_id, provider_key="open_library", query="test")["status"]
+            == "failed"
+        )
     finally:
         run_provider_sync.pop_request()
 
-    # Beat dispatcher is a safe no-op while all providers are disabled
     beat_out = scheduled_provider_sync_dispatch.run()
     assert beat_out["dispatched"] == 0

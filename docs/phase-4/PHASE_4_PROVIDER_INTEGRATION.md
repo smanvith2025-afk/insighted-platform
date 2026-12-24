@@ -129,10 +129,16 @@ flowchart LR
 
 ### 4.3 Celery Queue Isolation & Beat Schedule
 Dedicated queue `pricing_sync` keeps slow external HTTP syncs isolated from S1/S2 email/cleanup tasks:
-- **Every 15 min**: `sweep_expired_offers` (pure DB SQL — transitions offers past `expires_at` to `is_active=false`, recomputes `freshness_tier`, zero external API cost).
-- **Every 30 min**: `evaluate_price_alerts` (pure DB SQL on newly updated `live` / verified recent offers; triggers cooldown-gated notifications).
-- **Twice daily (off-peak IST)**: `sync_tier_b_watchlisted` (refreshes top watchlisted/alerted variants within remaining daily quota reserve).
-- **Weekly**: `sync_tier_c_catalog` (gentle incremental sweep of remaining active catalog variants).
+- **Implemented in Phase 4B**:
+  - `run_provider_sync` (on-demand admin sync on `pricing_sync`, `soft_time_limit=120s`, `time_limit=150s`, retries only on transient errors with `is_final_attempt` finalization).
+  - **Hourly (minute `:15`)**: `scheduled_provider_sync_dispatch` (safe no-op returning `dispatched: 0` while all providers remain disabled).
+- **Deferred to Phase 4C (NOT implemented in Phase 4B)**:
+  - **Every 15 min**: `sweep_expired_offers` (pure DB SQL — transitions offers past `expires_at` to `is_active=false`, recomputes `freshness_tier`).
+  - **Every 30 min**: `evaluate_price_alerts` (pure DB SQL on newly updated `live` / verified recent offers).
+  - **Twice daily (off-peak IST)**: `sync_tier_b_watchlisted`.
+  - **Weekly**: `sync_tier_c_catalog`.
+
+> **Cancellation & Worker-Crash Limitation**: Cooperative cancellation (`prov:sync_cancel:{sync_run_id}`) is checked between pages/identifier calls and during per-item ingestion loops. Hard `SIGKILL` / OOM worker crashes leave the last `status='running'` row until a future stale-run reaper (planned for Phase 4C/10) or manual admin cleanup resets it.
 
 ### 4.4 Outage & Graceful Degradation
 - **One provider down**: Circuit breaker isolates only that `provider_key`; all other providers continue normally.

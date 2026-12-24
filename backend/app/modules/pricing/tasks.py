@@ -50,6 +50,7 @@ async def _run_sync_async(
     identifiers: list[tuple[str, str]] | None,
     max_pages: int,
     page_size: int,
+    is_final_attempt: bool,
 ) -> dict[str, Any]:
     try:
         async with async_session_factory() as session:
@@ -61,6 +62,7 @@ async def _run_sync_async(
                 identifiers=identifiers,
                 max_pages=max_pages,
                 page_size=page_size,
+                is_final_attempt=is_final_attempt,
             )
             return {
                 "sync_run_id": str(run.id),
@@ -75,14 +77,14 @@ async def _run_sync_async(
         await engine.dispose()
 
 
-async def _mark_timeout_failed(sync_run_id: uuid.UUID) -> None:
+async def _mark_terminal_failed(sync_run_id: uuid.UUID, summary: str) -> None:
     try:
         async with async_session_factory() as session:
             run = await session.get(ProviderSyncRun, sync_run_id)
             if run is not None and run.status == "running":
                 run.status = "failed"
                 run.finished_at = datetime.now(UTC)
-                run.error_summary = "Sync exceeded soft time limit."
+                run.error_summary = summary[:490]
                 await session.commit()
     finally:
         await engine.dispose()
@@ -108,6 +110,7 @@ def run_provider_sync(
     """Execute one provider sync batch with strict retry policy and safe timeout handling."""
     run_uuid = uuid.UUID(sync_run_id)
     id_tuples = [(pair[0], pair[1]) for pair in (identifiers or []) if len(pair) == 2]
+    is_final_attempt = self.request.retries >= self.max_retries
     try:
         return asyncio.run(
             _run_sync_async(
@@ -117,10 +120,11 @@ def run_provider_sync(
                 identifiers=id_tuples or None,
                 max_pages=max_pages,
                 page_size=page_size,
+                is_final_attempt=is_final_attempt,
             )
         )
     except SoftTimeLimitExceeded:
-        asyncio.run(_mark_timeout_failed(run_uuid))
+        asyncio.run(_mark_terminal_failed(run_uuid, "Sync exceeded soft time limit."))
         logger.warning("provider_sync_soft_timeout", provider_key=provider_key, sync_run_id=sync_run_id)
         return {"sync_run_id": sync_run_id, "provider_key": provider_key, "status": "failed"}
     except (
@@ -141,7 +145,7 @@ def run_provider_sync(
     except (ProviderRateLimitError, ProviderTimeoutError, ProviderUpstreamError) as exc:
         if isinstance(exc, ProviderUpstreamError) and not exc.retryable:
             return {"sync_run_id": sync_run_id, "provider_key": provider_key, "status": "failed"}
-        if self.request.retries >= self.max_retries:
+        if is_final_attempt:
             logger.warning(
                 "provider_sync_retries_exhausted",
                 provider_key=provider_key,
@@ -151,6 +155,15 @@ def run_provider_sync(
             return {"sync_run_id": sync_run_id, "provider_key": provider_key, "status": "failed"}
         countdown = _compute_retry_countdown(self.request.retries, exc)
         raise self.retry(exc=exc, countdown=countdown) from exc
+    except Exception as exc:
+        asyncio.run(_mark_terminal_failed(run_uuid, f"Unexpected worker error: {type(exc).__name__}"))
+        logger.warning(
+            "provider_sync_unexpected_failure",
+            provider_key=provider_key,
+            sync_run_id=sync_run_id,
+            error_type=type(exc).__name__,
+        )
+        return {"sync_run_id": sync_run_id, "provider_key": provider_key, "status": "failed"}
 
 
 async def _dispatch_scheduled_async() -> dict[str, Any]:

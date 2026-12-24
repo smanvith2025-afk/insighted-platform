@@ -12,6 +12,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.ids import new_uuid7
 from app.core.logging import scrub_text_secrets, scrub_url_secrets
 from app.core.safe_http import (
     DnsResolver,
@@ -179,28 +180,18 @@ async def admin_update_provider_config(
         )
 
     if payload.is_enabled is True:
-        if cfg.provider_tier == "tier2_affiliate":
+        # B-07: Strictly reject enabling ANY stub without an active adapter in Phase 4B,
+        # including Tier-2 affiliate stubs, Tier-3 paid stubs (even with approval + env vars),
+        # and Phase 4C community_report.
+        if cfg.provider_key not in IMPLEMENTED_TIER1_KEYS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Tier-2 affiliate providers are disabled stubs in Phase 4B.",
+                detail=(
+                    f"Provider '{cfg.provider_key}' (tier={cfg.provider_tier}) is a disabled stub "
+                    "without an active adapter in Phase 4B and cannot be enabled."
+                ),
             )
-        if cfg.requires_paid_approval or cfg.provider_tier == "tier3_paid":
-            if not payload.paid_approval_confirmed:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Enabling a Tier-3 paid provider requires paid_approval_confirmed=true.",
-                )
-            if not is_credentials_configured(cfg):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Cannot enable paid provider without configured environment credentials.",
-                )
-        elif cfg.provider_key not in IMPLEMENTED_TIER1_KEYS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Provider '{cfg.provider_key}' is not yet active in Phase 4B.",
-            )
-        elif not is_credentials_configured(cfg):
+        if not is_credentials_configured(cfg):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
@@ -263,7 +254,8 @@ async def admin_trigger_sync(
     resilience: ProviderResilienceGuard | None = None,
 ) -> SyncTriggerResponseDTO:
     guard = resilience or ProviderResilienceGuard()
-    cfg = await repo.get_provider_config_by_key(db, provider_key)
+    # B-02: Lock provider_configs row with SELECT ... FOR UPDATE to serialize overlap checks.
+    cfg = await repo.get_provider_config_by_key(db, provider_key, for_update=True)
     if cfg is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -302,51 +294,79 @@ async def admin_trigger_sync(
             detail="Provide either 'query' or at least one identifier to sync.",
         )
 
+    pre_task_id = str(new_uuid7())
     run = ProviderSyncRun(
         provider_config_id=cfg.id,
         trigger_type="admin_manual",
         triggered_by_id=admin_user.id,
         status="running",
         started_at=datetime.now(UTC),
+        celery_task_id=pre_task_id,
     )
     db.add(run)
     await db.flush()
+    run_id = run.id
+    provider_key_val = cfg.provider_key
 
-    from app.modules.pricing.tasks import run_provider_sync
-
-    id_pairs = [[item.id_type, item.value] for item in payload.identifiers]
-    async_res = run_provider_sync.apply_async(
-        kwargs={
-            "sync_run_id": str(run.id),
-            "provider_key": cfg.provider_key,
-            "query": payload.query,
-            "identifiers": id_pairs or None,
-            "max_pages": payload.max_pages,
-            "page_size": payload.page_size,
-        },
-        queue="pricing_sync",
-    )
-    run.celery_task_id = str(async_res.id) if async_res is not None else None
     db.add(
         AuditLog(
             actor_user_id=admin_user.id,
             action="provider.sync_triggered",
             resource_type="provider_sync_run",
-            resource_id=str(run.id),
+            resource_id=str(run_id),
             ip_hash=hash_ip(client_ip),
             metadata_json={
-                "provider_key": cfg.provider_key,
-                "celery_task_id": run.celery_task_id,
+                "provider_key": provider_key_val,
+                "celery_task_id": pre_task_id,
                 "max_pages": payload.max_pages,
-                "identifier_count": len(id_pairs),
+                "identifier_count": len(payload.identifiers),
             },
         )
     )
+    # B-02: Commit ProviderSyncRun BEFORE enqueueing Celery task so worker always sees the row.
     await db.commit()
+
+    from app.modules.pricing.tasks import run_provider_sync
+
+    id_pairs = [[item.id_type, item.value] for item in payload.identifiers]
+    try:
+        async_res = run_provider_sync.apply_async(
+            kwargs={
+                "sync_run_id": str(run_id),
+                "provider_key": provider_key_val,
+                "query": payload.query,
+                "identifiers": id_pairs or None,
+                "max_pages": payload.max_pages,
+                "page_size": payload.page_size,
+            },
+            task_id=pre_task_id,
+            queue="pricing_sync",
+        )
+    except Exception as exc:
+        failed_run = await repo.get_sync_run_by_id(db, run_id)
+        if failed_run is not None:
+            failed_run.status = "failed"
+            failed_run.finished_at = datetime.now(UTC)
+            failed_run.error_summary = _sanitize_error_summary(
+                f"Failed to publish Celery task: {type(exc).__name__}"
+            )
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to enqueue provider sync task. Please retry shortly.",
+        ) from exc
+
+    published_id = str(async_res.id) if async_res is not None and async_res.id else pre_task_id
+    if published_id != pre_task_id:
+        persisted = await repo.get_sync_run_by_id(db, run_id)
+        if persisted is not None:
+            persisted.celery_task_id = published_id
+            await db.commit()
+
     return SyncTriggerResponseDTO(
-        sync_run_id=run.id,
-        provider_key=cfg.provider_key,
-        celery_task_id=run.celery_task_id,
+        sync_run_id=run_id,
+        provider_key=provider_key_val,
+        celery_task_id=published_id,
         status="running",
     )
 
@@ -407,6 +427,7 @@ async def execute_provider_sync_run(
     identifiers: list[tuple[str, str]] | None = None,
     max_pages: int = 1,
     page_size: int = 20,
+    is_final_attempt: bool = True,
     resilience: ProviderResilienceGuard | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     resolver: DnsResolver | None = None,
@@ -419,13 +440,22 @@ async def execute_provider_sync_run(
     if cfg is None or run is None:
         raise ValueError("ProviderConfig or ProviderSyncRun not found.")
 
-    def _finalize(final_status: str, *, error_code: str | None = None, error_summary: str | None = None) -> None:
+    # Reset transient retry metadata cleanly at start of every attempt (B-03).
+    run.status = "running"
+    run.finished_at = None
+    run.error_summary = None
+
+    def _finalize(
+        final_status: str,
+        *,
+        error_code: str | None = None,
+        error_summary: str | None = None,
+    ) -> None:
         now = datetime.now(UTC)
         run.status = final_status
         run.finished_at = now
         run.duration_ms = int((time.monotonic() - start_ts) * 1000)
-        if error_summary:
-            run.error_summary = _sanitize_error_summary(error_summary)
+        run.error_summary = _sanitize_error_summary(error_summary) if error_summary else None
         if final_status in {"succeeded", "partial"}:
             cfg.last_success_at = now
         elif final_status in {"failed", "rate_limited", "circuit_open"}:
@@ -447,33 +477,43 @@ async def execute_provider_sync_run(
         await db.commit()
         return run
 
-    cb_state = await guard.check_circuit(cfg.provider_key)
-    cfg.circuit_state = cb_state
-    if cb_state == "open":
-        _finalize("circuit_open", error_code="circuit_open", error_summary="Circuit breaker is open.")
+    # B-04: Exclusive SET NX probe lock when circuit is half_open.
+    probe_token: str | None = None
+    try:
+        probe_token = await guard.acquire_half_open_probe_lock(cfg.provider_key)
+    except ProviderCircuitOpenError as exc:
+        cfg.circuit_state = "open" if await guard.check_circuit(cfg.provider_key) == "open" else "half_open"
+        _finalize("circuit_open", error_code="circuit_open", error_summary=str(exc))
         await db.commit()
         return run
 
+    cfg.circuit_state = "half_open" if probe_token else "closed"
     items_to_ingest = []
     requests_made = 0
+    quota_consumed = 0
+    cancelled = False
     try:
         if query:
             for page in range(1, max(1, min(max_pages, 5)) + 1):
                 if await guard.is_sync_cancelled(str(run.id)):
-                    _finalize("partial", error_code="cancelled", error_summary="Sync cancelled by admin.")
+                    cancelled = True
                     break
                 result = await adapter.search(query, page=page, page_size=page_size)
                 requests_made += result.requests_made
+                quota_consumed += (
+                    result.quota_consumed if result.quota_consumed is not None else result.requests_made
+                )
                 items_to_ingest.extend(result.items)
                 if not result.has_more:
                     break
         elif identifiers:
             for id_type, value in identifiers[:50]:
                 if await guard.is_sync_cancelled(str(run.id)):
-                    _finalize("partial", error_code="cancelled", error_summary="Sync cancelled by admin.")
+                    cancelled = True
                     break
                 fetched = await adapter.fetch_by_identifier(id_type, value)
                 requests_made += 1
+                quota_consumed += 1
                 if fetched is not None:
                     items_to_ingest.append(fetched)
         else:
@@ -489,6 +529,10 @@ async def execute_provider_sync_run(
         quarantine_cnt = 0
         conflict_cnt = 0
         for item in items_to_ingest:
+            # B-12: Check cooperative cancellation during per-item ingestion loop.
+            if await guard.is_sync_cancelled(str(run.id)):
+                cancelled = True
+                break
             ing = await ingest_provider_item(
                 db,
                 provider=cfg,
@@ -504,12 +548,14 @@ async def execute_provider_sync_run(
                 conflict_cnt += 1
 
         run.requests_made = requests_made
-        run.quota_consumed = requests_made
+        run.quota_consumed = quota_consumed
         run.items_fetched = len(items_to_ingest)
         run.items_exact_matched = exact_cnt
         run.items_quarantined = quarantine_cnt
         run.conflicts_logged = conflict_cnt
-        if run.status == "running":
+        if cancelled:
+            _finalize("partial", error_code="cancelled", error_summary="Sync cancelled by admin.")
+        else:
             _finalize("succeeded")
         await db.commit()
         return run
@@ -519,7 +565,7 @@ async def execute_provider_sync_run(
         cfg.circuit_state = "open"
         cfg.circuit_opened_at = datetime.now(UTC)
         run.requests_made = requests_made + 1
-        run.quota_consumed = requests_made + 1
+        run.quota_consumed = quota_consumed + 1
         _finalize("failed", error_code=exc.code, error_summary=str(exc))
         await db.commit()
         raise
@@ -529,13 +575,23 @@ async def execute_provider_sync_run(
         await db.commit()
         return run
     except ProviderQuotaExhaustedError as exc:
+        run.requests_made = requests_made
+        run.quota_consumed = quota_consumed
         _finalize("rate_limited", error_code="quota_exhausted", error_summary=str(exc))
         await db.commit()
         return run
     except ProviderRateLimitError as exc:
-        run.requests_made = requests_made + 1
-        run.quota_consumed = requests_made + 1
-        _finalize("rate_limited", error_code=exc.code, error_summary=str(exc))
+        # B-10: Do NOT increment HTTP request/quota counts for local Redis throttles.
+        if not exc.is_local_throttle:
+            requests_made += 1
+            quota_consumed += 1
+        run.requests_made = requests_made
+        run.quota_consumed = quota_consumed
+        if is_final_attempt:
+            _finalize("rate_limited", error_code=exc.code, error_summary=str(exc))
+        else:
+            run.status = "running"
+            run.error_summary = _sanitize_error_summary("Transient rate limit; retry scheduled.")
         await db.commit()
         raise
     except (ProviderTimeoutError, ProviderUpstreamError) as exc:
@@ -544,8 +600,12 @@ async def execute_provider_sync_run(
         if new_state == "open":
             cfg.circuit_opened_at = datetime.now(UTC)
         run.requests_made = requests_made + 1
-        run.quota_consumed = requests_made + 1
-        _finalize("failed", error_code=exc.code, error_summary=str(exc))
+        run.quota_consumed = quota_consumed + 1
+        if is_final_attempt or not exc.retryable:
+            _finalize("failed", error_code=exc.code, error_summary=str(exc))
+        else:
+            run.status = "running"
+            run.error_summary = _sanitize_error_summary(f"Transient failure ({exc.code}); retry scheduled.")
         await db.commit()
         raise
     except (
@@ -560,6 +620,24 @@ async def execute_provider_sync_run(
         _finalize("failed", error_code=code, error_summary=str(exc))
         await db.commit()
         raise
+    except Exception as exc:
+        # B-03: Never leave a sync run stranded in status="running" on unexpected exceptions.
+        await db.rollback()
+        err_run = await repo.get_sync_run_by_id(db, sync_run_id)
+        err_cfg = await repo.get_provider_config_by_key(db, provider_key)
+        if err_run is not None:
+            now = datetime.now(UTC)
+            err_run.status = "failed"
+            err_run.finished_at = now
+            err_run.duration_ms = int((time.monotonic() - start_ts) * 1000)
+            err_run.error_summary = _sanitize_error_summary(f"Unexpected error: {type(exc).__name__}")
+            if err_cfg is not None:
+                err_cfg.last_error_at = now
+                err_cfg.last_error_code = "unexpected_error"
+            await db.commit()
+        raise
+    finally:
+        await guard.release_half_open_probe_lock(cfg.provider_key, probe_token)
 
 
 async def admin_import_partner_feed(
@@ -585,6 +663,13 @@ async def admin_import_partner_feed(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Provider config 'partner_csv' not found.",
+        )
+
+    # B-05: Dry-run preview is read-only & allowed while disabled; live imports REQUIRE is_enabled=True.
+    if not dry_run and not cfg.is_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provider 'partner_csv' is disabled. Enable it before executing a live import.",
         )
 
     parsed = parse_partner_feed(

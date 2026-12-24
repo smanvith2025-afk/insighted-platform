@@ -25,10 +25,16 @@ async def list_provider_configs(
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def get_provider_config_by_key(db: AsyncSession, provider_key: str) -> ProviderConfig | None:
-    return (
-        await db.execute(select(ProviderConfig).where(ProviderConfig.provider_key == provider_key))
-    ).scalar_one_or_none()
+async def get_provider_config_by_key(
+    db: AsyncSession,
+    provider_key: str,
+    *,
+    for_update: bool = False,
+) -> ProviderConfig | None:
+    stmt = select(ProviderConfig).where(ProviderConfig.provider_key == provider_key)
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 async def get_active_sync_run_for_provider(
