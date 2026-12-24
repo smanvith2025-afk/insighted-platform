@@ -19,6 +19,7 @@ def _problem_response(
     error_type: str = "about:blank",
     errors: list[dict[str, Any]] | None = None,
     request_id: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     body: dict[str, Any] = {
         "type": error_type,
@@ -35,6 +36,7 @@ def _problem_response(
         status_code=status_code,
         content=body,
         media_type="application/problem+json",
+        headers=headers,
     )
 
 
@@ -53,6 +55,7 @@ def register_error_handlers(app: FastAPI) -> None:
             instance=str(request.url.path),
             error_type=f"https://insighted.local/errors/http-{exc.status_code}",
             request_id=getattr(request.state, "request_id", None),
+            headers=dict(exc.headers) if exc.headers else None,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -69,7 +72,7 @@ def register_error_handlers(app: FastAPI) -> None:
             for err in exc.errors()
         ]
         return _problem_response(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             title="Validation Error",
             detail="Request validation failed.",
             instance=str(request.url.path),

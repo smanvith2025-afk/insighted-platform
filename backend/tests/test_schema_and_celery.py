@@ -1,4 +1,4 @@
-"""Tests verifying exact 46-table schema, extensions, constraints, Redis, and Celery ping."""
+"""Tests verifying exact 51-table schema (Checkpoint B), extensions, constraints, Redis, and Celery ping."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from app.core.ids import new_uuid7
 from app.core.redis import check_redis_connection
 
 
-def test_orm_metadata_has_exact_46_tables() -> None:
-    assert len(Base.metadata.tables) == 46
+def test_orm_metadata_has_exact_51_tables() -> None:
+    assert len(Base.metadata.tables) == 51
 
 
-async def test_postgres_has_exact_46_tables_and_extensions() -> None:
+async def test_postgres_has_exact_51_tables_and_extensions() -> None:
     async with async_session_factory() as session:
         table_rows = await session.execute(
             text(
@@ -30,7 +30,7 @@ async def test_postgres_has_exact_46_tables_and_extensions() -> None:
         )
         db_tables = {row[0] for row in table_rows.all()}
         orm_tables = set(Base.metadata.tables.keys())
-        assert len(db_tables) == 46
+        assert len(db_tables) == 51
         assert db_tables == orm_tables
 
         ext_rows = await session.execute(

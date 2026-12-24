@@ -9,7 +9,7 @@
 
 ---
 
-## 2. Project Risk Matrix (18 Tracked Risks)
+## 2. Project Risk Matrix (19 Tracked Risks)
 
 | ID | Category | Risk Description | Likelihood | Impact | Severity | Prevention / Mitigation | Fallback / Contingency | Trigger Signal |
 |----|----------|------------------|------------|--------|----------|-------------------------|------------------------|----------------|
@@ -31,6 +31,7 @@
 | **R-16** | Environment | Local dev host runs Python 3.14 & lacks Docker, causing ML wheel install failures | High | Medium | **Medium** | Pin backend runtime to **Python 3.12** via Docker Compose (ADR-003) | Secondary local Python 3.12 venv + native PostgreSQL 16 | Wheel compilation error |
 | **R-17** | Scope Creep | 60 features across 6 modules cause delayed launch or half-finished mocks | High | High | **High** | Strict phased delivery (Milestones M1–M4); **no fake mockups**; clear module exit gates | Ship Milestone M1 (Phase 4) early before Phase 8 ecosystem | Slippage >2 weeks in a phase |
 | **R-18** | Data Freshness | Third-party API downtime leaves stale prices looking misleadingly current | Medium | Medium | **Medium** | Strict 5-tier staleness badges (`live`, `recent`, `aging`, `stale`, `unavailable`); Celery backoff & circuit breaker | Auto-demote unrefreshed offers >7 days out of "Live Cheapest" claims | Connector error rate >25% |
+| **R-19** | Security / Availability | Redis rate limiter (`app/core/rate_limit.py`) fails open in local dev if Redis is unreachable; Redis HA/monitoring remain required in production to prevent outage-driven `503`s or brute-force exposure | Medium | High | **High** | **Checkpoint C implemented**: `RATE_LIMIT_ENABLED=true` and `RATE_LIMIT_FAIL_CLOSED=true` are enforced by startup config validation outside `development`/`test`, returning `HTTP 503` (`Retry-After: 30`) on Redis outage while logging `rate_limit_redis_unavailable`. **Still required before Phase 10 production**: (1) Redis Sentinel / managed HA, (2) Sentry/Prometheus alerting on `rate_limit_redis_unavailable`, (3) bounded in-process token-bucket fallback for non-auth reads, (4) edge/WAF rate limiting | Edge/WAF/reverse-proxy IP rate limiting (Cloudflare / Nginx) as secondary guard | Any `rate_limit_redis_unavailable` log event |
 
 ---
 

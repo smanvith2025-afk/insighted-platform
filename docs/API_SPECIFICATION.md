@@ -31,42 +31,63 @@
   - `Authorization: Bearer <short-lived-jwt-15m>`
   - Rotating refresh token in `HttpOnly; Secure; SameSite=Lax` cookie (`POST /auth/refresh`).
 - **RBAC Roles**: `student`, `verified_student`, `senior_contributor`, `college_admin`, `platform_admin`.
-- **Rate Limit Headers**: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After` (429).
+- **Rate Limit Headers**: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `Retry-After` (`429`). In staging/production (`RATE_LIMIT_FAIL_CLOSED=true` enforced by startup validator), Redis unavailability returns `503 Service Unavailable` with `Retry-After: 30` (`R-19`).
 - **Idempotency**: Mutating endpoints supporting retries (bookings, pledges, listing creation, verification submit) accept `Idempotency-Key` header.
 
 ---
 
 ## 2. Endpoint Catalog by Logical Service
 
-### S1 — Authentication & Student Profiles (`/auth`, `/profile`, `/verification`)
+### S1 — Authentication & Student Profiles (`/auth`, `/profile`, `/verification`) — *Implemented (Phase 3 Checkpoint A)*
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/auth/register` | Public | Create account (Argon2id hash, DPDP consent timestamp required) |
-| `POST` | `/auth/login` | Public | Issue JWT access token + HttpOnly refresh cookie |
-| `POST` | `/auth/refresh` | Cookie | Rotate refresh token & issue new access token |
-| `POST` | `/auth/logout` | User | Revoke refresh session |
+| `POST` | `/auth/register` | Public (RL) | Create account (Argon2id hash, explicit DPDP consent required, `extra="forbid"`) |
+| `POST` | `/auth/login` | Public (RL) | Issue short-lived access JWT + rotating `HttpOnly` refresh cookie + double-submit CSRF token |
+| `GET` | `/auth/csrf` | Public | Return active CSRF cookie token for browser SPA reload sync (`Cache-Control: no-store`) |
+| `POST` | `/auth/refresh` | Cookie + Dual CSRF | Rotate refresh token & detect token-family replay (`Origin` + `X-CSRF-Token` required) |
+| `POST` | `/auth/logout` | Cookie + Dual CSRF | Revoke active refresh session & clear cookies |
+| `POST` | `/auth/logout-all` | User | Revoke all refresh sessions across devices |
+| `GET` | `/auth/me` | User | Return authenticated user identity summary |
+| `GET` | `/auth/sessions` | User | List active non-revoked refresh sessions |
+| `DELETE` | `/auth/sessions/{id}` | User | Revoke a specific session owned by the current user (`404` anti-IDOR) |
+| `POST` | `/auth/password-reset/request` | Public (RL) | Anti-enumeration `202` generic reset request (single-use hashed token emailed) |
+| `POST` | `/auth/password-reset/confirm` | Public (RL) | Validate single-use reset token, update Argon2id hash, revoke all sessions |
+| `POST` | `/auth/change-password` | User (RL) | Verify current password, update hash, revoke all other sessions |
 | `GET` | `/profile` | User | Retrieve student profile, academic context, preferences |
-| `PATCH` | `/profile` | User | Update branch, semester, budget cap, owned gear, ranking weights |
-| `DELETE` | `/profile` | User | DPDP right-to-erasure request (anonymizes PII, cancels alerts) |
-| `POST` | `/verification/email/request` | User | Send OTP to `.ac.in` / `.edu.in` institutional email |
-| `POST` | `/verification/email/confirm` | User | Verify OTP → upgrade role to `verified_student` |
-| `POST` | `/verification/id-upload` | User | Upload college ID to encrypted ephemeral store for moderation |
-| `GET` | `/verification/status` | User | Check current verification status & expiry |
+| `PATCH` | `/profile` | User | Update allowlisted fields only (`extra="forbid"` rejects privileged fields) |
+| `DELETE` | `/profile` | User | DPDP right-to-erasure (anonymizes PII, purges retained ID files, revokes sessions) |
+| `POST` | `/verification/email/request` | User (RL) | Send 6-digit CSPRNG OTP to matching college `email_domain` |
+| `POST` | `/verification/email/confirm` | User (RL) | Constant-time verify OTP hash → upgrade `student` to `verified_student` |
+| `POST` | `/verification/id-upload` | User (RL) | Upload JPEG/PNG/PDF (`<=5 MB`, magic-byte validated) encrypted with AES-256-GCM |
+| `GET` | `/verification/status` | User | Check current verification status & expiry (no file keys exposed) |
+| `GET` | `/admin/verifications` | College/Platform Admin | Paginated moderation queue (`college_admin` scoped to own `college_id`) |
+| `GET` | `/admin/verifications/{id}/document` | College/Platform Admin | Decrypt & stream ID image in memory (`no-store`, audit-logged) |
+| `POST` | `/admin/verifications/{id}/decision` | College/Platform Admin | Approve/reject & **immediately delete encrypted ID file** |
 
-### S2 — Academic Curriculum & Checklists (`/academic`, `/checklist`)
+### S2 — Academic Curriculum & Checklists (`/academic`, `/checklist`, `/admin/academic`) — *Implemented (Phase 3 Checkpoint B)*
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `GET` | `/academic/colleges` | Public | Search/list supported colleges & university systems |
-| `GET` | `/academic/branches` | Public | List engineering branches (CSE, ISE, ECE, EEE, ME, CE, CHE, AIML, custom) |
-| `GET` | `/academic/courses` | Public | Query courses by `college_id`, `branch_id`, `semester` |
+| `GET` | `/academic/colleges` | Public | Paginated college catalogue (`q`, `city`, `state`, `college_type`, `include_demo`; zero PII) |
+| `GET` | `/academic/colleges/{id}` | Public | College detail with mapped branches, degree programmes, and curriculum versions |
+| `GET` | `/academic/branches` | Public | Browse engineering branches & departments (`college_id`, `q`) |
+| `GET` | `/academic/degrees` | Public | List degree programmes (`is_active`) |
+| `GET` | `/academic/years` | Public | List academic years (`is_current`) |
+| `GET` | `/academic/semesters` | Public | List semesters `1..10` |
+| `GET` | `/academic/subjects` | Public | Search subject catalogue via `pg_trgm` + escaped ILIKE (`q`, `category`, `college_id`, `branch_id`, `semester_number`) |
+| `GET` | `/academic/courses` | Public | Query subject-to-semester curriculum mappings |
 | `GET` | `/academic/courses/{id}/resources` | Public | Get mandatory/recommended/optional resources with rationale |
-| `GET` | `/academic/lookahead` | User | Future-semester DAG predictor (next 1–4 semesters) |
-| `POST` | `/academic/curricula/import` | College Admin | Validate & import versioned curriculum JSON/YAML |
-| `GET` | `/checklist` | User | Personalized semester checklist with readiness % |
-| `POST` | `/checklist/sync` | User | Idempotently sync checklist to current profile & courses |
-| `PATCH` | `/checklist/items/{id}` | User | Update status (`needed|owned|planned|rented|purchased|skipped`) |
+| `GET` | `/academic/resources` | Public | Browse categorized academic resources (`q`, `resource_category`, `requirement_level`, `college_id`, `branch_id`, `semester_number`) |
+| `GET` | `/academic/requirements` | Optional Auth | Grouped `mandatory`/`recommended`/`optional` requirements (defaults to profile when authenticated) |
+| `POST` | `/academic/curricula/import` | College/Platform Admin | Transactional JSON curriculum import (`?dry_run=true` supported; itemized RFC 7807 `422` rollback on error) |
+| `GET` | `/checklist` | User | Personalized semester checklist grouped by course with deterministic `readiness_pct` & `has_demo_items` |
+| `POST` | `/checklist/sync` | User | Idempotently sync checklist from profile (preserves existing statuses) |
+| `PATCH` | `/checklist/items/{id}` | User | Update status (`needed|owned|planned|rented|purchased|skipped`; strict ownership `404`) |
+| `POST/PATCH/DELETE` | `/admin/academic/{colleges,branches,degrees,years}` | Platform Admin | Manage global academic entities (all writes audit-logged) |
+| `POST/DELETE` | `/admin/academic/colleges/{id}/branches` | College/Platform Admin | Map/unmap branches offered at a college (own college scope enforced) |
+| `POST/PATCH/DELETE` | `/admin/academic/{subjects,courses,resources}` | College/Platform Admin | Manage subjects, courses, and resources (own college scope enforced) |
+| `GET` | `/academic/lookahead` | User | Future-semester DAG predictor *(deferred to Phase 7)* |
 
 ### S3 — Product Discovery (`/products`, `/discover`)
 

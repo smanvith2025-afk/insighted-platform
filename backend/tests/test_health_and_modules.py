@@ -23,7 +23,7 @@ async def test_health_ready(client: AsyncClient) -> None:
     body = resp.json()
     assert body["status"] == "ready"
     assert body["checks"]["postgres"]["status"] == "ok"
-    assert body["checks"]["postgres"]["alembic_revision"] == "20261224_0001"
+    assert body["checks"]["postgres"]["alembic_revision"] == "20261224_0003"
     assert body["checks"]["redis"]["status"] == "ok"
     assert body["checks"]["celery_broker"]["status"] == "ok"
 
