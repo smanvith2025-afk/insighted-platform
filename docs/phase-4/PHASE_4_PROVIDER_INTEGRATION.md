@@ -1,8 +1,8 @@
 # InsightEd — Phase 4 Provider Integration & Adapter Architecture
 
-**Document Status**: Planning Draft (No Implementation Authorized)  
+**Document Status**: Checkpoint 4B Implemented on `feat/phase-4-discovery-pricing` (All providers disabled by default; mocked contract tests verified, live external verification pending API key registration)  
 **Date**: `2026-12-24`  
-**Policy**: Provider-independent adapter pattern; zero unauthorized scraping; zero WAF/CAPTCHA bypass; Tier-2/Tier-3 adapters strictly disabled in MVP without approval.
+**Policy**: Provider-independent adapter pattern via `SafeHttpClient`; zero unauthorized scraping; zero WAF/CAPTCHA bypass; Tier-2/Tier-3 stubs strictly disabled without explicit approval and credentials.
 
 ---
 
@@ -137,4 +137,35 @@ Dedicated queue `pricing_sync` keeps slow external HTTP syncs isolated from S1/S
 ### 4.4 Outage & Graceful Degradation
 - **One provider down**: Circuit breaker isolates only that `provider_key`; all other providers continue normally.
 - **All providers down**: Product search, spec comparison, EMI calculator, budget planner, watchlists, and cached offer browsing continue working fully from PostgreSQL with honest `cached` / `stale_gt_7d` / `unavailable` badges.
-- **Partner CSV feed validation**: Atomic dry-run mode (mirrors Phase 3 S2 curriculum import pattern) validates headers, currencies, URLs, and identity fingerprints before committing any rows.
+- **Partner CSV feed validation**: Atomic dry-run mode (mirrors Phase 3 S2 curriculum import pattern) validates headers, UTF-8, formula-injection prefixes, HTTPS URLs, ISBN/GTIN check digits, and identity fingerprints before committing any rows.
+
+---
+
+## 5. Checkpoint 4B Verified Official Contracts, Activation & Live vs Mocked Status
+
+*(All facts verified against official documentation on `2026-12-24`. No live credentials were registered or called during Checkpoint 4B.)*
+
+| Provider | Verified Official Endpoint(s) | Auth & Required Env Vars | Verified Quota / Policy | Mocked Test Status | Live API Verification |
+|---|---|---|---|---|---|
+| **`digikey_v4`** | `POST /v1/oauth2/token`, `POST /products/v4/search/keyword`, `GET /products/v4/search/{part}/productdetails` | 2-legged OAuth2 (`DIGIKEY_CLIENT_ID`, `DIGIKEY_CLIENT_SECRET`); headers `X-DIGIKEY-Locale-Site: IN`, `Language: en`, `Currency: INR` | 120 RPM / 1,000 req/day standard tier (95% cap = 950/day) | **Verified (mocked)** | **Pending credentials** |
+| **`mouser_in`** | `POST /api/v1/search/keyword`, `POST /api/v1/search/partnumber` | Query `apiKey` (`MOUSER_API_KEY`, scrubbed from logs/errors) | 30 RPM / 1,000 req/day free tier (max 50 results/call; 95% cap = 950/day) | **Verified (mocked)** | **Pending approval/key** |
+| **`element14_in`** | `GET /catalog/products` (`versionNumber=1.5`, `storeInfo.id=in.element14.com`) | Query `callInfo.apiKey` (`ELEMENT14_API_KEY`, scrubbed) | Free courtesy allowance (exact RPM not published; conservatively capped 10 RPM / 500 day) | **Verified (mocked)** | **Pending partner key** |
+| **`open_library`** | `GET /search.json`, `GET /isbn/{isbn}.json` | No API key; custom `User-Agent` required (`OPEN_LIBRARY_USER_AGENT`) | ~1 req/s unidentified, ~3 req/s identified with contact email; metadata only (no prices/stock) | **Verified (mocked)** | **Not invoked in 4B** |
+| **`partner_csv`** | Admin upload `POST /api/v1/admin/providers/partner-csv/import` | `platform_admin` JWT + CSRF (max 5 MB, UTF-8 CSV/JSON) | Admin-triggered; `live_ttl_minutes=0` | **Verified (real DB/API)** | **N/A (local upload)** |
+| **Tier-2 / Tier-3 stubs** (`amazon_creators`, `flipkart_affiliate`, `affiliate_network`, `serpapi_shopping`, `keepa_amazon`) | Disabled stubs only (`DisabledProviderStub`) | Prefix env vars checked only for `credentials_configured` boolean | Blocked from enabling in Phase 4B | **Verified (refusal)** | **Deferred / Disabled** |
+
+### Activation Procedure (When Ready)
+1. Register developer credentials directly with the distributor portal; place values strictly in `.env` (never DB or Git).
+2. Restart `backend` and `celery-worker` so environment variables load.
+3. Verify `credentials_configured: true` via `GET /api/v1/admin/providers`.
+4. Enable one provider at a time via `PATCH /api/v1/admin/providers/{provider_key}` with `{"is_enabled": true}`.
+5. Trigger a bounded test sync via `POST /api/v1/admin/providers/{provider_key}/sync` (`max_pages: 1`, `page_size: 5`) and inspect `/api/v1/admin/providers/sync-runs` plus `/api/v1/admin/data-quality/quarantine`.
+
+### Official Documentation Links
+- Digi-Key Developer Portal: https://developer.digikey.com/
+- Mouser Search API: https://www.mouser.com/api-hub/
+- Element14 / Farnell Partner API: https://partner.element14.com/
+- Open Library API Policy & Docs: https://openlibrary.org/developers/api
+
+### Architectural Note (`ADR-020` — `SafeHttpClient`)
+All outbound provider calls flow through `backend/app/core/safe_http.py`, combining exact host allowlisting, HTTPS-only port 443 enforcement, post-DNS public-IP validation, `_SsrfSafeNetworkBackend` socket-level IP pinning (defeating TOCTOU DNS rebinding while keeping TLS SNI verification), hop-by-hop redirect re-validation with cross-host sensitive-header stripping, streaming `max_bytes` ceilings, `Content-Type` allowlisting, and URL/text secret redaction.

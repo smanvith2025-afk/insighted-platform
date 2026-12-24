@@ -1,6 +1,6 @@
 # InsightEd — Phase 4 Security, Privacy & Compliance Review
 
-**Document Status**: Planning Draft (No Implementation Authorized)  
+**Document Status**: Checkpoint 4B Security Controls Implemented (`ADR-020`: `SafeHttpClient`, DNS pinning, redirect validation, secret scrubbing, partner CSV safety); `R-19` Remains **HIGH**  
 **Date**: `2026-12-24`  
 **Preserved Baseline**: Phase 3 Argon2id auth, short-lived JWT + opaque hashed refresh rotation, dual CSRF protection, RBAC, DPDP erasure, AES-256-GCM ephemeral ID storage, and **`R-19` retained as HIGH**.
 
@@ -39,10 +39,10 @@ Phase 4 introduces **outbound third-party HTTP integrations**, **external untrus
 
 ## 3. Outbound Security Checklist for Checkpoint Reviews
 
-- [ ] No hardcoded API keys or `.env` entries committed.
-- [ ] All outbound provider calls flow exclusively through `SafeHttpClient` (verified by unit tests blocking `127.0.0.1`, `169.254.169.254`, `10.0.0.1`, `::1`, non-allowlisted host, and malicious `302` redirect).
-- [ ] `POST /api/v1/offers/community-report` never performs server-side HTTP fetch of user-supplied `seller_url`.
-- [ ] `platform_admin` RBAC verified against anonymous, `student`, and `college_admin` tokens across every admin route.
-- [ ] Cross-user IDOR tests confirm Student A cannot read/edit/delete Student B's watchlist or price alerts.
-- [ ] External strings containing `<script>alert(1)</script>` or `Ignore previous instructions` are sanitized/escaped safely in API + frontend Vitest tests.
-- [ ] Tier-2/Tier-3 paid adapters remain `is_enabled=false` in migration seed and config defaults.
+- [x] No hardcoded API keys or `.env` entries committed.
+- [x] All outbound provider calls flow exclusively through `SafeHttpClient` (verified by unit tests blocking `127.0.0.1`, `169.254.169.254`, `10.0.0.1`, `::1`, `::ffff:127.0.0.1`, CGNAT `100.64.0.1`, DNS rebinding, non-allowlisted hosts, and malicious `302` redirects).
+- [ ] `POST /api/v1/offers/community-report` never performs server-side HTTP fetch of user-supplied `seller_url` *(Phase 4C)*.
+- [x] `platform_admin` RBAC verified against anonymous, `student`, and `college_admin` tokens across every 4B `/admin/providers*` & 4A `/admin/data-quality/*` route.
+- [ ] Cross-user IDOR tests confirm Student A cannot read/edit/delete Student B's watchlist or price alerts *(Phase 4C)*.
+- [x] External strings containing `<script>` / HTML tags are stripped via `sanitize_text` during ingestion (frontend Vitest escaping deferred to 4D).
+- [x] Tier-1, Tier-2, and Tier-3 providers all remain `is_enabled=false` in DB seed and defaults.

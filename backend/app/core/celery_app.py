@@ -15,7 +15,7 @@ celery_app = Celery(
     "insighted",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.modules.auth_profiles.tasks"],
+    include=["app.modules.auth_profiles.tasks", "app.modules.pricing.tasks"],
 )
 
 celery_app.conf.update(
@@ -29,6 +29,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
     result_expires=3600,
+    task_routes={
+        "app.modules.pricing.tasks.*": {"queue": "pricing_sync"},
+    },
     beat_schedule={
         "insighted-heartbeat-every-5-min": {
             "task": "app.core.celery_app.heartbeat",
@@ -37,6 +40,10 @@ celery_app.conf.update(
         "s1-purge-expired-verification-docs-daily": {
             "task": "app.modules.auth_profiles.tasks.purge_expired_verification_docs",
             "schedule": crontab(hour=2, minute=30),
+        },
+        "s4-provider-sync-dispatch-hourly": {
+            "task": "app.modules.pricing.tasks.scheduled_provider_sync_dispatch",
+            "schedule": crontab(minute=15),
         },
     },
 )

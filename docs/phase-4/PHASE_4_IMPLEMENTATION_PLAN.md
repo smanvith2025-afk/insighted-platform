@@ -1,9 +1,9 @@
 # InsightEd — Phase 4 Implementation Plan & Checkpoints
 
-**Document Status**: Checkpoint 4A Implemented on `feat/phase-4-discovery-pricing` (pending human review before Checkpoint 4B)  
+**Document Status**: Checkpoint 4A Closed (`0d89cd7`); Checkpoint 4B Implemented on `feat/phase-4-discovery-pricing` (pending human review before Checkpoint 4C)  
 **Date**: `2026-12-24`  
 **Starting Baseline**: `main` @ `50bcea1` (51 PostgreSQL tables @ Alembic `20261224_0003`)  
-**Active Branch**: `feat/phase-4-discovery-pricing` (Checkpoint 4A + Audit Remediation F-01–F-08 + Final Polish: 56 tables @ Alembic `20261224_0004`, 168 demo products / 178 variants / 20 exact verified `model_number` values / `backend/requirements.lock` pinned; F-09 & F-10 documented as deferred LOW)
+**Active Branch**: `feat/phase-4-discovery-pricing` (Checkpoint 4A: 56 tables @ Alembic `20261224_0004`, 168 demo products / 178 variants / 20 exact verified `model_number` values; Checkpoint 4B: `SafeHttpClient`, resilience guard, 5 Tier-1 adapters, Celery `pricing_sync`, admin provider APIs — **zero schema changes, all providers disabled by default**)
 
 ---
 

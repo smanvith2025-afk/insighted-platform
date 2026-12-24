@@ -1,6 +1,6 @@
 # InsightEd — Phase 4 API Contracts (`/api/v1`)
 
-**Document Status**: Checkpoint 4A Endpoints Implemented (Catalog, Spec Compare, Identity Resolve, Quarantine & Conflicts); 4B/4C Endpoints Remain Planned  
+**Document Status**: Checkpoint 4A & 4B Endpoints Implemented (Catalog, Spec Compare, Identity Resolve, Quarantine, Conflicts, and Admin Providers/Sync/Partner Import); 4C Offer/Compare/History/Budget/Alert Endpoints Remain Planned  
 **Date**: `2026-12-24`  
 **Conventions**: FastAPI + Pydantic v2, RFC 7807-style structured errors (`{"error": {"code": "...", "message": "...", "details": ...}}`), UUIDv7 IDs, ISO 8601 UTC timestamps, cursor/offset pagination (`page`, `page_size` max `50`), existing Phase 3 auth (HttpOnly JWT cookie + dual CSRF for state-changing requests).
 
@@ -154,21 +154,21 @@
 
 All `/api/v1/admin/*` endpoints require valid auth + CSRF (for mutations) + `role == 'platform_admin'` (students & `college_admin` receive `403`). Every mutation writes to Phase 3 `audit_logs` without exposing secrets.
 
-### 4.1 `GET / PATCH /api/v1/admin/providers`
-- **Method & Path**: `GET /api/v1/admin/providers`, `PATCH /api/v1/admin/providers/{provider_key}`.
+### 4.1 `GET /api/v1/admin/providers`, `GET /.../{provider_key}/health` & `PATCH /.../{provider_key}` *(Implemented in 4B)*
+- **Method & Path**: `GET /api/v1/admin/providers`, `GET /api/v1/admin/providers/{provider_key}/health`, `PATCH /api/v1/admin/providers/{provider_key}`.
 - **Authentication & Authz**: Required, `platform_admin` only.
-- **Request Schema (PATCH)**: `{ is_enabled?: bool, rpm_limit?: int, daily_quota_limit?: int, live_ttl_minutes?: int, sync_interval_minutes?: int, reset_circuit_breaker?: bool }`. *(Note: Tier-3 paid providers require `paid_approval_confirmed=true` flag + env key present before `is_enabled=true` is accepted!)*
-- **Response Schema (`200`)**: `ProviderConfigAdminDTO` (includes `credentials_configured: bool` — **never** returns secret values! — plus live Redis quota used/remaining & circuit state).
+- **Request Schema (PATCH)**: `{ is_enabled?: bool, rpm_limit?: int, daily_quota_limit?: int, live_ttl_minutes?: int, sync_interval_minutes?: int, reset_circuit_breaker?: bool, paid_approval_confirmed?: bool }`. *(Tier-2 stubs blocked; Tier-3 paid providers require `paid_approval_confirmed=true` + env key; credentialed Tier-1 providers require env keys present before `is_enabled=true` is accepted!)*
+- **Response Schema (`200`)**: `ProviderConfigAdminDTO` (includes `credentials_configured: bool` — **never** returns secret values! — plus live Redis quota used/remaining/cap & circuit state).
 - **Pagination / Filtering / Sorting**: Small list (< 20 providers); filter `provider_tier`, `is_enabled`; sort `provider_tier ASC, provider_key ASC`.
-- **Errors**: `400` enabling paid provider without approval/env key, `401`, `403`, `404`, `422`, `429`. **Rate Limit**: `30 req/min` per admin (fail-closed).
+- **Errors**: `400` enabling disabled stub / missing credentials / paid provider without approval, `401`, `403`, `404`, `422`, `429`, `503`. **Rate Limit**: `60 read / 30 write req/min` (fail-closed).
 
-### 4.2 `POST /api/v1/admin/providers/{provider_key}/sync` & `GET /api/v1/admin/providers/sync-runs`
-- **Methods & Paths**: `POST /api/v1/admin/providers/{provider_key}/sync` (`202 Accepted` enqueue Celery task); `GET /api/v1/admin/providers/sync-runs`.
+### 4.2 `POST /api/v1/admin/providers/{provider_key}/sync`, `GET /sync-runs` & `POST /sync-runs/{sync_run_id}/cancel` *(Implemented in 4B)*
+- **Methods & Paths**: `POST /api/v1/admin/providers/{provider_key}/sync` (`202 Accepted` enqueue Celery task on `pricing_sync`); `GET /api/v1/admin/providers/sync-runs`; `POST /api/v1/admin/providers/sync-runs/{sync_run_id}/cancel`.
 - **Authentication & Authz**: Required, `platform_admin` only.
-- **Request Schema (POST)**: `{ variant_ids?: UUID[] (max 50), dry_run: bool (default false) }`.
-- **Response Schema**: POST `202` `{ sync_run_id, celery_task_id, status: "running" }`; GET `200` `{ items: SyncRunDTO[], total, page, page_size }`.
-- **Pagination**: `page`, `page_size` (default `25`, max `50`). **Filtering**: `provider_key`, `status`, `since`. **Sorting**: `started_at DESC`.
-- **Errors**: `400` provider disabled / circuit open, `401`, `403`, `404`, `409` overlapping run active, `429`. **Rate Limit**: `10 sync triggers/min` per admin.
+- **Request Schema (POST sync)**: `{ query?: str, identifiers?: [{ id_type: "mpn"|"isbn"|"sku"|"part_number", value: str }], max_pages?: int (1..5), page_size?: int (1..50) }`.
+- **Response Schema**: POST `202` `{ sync_run_id, provider_key, celery_task_id, status: "running" }`; GET `200` `{ data: SyncRunDTO[], meta: { page, page_size, total, total_pages } }`.
+- **Pagination**: `page`, `page_size` (default `25`, max `50`). **Filtering**: `provider_key`, `status`. **Sorting**: `started_at DESC`.
+- **Errors**: `400` provider disabled / missing credentials / circuit open, `401`, `403`, `404`, `409` overlapping run active or non-running cancel, `422`, `429`, `503`. **Rate Limit**: `10 sync triggers/min` (fail-closed).
 
 ### 4.3 `POST /api/v1/admin/data-quality/identity/resolve-candidate` *(Implemented in 4A)*
 - **Method & Path**: `POST /api/v1/admin/data-quality/identity/resolve-candidate`
@@ -194,9 +194,9 @@ All `/api/v1/admin/*` endpoints require valid auth + CSRF (for mutations) + `rol
 - **Pagination**: `page`, `page_size` (default `25`, max `50`). **Filtering**: `conflict_type`, `resolved_status`. **Sorting**: `detected_at DESC`.
 - **Errors**: `401`, `403`, `404`, `409`, `422`. **Rate Limit**: `60 req/min` per admin.
 
-### 4.5 `POST /api/v1/admin/providers/partner-csv/import`
+### 4.5 `POST /api/v1/admin/providers/partner-csv/import` *(Implemented in 4B)*
 - **Method & Path**: `POST /api/v1/admin/providers/partner-csv/import`
-- **Authentication & Authz**: Required, `platform_admin` only (+ CSRF).
-- **Request Schema**: `multipart/form-data` (`file` CSV/JSON max `5 MB`, `seller_id` UUID, `dry_run` bool default `true`).
-- **Response Schema (`200`)**: `{ dry_run, sync_run_id, rows_total, rows_exact_matched, rows_quarantined, rows_rejected, validation_errors: RowError[] }`.
-- **Errors**: `400` malformed file/oversized/bad headers/disallowed URLs, `401`, `403`, `413` > 5 MB, `422`, `429`. **Rate Limit**: `10 imports/hour` per admin.
+- **Authentication & Authz**: Required, `platform_admin` only.
+- **Request Schema**: `multipart/form-data` (`file` CSV/JSON max `5 MB`, `seller_name` str, `seller_domain?` str, `dry_run` bool default `true`).
+- **Response Schema (`200`)**: `{ dry_run, sync_run_id, rows_total, rows_exact_matched, rows_quarantined, rows_replayed, rows_rejected, validation_errors: RowError[] }`.
+- **Errors**: `400` malformed file/formula injection/bad headers/disallowed URLs/invalid ISBN or GTIN, `401`, `403`, `413` > 5 MB, `422`, `429`, `503`. **Rate Limit**: `10 imports/hour` (fail-closed).

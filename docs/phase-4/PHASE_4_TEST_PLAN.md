@@ -1,6 +1,6 @@
 # InsightEd — Phase 4 Test Plan & Acceptance Criteria
 
-**Document Status**: Planning Draft (No Tests Executed Yet)  
+**Document Status**: Checkpoint 4A & 4B Automated Backend Tests Implemented (100% offline mocked provider calls; 4C–4E remain planned)  
 **Date**: `2026-12-24`  
 **Note**: All latency, throughput, and memory numbers below are **design targets** to be verified during Checkpoints `4A`–`4E`, NOT measured benchmark results.
 

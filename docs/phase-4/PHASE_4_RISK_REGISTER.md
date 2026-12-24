@@ -1,6 +1,6 @@
 # InsightEd — Phase 4 Risk Register
 
-**Document Status**: Planning Draft (No Implementation Authorized)  
+**Document Status**: Checkpoint 4B Implemented (`R4-07` mitigated by `SafeHttpClient` + `ADR-020`; live provider verification pending key registration); `R-19` Remains **HIGH**  
 **Date**: `2026-12-24`  
 **Alignment**: Extends project-wide `docs/RISK_REGISTER.md` (`R-01`–`R-19`). **Does NOT downgrade or close `R-19`.**
 

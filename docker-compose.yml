@@ -79,7 +79,7 @@ services:
       dockerfile: Dockerfile
     container_name: insighted-celery-worker
     restart: unless-stopped
-    command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2", "-Q", "celery,pricing_sync"]
     env_file:
       - .env
     volumes:
