@@ -72,6 +72,27 @@ def _parse_price(raw_val: Any) -> tuple[Decimal | None, str | None]:
     return (dec if dec >= 0 else None), currency
 
 
+def _select_best_price_break(price_breaks: list[Any]) -> tuple[Decimal | None, str | None, int | None]:
+    """Select qty==1 break when available, else lowest positive quantity threshold (B-08)."""
+    candidates: list[tuple[int, Decimal | None, str | None]] = []
+    for entry in price_breaks:
+        if not isinstance(entry, dict):
+            continue
+        qty_raw = entry.get("Quantity")
+        try:
+            qty = int(str(qty_raw).replace(",", "")) if qty_raw is not None else 0
+        except ValueError:
+            qty = 0
+        price, currency = _parse_price(entry)
+        if price is not None and qty > 0:
+            candidates.append((qty, price, currency))
+    if not candidates:
+        return None, None, None
+    exact_one = [c for c in candidates if c[0] == 1]
+    chosen = exact_one[0] if exact_one else min(candidates, key=lambda c: c[0])
+    return chosen[1], chosen[2], chosen[0]
+
+
 def _map_stock(qty: int | None) -> str:
     if qty is None:
         return "unknown"
@@ -164,8 +185,9 @@ class MouserAdapter(BaseProviderAdapter):
         price_breaks = raw.get("PriceBreaks")
         selling_price: Decimal | None = None
         currency: str | None = None
+        selected_qty: int | None = None
         if isinstance(price_breaks, list) and price_breaks:
-            selling_price, currency = _parse_price(price_breaks[0])
+            selling_price, currency, selected_qty = _select_best_price_break(price_breaks)
 
         product_url = safe_external_https_url(
             raw.get("ProductDetailUrl") if isinstance(raw.get("ProductDetailUrl"), str) else None
@@ -174,6 +196,8 @@ class MouserAdapter(BaseProviderAdapter):
             raw.get("ImagePath") if isinstance(raw.get("ImagePath"), str) else None
         )
         specs_raw: dict[str, Any] = {}
+        if selected_qty is not None and selected_qty > 1:
+            specs_raw["min_order_quantity"] = str(selected_qty)
         attrs = raw.get("ProductAttributes")
         if isinstance(attrs, list):
             for attr in attrs[:30]:

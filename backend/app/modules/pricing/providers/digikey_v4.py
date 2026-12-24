@@ -25,6 +25,7 @@ from app.modules.pricing.providers.base import (
     build_bounded_excerpt,
     build_payload_hash_for_raw,
     parse_json_object,
+    resolve_provider_https_url,
     safe_external_https_url,
 )
 from app.modules.pricing.resilience import ProviderResilienceGuard
@@ -113,10 +114,11 @@ class DigiKeyV4Adapter(BaseProviderAdapter):
         assert self.http_client is not None
         return self.http_client
 
-    async def _get_access_token(self, client: SafeHttpClient) -> str:
+    async def _get_access_token(self, client: SafeHttpClient) -> tuple[str, bool]:
         now = time.monotonic()
         if self._access_token and now < self._token_expires_at:
-            return self._access_token
+            return self._access_token, False
+        # OAuth2 token exchange does NOT consume Search API daily quota (B-08).
         resp = await client.request(
             "POST",
             _TOKEN_URL,
@@ -126,6 +128,7 @@ class DigiKeyV4Adapter(BaseProviderAdapter):
                 "grant_type": "client_credentials",
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
+            skip_rate_limit_hook=True,
         )
         data = parse_json_object(resp.body, provider_key=self.provider_key)
         token = data.get("access_token")
@@ -139,7 +142,7 @@ class DigiKeyV4Adapter(BaseProviderAdapter):
             expires_in = 600
         self._access_token = token
         self._token_expires_at = now + max(30, expires_in - 60)
-        return token
+        return token, True
 
     def _api_headers(self, token: str) -> dict[str, str]:
         return {
@@ -186,8 +189,9 @@ class DigiKeyV4Adapter(BaseProviderAdapter):
 
         qty_raw = raw.get("QuantityAvailable")
         qty = int(qty_raw) if isinstance(qty_raw, int) and qty_raw >= 0 else None
-        product_url = safe_external_https_url(
-            raw.get("ProductUrl") if isinstance(raw.get("ProductUrl"), str) else None
+        product_url = resolve_provider_https_url(
+            raw.get("ProductUrl") if isinstance(raw.get("ProductUrl"), str) else None,
+            base_origin="https://www.digikey.in",
         )
         image_url = safe_external_https_url(raw.get("PhotoUrl") if isinstance(raw.get("PhotoUrl"), str) else None)
 
@@ -231,7 +235,7 @@ class DigiKeyV4Adapter(BaseProviderAdapter):
 
     async def search(self, query: str, *, page: int = 1, page_size: int = 20) -> ProviderSearchResult:
         client = self._require_client()
-        token = await self._get_access_token(client)
+        token, fetched_token = await self._get_access_token(client)
         limit = max(1, min(page_size, 50))
         offset = max(0, (max(1, page) - 1) * limit)
         resp = await client.request(
@@ -260,13 +264,14 @@ class DigiKeyV4Adapter(BaseProviderAdapter):
             page=max(1, page),
             page_size=limit,
             has_more=has_more,
-            requests_made=1,
+            requests_made=1 + (1 if fetched_token else 0),
+            quota_consumed=1,
             quota_remaining=rl_rem,
         )
 
     async def fetch_product_detail(self, external_item_id: str) -> RawProviderItem | None:
         client = self._require_client()
-        token = await self._get_access_token(client)
+        token, _fetched_token = await self._get_access_token(client)
         url = _DETAIL_URL_TMPL.format(part=quote(external_item_id.strip(), safe=""))
         resp = await client.request("GET", url, headers=self._api_headers(token), allow_404=True)
         if resp.status_code == 404:

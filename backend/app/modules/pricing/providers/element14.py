@@ -23,13 +23,41 @@ from app.modules.pricing.providers.base import (
     build_bounded_excerpt,
     build_payload_hash_for_raw,
     parse_json_object,
+    resolve_provider_https_url,
     safe_external_https_url,
 )
 from app.modules.pricing.resilience import ProviderResilienceGuard
 
 _CATALOG_URL = "https://api.element14.com/catalog/products"
 _STORE_ID = "in.element14.com"
+_STORE_ORIGIN = "https://in.element14.com"
 _API_VERSION = "1.5"
+
+
+def _construct_element14_image_url(raw_img: Any) -> str | None:
+    """Resolve Element14 image URL per official Partner API docs (B-08)."""
+    if not isinstance(raw_img, dict):
+        return None
+    for direct_key in ("mainImageURL", "thumbNailImageURL"):
+        direct = raw_img.get(direct_key)
+        if isinstance(direct, str):
+            validated = safe_external_https_url(direct)
+            if validated is not None:
+                return validated
+    base_name = raw_img.get("baseName")
+    if not isinstance(base_name, str) or not base_name.strip():
+        return None
+    bn = base_name.strip()
+    if bn.startswith("https://"):
+        return safe_external_https_url(bn)
+    if not bn.startswith("/") or bn.startswith("//") or ".." in bn.split("/"):
+        return None
+    vrnt_path = str(raw_img.get("vrntPath") or "").strip().lower()
+    locale = "en_US" if vrnt_path == "nio/" else "en_GB"
+    return safe_external_https_url(
+        f"{_STORE_ORIGIN}/productimages/standard/{locale}{bn}",
+        allowed_hosts={_STORE_ID},
+    )
 
 
 def _to_decimal(value: Any) -> Decimal | None:
@@ -139,15 +167,12 @@ class Element14Adapter(BaseProviderAdapter):
         if isinstance(stock_obj, dict) and isinstance(stock_obj.get("level"), int):
             qty = max(0, stock_obj["level"])
 
-        product_url = safe_external_https_url(
-            raw.get("productUrl") if isinstance(raw.get("productUrl"), str) else None
+        raw_prod_url = raw.get("productUrl") or raw.get("url")
+        product_url = resolve_provider_https_url(
+            raw_prod_url if isinstance(raw_prod_url, str) else None,
+            base_origin=_STORE_ORIGIN,
         )
-        raw_img = raw.get("image")
-        image_url = (
-            safe_external_https_url(raw_img.get("baseName"))
-            if isinstance(raw_img, dict) and isinstance(raw_img.get("baseName"), str)
-            else None
-        )
+        image_url = _construct_element14_image_url(raw.get("image"))
         specs_raw: dict[str, Any] = {}
         attrs = raw.get("attributes")
         if isinstance(attrs, list):

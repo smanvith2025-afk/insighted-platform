@@ -59,7 +59,10 @@ class PartnerFeedParseResult:
 
 
 def _has_formula_prefix(value: str) -> bool:
-    return bool(value) and value.startswith(_FORMULA_PREFIXES)
+    """Detect spreadsheet formula prefixes even after leading spaces, tabs, CR, or LF (B-05)."""
+    if not value:
+        return False
+    return value.startswith(_FORMULA_PREFIXES) or value.lstrip().startswith(_FORMULA_PREFIXES)
 
 
 def _parse_optional_decimal(raw_val: Any) -> Decimal | None:

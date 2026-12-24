@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -126,7 +126,10 @@ class RawProviderItem(BaseModel):
     differentiators: dict[str, str] = Field(default_factory=dict)
     external_url: str | None = None
     seller_name: str
-    seller_type: Literal["retailer", "distributor", "campus_store", "manufacturer", "peer"] = "distributor"
+    seller_type: Literal[
+        "retailer", "distributor", "campus_store", "manufacturer", "peer", "bibliographic_source"
+    ] = "distributor"
+    source_kind: Literal["commercial_seller", "bibliographic_metadata"] = "commercial_seller"
     seller_domain: str | None = None
     image_url: str | None = None
     specs_raw: dict[str, Any] = Field(default_factory=dict)
@@ -146,6 +149,7 @@ class ProviderSearchResult(BaseModel):
     has_more: bool = False
     next_cursor: str | None = None
     requests_made: int = 1
+    quota_consumed: int | None = None
     quota_remaining: int | None = None
 
 
@@ -189,6 +193,30 @@ def safe_external_https_url(url: str | None, *, allowed_hosts: set[str] | None =
     if allowed_hosts is not None and host not in {h.lower().rstrip(".") for h in allowed_hosts}:
         return None
     return scrub_url_secrets(cleaned)
+
+
+def resolve_provider_https_url(
+    url: str | None,
+    *,
+    base_origin: str,
+    allowed_hosts: set[str] | None = None,
+) -> str | None:
+    """Resolve a provider URL (including root-relative paths) safely against `base_origin`."""
+    if not url:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("/"):
+        if cleaned.startswith("//"):
+            return None
+        parsed_rel = urlsplit(cleaned)
+        if ".." in parsed_rel.path.split("/"):
+            return None
+        candidate = urljoin(base_origin.rstrip("/") + "/", cleaned)
+    else:
+        candidate = cleaned
+    return safe_external_https_url(candidate, allowed_hosts=allowed_hosts)
 
 
 def _looks_like_ip(host: str) -> bool:

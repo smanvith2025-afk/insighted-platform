@@ -309,11 +309,15 @@ async def test_open_library_metadata_only_and_user_agent() -> None:
     res = await adapter.search("algorithms")
     assert res.items[0].isbn == "9780262033848"
     assert res.items[0].offer is None  # zero fabricated prices
+    assert res.items[0].source_kind == "bibliographic_metadata"
+    assert res.items[0].seller_type == "bibliographic_source"
     assert res.items[0].image_url == "https://covers.openlibrary.org/b/id/12345-L.jpg"
     assert seen_ua[0] == "InsightEd-Test/1.0 (test@example.invalid)"
 
     detail = await adapter.fetch_product_detail("0-262-03384-4")
     assert detail is not None and detail.isbn == "9780262033848" and detail.offer is None
+    assert detail.source_kind == "bibliographic_metadata"
+    assert detail.seller_type == "bibliographic_source"
     assert await adapter.fetch_by_identifier("isbn", "invalid-isbn") is None
     with pytest.raises(UnsupportedOperationError):
         await adapter.fetch_availability("9780262033848")
@@ -368,3 +372,142 @@ async def test_tier2_and_tier3_stubs_always_refuse_calls(key: str, tier: str) ->
         await stub.fetch_product_detail("123")
     with pytest.raises(ProviderDisabledError):
         await stub.fetch_availability("123")
+
+
+def test_partner_csv_leading_whitespace_formula_injection_b05() -> None:
+    malicious_rows = [
+        b"external_item_id,raw_title\nSKU-1, =CMD|'/C calc'!A0\n",
+        b"external_item_id,raw_title\nSKU-2,\t=1+1\n",
+        b'external_item_id,raw_title\nSKU-3,"\r\n+SUM(A1:A2)"\n',
+        b'external_item_id,raw_title\nSKU-4,"  @HYPERLINK(""https://evil.example"")"\n',
+    ]
+    for payload in malicious_rows:
+        parsed = parse_partner_feed(payload, filename="evil.csv", default_seller_name="Campus")
+        assert len(parsed.items) == 0
+        assert any("formula" in e.message.lower() for e in parsed.errors)
+
+
+async def test_adapter_contract_fixes_b08() -> None:
+    # 1. Digi-Key OAuth token skips Search rate_limit_hook, accurate quota_consumed & relative URL
+    rl_calls = 0
+
+    async def _rl_hook() -> None:
+        nonlocal rl_calls
+        rl_calls += 1
+
+    def dk_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/oauth2/token":
+            return httpx.Response(
+                200,
+                json={"access_token": "DK_TOK_B08", "expires_in": 600},
+                headers={"Content-Type": "application/json"},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "ProductsCount": 1,
+                "Products": [
+                    {
+                        "Description": {"ProductDescription": "Relative URL Part"},
+                        "ManufacturerProductNumber": "REL-1",
+                        "ProductUrl": "/en/products/detail/rel-1",
+                        "ProductVariations": [{"DigiKeyProductNumber": "DK-REL-1", "StandardPricing": []}],
+                    }
+                ],
+            },
+            headers={"Content-Type": "application/json"},
+        )
+
+    from app.core.safe_http import SafeHttpClient
+
+    dk_client = SafeHttpClient(
+        provider_key="digikey_v4",
+        allowed_hosts=["api.digikey.com"],
+        rate_limit_hook=_rl_hook,
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(dk_handler),
+    )
+    dk = DigiKeyV4Adapter(
+        _cfg("digikey_v4", hosts=["api.digikey.com"]),
+        http_client=dk_client,
+        client_id="CID",
+        client_secret="SEC",
+    )
+    res1 = await dk.search("rel")
+    assert rl_calls == 1  # Token call did NOT invoke Search rate_limit_hook!
+    assert res1.requests_made == 2 and res1.quota_consumed == 1
+    assert res1.items[0].external_url == "https://www.digikey.in/en/products/detail/rel-1"
+
+    res2 = await dk.search("rel")
+    assert rl_calls == 2
+    assert res2.requests_made == 1 and res2.quota_consumed == 1
+
+    # 2. Mouser picks Quantity==1 break over bulk break regardless of order
+    def mouser_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "Errors": [],
+                "SearchResults": {
+                    "NumberOfResult": 1,
+                    "Parts": [
+                        {
+                            "MouserPartNumber": "123-BULK",
+                            "ManufacturerPartNumber": "BULK-1",
+                            "Description": "Resistor",
+                            "PriceBreaks": [
+                                {"Quantity": 1000, "Price": "₹10.00", "Currency": "INR"},
+                                {"Quantity": 1, "Price": "₹25.00", "Currency": "INR"},
+                            ],
+                        }
+                    ],
+                },
+            },
+            headers={"Content-Type": "application/json"},
+        )
+
+    mouser = MouserAdapter(
+        _cfg("mouser_in", hosts=["api.mouser.com"]),
+        api_key="MKEY",
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(mouser_handler),
+    )
+    m_res = await mouser.search("resistor")
+    assert m_res.items[0].offer is not None and m_res.items[0].offer.selling_price == Decimal("25.00")
+
+    # 3. Element14 constructs official image URL from vrntPath + baseName & rejects traversal
+    def e14_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "keywordSearchReturn": {
+                    "numberOfResults": 2,
+                    "products": [
+                        {
+                            "sku": "111",
+                            "displayName": "US Image",
+                            "image": {"vrntPath": "nio/", "baseName": "/84C9871-40.jpg"},
+                            "productUrl": "/ti/lm358/dp/111",
+                        },
+                        {
+                            "sku": "222",
+                            "displayName": "Traversal Blocked",
+                            "image": {"vrntPath": "farnell/", "baseName": "/../secret.jpg"},
+                        },
+                    ],
+                }
+            },
+            headers={"Content-Type": "application/json"},
+        )
+
+    e14 = Element14Adapter(
+        _cfg("element14_in", hosts=["api.element14.com"]),
+        api_key="EKEY",
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(e14_handler),
+    )
+    e_res = await e14.search("lm358")
+    assert e_res.items[0].image_url == "https://in.element14.com/productimages/standard/en_US/84C9871-40.jpg"
+    assert e_res.items[0].external_url == "https://in.element14.com/ti/lm358/dp/111"
+    assert e_res.items[1].image_url is None
+    assert e_res.items[1].external_url is None
