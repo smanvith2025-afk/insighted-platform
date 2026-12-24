@@ -45,6 +45,10 @@ celery_app.conf.update(
             "task": "app.modules.pricing.tasks.scheduled_provider_sync_dispatch",
             "schedule": crontab(minute=15),
         },
+        "s4-sweep-expired-offers-15m": {
+            "task": "app.modules.pricing.tasks.sweep_expired_offers",
+            "schedule": 900.0,
+        },
     },
 )
 

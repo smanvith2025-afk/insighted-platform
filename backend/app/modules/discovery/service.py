@@ -42,6 +42,7 @@ from app.modules.discovery.schemas import (
     ProductSearchResponseDTO,
     ResolveCandidateRequest,
     ResolveCandidateResponseDTO,
+    ResolveConflictRequest,
     ResolveQuarantineRequest,
     SellerProductMappingDTO,
     SpecificationDTO,
@@ -984,3 +985,81 @@ async def admin_list_conflicts(
         )
         for c in rows
     ], total
+
+
+async def admin_resolve_conflict(
+    db: AsyncSession,
+    *,
+    admin_user: User,
+    conflict_id: uuid.UUID,
+    payload: ResolveConflictRequest,
+    client_ip: str | None = None,
+) -> OfferConflictLogDTO:
+    """Resolve a pending conflict or price-jump anomaly with FOR UPDATE locking and audit logging.
+
+    Preserves immutable `value_a`/`value_b` source evidence. Returns HTTP 409 if already resolved.
+    """
+    from app.modules.pricing.models import Offer
+
+    conflict = await repo.get_conflict_log_by_id(db, conflict_id, for_update=True)
+    if conflict is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conflict log entry not found.",
+        )
+    if conflict.resolved_status != "pending_review":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Conflict is already resolved with status '{conflict.resolved_status}'.",
+        )
+
+    now = datetime.now(UTC)
+    clean_note = sanitize_text(payload.resolution_note, max_len=500) if payload.resolution_note else None
+    conflict.resolved_status = payload.resolved_status
+    conflict.resolved_by_id = admin_user.id
+    conflict.resolved_at = now
+
+    cleared_anomaly = False
+    if payload.clear_offer_anomaly and conflict.offer_id is not None:
+        offer = (
+            await db.execute(select(Offer).where(Offer.id == conflict.offer_id).with_for_update())
+        ).scalar_one_or_none()
+        if offer is not None and offer.anomaly_flagged:
+            offer.anomaly_flagged = False
+            cleared_anomaly = True
+
+    db.add(
+        AuditLog(
+            actor_user_id=admin_user.id,
+            action="data_quality.conflict_resolved",
+            resource_type="offer_conflict_log",
+            resource_id=str(conflict.id),
+            ip_hash=hash_ip(client_ip),
+            metadata_json={
+                "conflict_type": conflict.conflict_type,
+                "resolved_status": payload.resolved_status,
+                "offer_id": str(conflict.offer_id) if conflict.offer_id else None,
+                "clear_offer_anomaly_requested": payload.clear_offer_anomaly,
+                "cleared_offer_anomaly": cleared_anomaly,
+                "resolution_note": clean_note,
+            },
+        )
+    )
+    await db.commit()
+    await db.refresh(conflict)
+    return OfferConflictLogDTO(
+        id=conflict.id,
+        variant_id=conflict.variant_id,
+        offer_id=conflict.offer_id,
+        conflict_type=conflict.conflict_type,
+        source_a_provenance_id=conflict.source_a_provenance_id,
+        source_b_provenance_id=conflict.source_b_provenance_id,
+        value_a=dict(conflict.value_a or {}),
+        value_b=dict(conflict.value_b or {}),
+        delta_pct=conflict.delta_pct,
+        resolution_rule=conflict.resolution_rule,
+        resolved_status=conflict.resolved_status,
+        resolved_by_id=conflict.resolved_by_id,
+        resolved_at=conflict.resolved_at,
+        detected_at=conflict.detected_at,
+    )

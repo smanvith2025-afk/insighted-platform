@@ -19,6 +19,7 @@ from app.modules.discovery import service
 from app.modules.discovery.schemas import (
     MappingStatusFilter,
     ResolveCandidateRequest,
+    ResolveConflictRequest,
     ResolveQuarantineRequest,
     SortOption,
 )
@@ -295,3 +296,25 @@ async def list_conflicts(
         page_size=page_size,
     )
     return _envelope([i.model_dump(mode="json") for i in items], request, _page_meta(page, page_size, total))
+
+
+@admin_data_quality_router.post(
+    "/conflicts/{conflict_id}/resolve",
+    summary="Resolve a pending conflict or price-jump anomaly (platform_admin only)",
+    dependencies=[Depends(rate_limit_ip("admin_conflict_resolve", 30, 60, fail_closed_on_outage=True))],
+)
+async def resolve_conflict(
+    conflict_id: uuid.UUID,
+    payload: ResolveConflictRequest,
+    request: Request,
+    admin_user: User = Depends(require_roles("platform_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    resolved = await service.admin_resolve_conflict(
+        db,
+        admin_user=admin_user,
+        conflict_id=conflict_id,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(resolved.model_dump(mode="json"), request)

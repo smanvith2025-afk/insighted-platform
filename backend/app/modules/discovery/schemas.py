@@ -218,3 +218,11 @@ class OfferConflictLogDTO(BaseModel):
     resolved_by_id: uuid.UUID | None
     resolved_at: datetime | None
     detected_at: datetime
+
+
+class ResolveConflictRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resolved_status: Literal["confirmed", "dismissed"]
+    resolution_note: str | None = Field(default=None, max_length=500)
+    clear_offer_anomaly: bool = False

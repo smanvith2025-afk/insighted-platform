@@ -29,7 +29,7 @@ from app.modules.pricing.providers.base import (
     ProviderDisabledError,
     UnsupportedOperationError,
 )
-from app.modules.pricing.service import execute_provider_sync_run
+from app.modules.pricing.service import execute_provider_sync_run, sweep_expired_offers_batch
 
 logger = structlog.get_logger(__name__)
 
@@ -199,3 +199,22 @@ async def _dispatch_scheduled_async() -> dict[str, Any]:
 def scheduled_provider_sync_dispatch() -> dict[str, Any]:
     """Periodic Beat dispatcher (safe no-op while providers remain disabled)."""
     return asyncio.run(_dispatch_scheduled_async())
+
+
+async def _sweep_expired_offers_async(batch_size: int = 500) -> dict[str, Any]:
+    try:
+        async with async_session_factory() as session:
+            return await sweep_expired_offers_batch(session, batch_size=batch_size)
+    finally:
+        await close_redis()
+        await engine.dispose()
+
+
+@celery_app.task(
+    name="app.modules.pricing.tasks.sweep_expired_offers",
+    soft_time_limit=60,
+    time_limit=90,
+)
+def sweep_expired_offers(batch_size: int = 500) -> dict[str, Any]:
+    """Periodic idempotent sweep marking expired active offers inactive/unavailable."""
+    return asyncio.run(_sweep_expired_offers_async(batch_size=batch_size))

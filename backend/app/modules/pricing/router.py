@@ -1,4 +1,4 @@
-"""S4 Provider Integration & Admin API routes (Phase 4B)."""
+"""S4 Provider Integration, Offers, Community Reports & Admin FX API routes (Phase 4B + 4C-A)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.rate_limit import rate_limit_ip
-from app.core.security import extract_client_ip, require_roles
+from app.core.security import extract_client_ip, require_roles, require_verified_student
 from app.modules._base import ModuleDescriptor, build_module_router
 from app.modules.auth_profiles.models import User
 from app.modules.pricing import service
 from app.modules.pricing.providers.partner_csv import MAX_PARTNER_FEED_BYTES
 from app.modules.pricing.schemas import (
+    CommunityOfferReportRequest,
+    FxRateSnapshotCreateRequest,
+    OfferConditionFilterLiteral,
+    OfferSortLiteral,
     ProviderConfigUpdateRequest,
     ProviderTierLiteral,
     SyncStatusLiteral,
@@ -29,10 +33,10 @@ DESCRIPTOR = ModuleDescriptor(
     name="Seller & Price Intelligence",
     package="pricing",
     target_phase=4,
-    status="checkpoint_4b",
+    status="checkpoint_4c_a",
     summary=(
-        "SafeHttpClient SSRF guard, provider adapter framework, resilience layer, "
-        "Tier-1 authorized adapters, Celery pricing_sync jobs, and admin provider APIs."
+        "SafeHttpClient SSRF guard, provider adapter framework, FX snapshot service, "
+        "Decimal-only offer normalizer, community reports, expiry sweep, and admin APIs."
     ),
 )
 
@@ -212,3 +216,122 @@ async def trigger_provider_sync(
         client_ip=extract_client_ip(request),
     )
     return _envelope(queued.model_dump(mode="json"), request)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-A: Public Offers, Verified-Student Community Reports & Admin FX
+# ---------------------------------------------------------------------------
+
+variant_offers_router = APIRouter(
+    prefix="/variants",
+    tags=["S4: variant_offers"],
+)
+
+
+@variant_offers_router.get(
+    "/{variant_id}/offers",
+    summary="List normalized offers for a single exact product variant",
+    dependencies=[Depends(rate_limit_ip("variant_offers_list", 40, 60))],
+)
+async def list_variant_offers(
+    variant_id: uuid.UUID,
+    request: Request,
+    condition: OfferConditionFilterLiteral = Query(default="new"),
+    include_unavailable: bool = Query(default=False),
+    include_stale: bool = Query(default=False),
+    sort: OfferSortLiteral = Query(default="tac_asc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    items, total, notices = await service.list_variant_offers(
+        db,
+        variant_id,
+        condition=condition,
+        include_unavailable=include_unavailable,
+        include_stale=include_stale,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    meta: dict[str, Any] = _page_meta(page, page_size, total)
+    meta["variant_id"] = str(variant_id)
+    meta["notices"] = notices
+    return _envelope([i.model_dump(mode="json") for i in items], request, meta)
+
+
+offers_router = APIRouter(
+    prefix="/offers",
+    tags=["S4: offers"],
+)
+
+
+@offers_router.post(
+    "/community-report",
+    status_code=status.HTTP_201_CREATED,
+    summary="Submit a verified-student community price report (never fetches submitted URL)",
+)
+async def submit_community_report(
+    payload: CommunityOfferReportRequest,
+    request: Request,
+    student_user: User = Depends(require_verified_student),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    result = await service.submit_community_offer_report(
+        db,
+        student_user=student_user,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(result.model_dump(mode="json"), request)
+
+
+admin_pricing_router = APIRouter(
+    prefix="/admin/pricing",
+    tags=["S4: admin_pricing"],
+)
+
+
+@admin_pricing_router.get(
+    "/fx-rates",
+    summary="List auditable FX conversion rate snapshots (platform_admin only)",
+    dependencies=[Depends(rate_limit_ip("admin_fx_rates_list", 60, 60, fail_closed_on_outage=True))],
+)
+async def list_fx_rates(
+    request: Request,
+    base_currency: str | None = Query(default=None, min_length=3, max_length=3),
+    is_verified: bool | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=50),
+    _admin_user: User = Depends(require_roles("platform_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    items, total = await service.admin_list_fx_rates(
+        db,
+        base_currency=base_currency,
+        is_verified=is_verified,
+        page=page,
+        page_size=page_size,
+    )
+    return _envelope([i.model_dump(mode="json") for i in items], request, _page_meta(page, page_size, total))
+
+
+@admin_pricing_router.post(
+    "/fx-rates",
+    status_code=status.HTTP_201_CREATED,
+    summary="Record an auditable FX conversion rate snapshot (platform_admin only)",
+    dependencies=[Depends(rate_limit_ip("admin_fx_rates_create", 20, 60, fail_closed_on_outage=True))],
+)
+async def create_fx_rate(
+    payload: FxRateSnapshotCreateRequest,
+    request: Request,
+    admin_user: User = Depends(require_roles("platform_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    created = await service.admin_create_fx_rate(
+        db,
+        admin_user=admin_user,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(created.model_dump(mode="json"), request)

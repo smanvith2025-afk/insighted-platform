@@ -37,8 +37,11 @@ from app.modules.marketplace.router import router as s11_router
 from app.modules.notifications.router import DESCRIPTOR as S12_DESC
 from app.modules.notifications.router import router as s12_router
 from app.modules.pricing.router import DESCRIPTOR as S4_DESC
+from app.modules.pricing.router import admin_pricing_router as s4_admin_pricing_router
 from app.modules.pricing.router import admin_providers_router as s4_admin_providers_router
+from app.modules.pricing.router import offers_router as s4_offers_router
 from app.modules.pricing.router import router as s4_router
+from app.modules.pricing.router import variant_offers_router as s4_variant_offers_router
 from app.modules.recommendations.router import DESCRIPTOR as S8_DESC
 from app.modules.recommendations.router import router as s8_router
 from app.modules.reviews.router import DESCRIPTOR as S5_DESC
@@ -101,7 +104,10 @@ for _router in (
     s3_variants_router,
     s3_admin_data_quality_router,
     s4_router,
+    s4_variant_offers_router,
+    s4_offers_router,
     s4_admin_providers_router,
+    s4_admin_pricing_router,
     s5_router,
     s6_router,
     s7_router,

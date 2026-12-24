@@ -5,15 +5,21 @@ from __future__ import annotations
 import time
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+import structlog
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.ids import new_uuid7
 from app.core.logging import scrub_text_secrets, scrub_url_secrets
+from app.core.rate_limit import enforce_rate_limit
+from app.core.redis import get_redis
 from app.core.safe_http import (
     DnsResolver,
     ProviderAuthError,
@@ -26,15 +32,28 @@ from app.core.safe_http import (
 from app.core.security import hash_ip
 from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
+from app.modules.discovery.identity import sanitize_text
+from app.modules.discovery.models import ProductVariant
+from app.modules.pricing import fx as fx_service
 from app.modules.pricing import repository as repo
 from app.modules.pricing.ingestion import ingest_provider_item
-from app.modules.pricing.models import ProviderConfig, ProviderSyncRun
+from app.modules.pricing.models import FxRateSnapshot, ProviderConfig, ProviderSyncRun
+from app.modules.pricing.normalizer import (
+    NormalizedOfferInput,
+    OfferNormalizationError,
+    compute_cost_breakdown,
+    compute_discount,
+    compute_effective_price_state,
+    compute_offer_url_hash,
+    normalize_and_upsert_offer,
+)
 from app.modules.pricing.providers.base import (
     MalformedProviderResponseError,
     ProviderCredentialsMissingError,
     ProviderDisabledError,
     ProviderHealthStatus,
     UnsupportedOperationError,
+    safe_external_https_url,
 )
 from app.modules.pricing.providers.partner_csv import MAX_PARTNER_FEED_BYTES, parse_partner_feed
 from app.modules.pricing.providers.registry import (
@@ -48,14 +67,26 @@ from app.modules.pricing.resilience import (
     ProviderResilienceGuard,
 )
 from app.modules.pricing.schemas import (
+    CommunityOfferReportRequest,
+    CommunityOfferReportResponseDTO,
+    FxRateSnapshotCreateRequest,
+    FxRateSnapshotDTO,
+    ItemConditionLiteral,
+    OfferDTO,
+    OfferFxSnapshotDTO,
+    OfferSellerDTO,
     PartnerImportResponseDTO,
     PartnerRowErrorDTO,
     ProviderConfigAdminDTO,
     ProviderConfigUpdateRequest,
     ProviderSyncRunDTO,
     SyncTriggerResponseDTO,
+    TaxStatusLiteral,
     TriggerSyncRequest,
 )
+from app.modules.specifications.models import SourceProvenance
+
+logger = structlog.get_logger(__name__)
 
 
 def _known_provider_secrets() -> tuple[str, ...]:
@@ -777,3 +808,460 @@ async def admin_import_partner_feed(
         rows_rejected=0,
         validation_errors=[],
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-A: Offers, Community Reports, Admin FX & Expiry Sweep
+# ---------------------------------------------------------------------------
+
+_FRESHNESS_RANK: dict[str, int] = {
+    "live_lt_15m": 4,
+    "recent_24h": 3,
+    "aging_7d": 2,
+    "stale_gt_7d": 1,
+    "unavailable": 0,
+}
+
+
+def _to_tax_status(raw: str | None) -> TaxStatusLiteral:
+    if raw == "included":
+        return "included"
+    if raw == "excluded":
+        return "excluded"
+    return "unknown"
+
+
+def _to_item_condition(raw: str | None) -> ItemConditionLiteral:
+    if raw == "refurbished":
+        return "refurbished"
+    if raw == "used":
+        return "used"
+    return "new"
+
+
+async def invalidate_variant_pricing_caches(variant_ids: set[uuid.UUID]) -> None:
+    """Best-effort Redis cache invalidation for affected variant offer/compare/history keys."""
+    if not variant_ids:
+        return
+    try:
+        redis = get_redis()
+        keys: list[str] = []
+        for vid in variant_ids:
+            keys.append(f"cache:offers:{vid}")
+            keys.append(f"cache:compare:{vid}")
+        if keys:
+            await redis.delete(*keys)
+    except Exception as exc:  # pragma: no cover - best effort cache invalidation
+        logger.warning("pricing_cache_invalidate_failed", error=type(exc).__name__)
+
+
+async def list_variant_offers(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    *,
+    condition: str = "new",
+    include_unavailable: bool = False,
+    include_stale: bool = False,
+    sort: str = "tac_asc",
+    page: int = 1,
+    page_size: int = 20,
+    now: datetime | None = None,
+) -> tuple[list[OfferDTO], int, list[str]]:
+    """Return normalized offers for an exact variant with dynamic freshness and honest shipping flags."""
+    variant = (
+        await db.execute(select(ProductVariant).where(ProductVariant.id == variant_id))
+    ).scalar_one_or_none()
+    if variant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product variant not found.",
+        )
+
+    ref_now = now if now is not None else datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+
+    joined_rows = await repo.list_offers_for_variant_joined(
+        db,
+        variant_id,
+        condition=condition,
+        include_unavailable=include_unavailable,
+    )
+
+    dtos: list[OfferDTO] = []
+    has_unknown_shipping = False
+    has_anomaly = False
+    has_community = False
+
+    for offer, seller, prov, provider_cfg in joined_rows:
+        live_ttl = provider_cfg.live_ttl_minutes if provider_cfg is not None else None
+        eff_state, eff_tier = compute_effective_price_state(
+            last_verified_at=offer.last_verified_at,
+            expires_at=offer.expires_at,
+            availability=offer.availability,
+            is_active=offer.is_active,
+            source_type=prov.source_type,
+            live_ttl_minutes=live_ttl,
+            now=ref_now,
+        )
+        if not include_unavailable and eff_state == "unavailable":
+            continue
+        if not include_stale and eff_tier == "stale_gt_7d":
+            continue
+
+        tax_status = _to_tax_status(offer.tax_status)
+        breakdown = compute_cost_breakdown(
+            current_price_inr=offer.current_price,
+            shipping_charge_inr=offer.shipping_charge,
+            platform_fee_inr=offer.platform_fee,
+            other_charges_inr=offer.other_charges,
+            tax_status=tax_status,
+        )
+        discount = compute_discount(offer.current_price, offer.mrp)
+        if breakdown.shipping_unknown:
+            has_unknown_shipping = True
+        if offer.anomaly_flagged:
+            has_anomaly = True
+        if eff_state == "community_verified":
+            has_community = True
+
+        fx_dto: OfferFxSnapshotDTO | None = None
+        if (
+            offer.native_currency
+            and offer.native_currency != "INR"
+            and offer.fx_rate_to_inr is not None
+            and offer.fx_source is not None
+            and offer.fx_observed_at is not None
+        ):
+            fx_dto = OfferFxSnapshotDTO(
+                rate=offer.fx_rate_to_inr,
+                source_name=offer.fx_source,
+                observed_at=offer.fx_observed_at,
+            )
+
+        dtos.append(
+            OfferDTO(
+                id=offer.id,
+                variant_id=offer.variant_id,
+                seller=OfferSellerDTO(
+                    id=seller.id,
+                    name=seller.name,
+                    seller_type=seller.seller_type,
+                    domain=seller.domain,
+                    reliability_score=seller.reliability_score,
+                    reliability_evidence_basis=seller.reliability_evidence_basis,
+                    return_policy_days=seller.return_policy_days,
+                ),
+                current_price_inr=breakdown.current_price_inr,
+                native_price=offer.native_price,
+                native_currency=offer.native_currency,
+                fx_snapshot=fx_dto,
+                mrp_inr=offer.mrp,
+                discount_amount_inr=discount.discount_amount_inr,
+                discount_pct=discount.discount_pct,
+                shipping_charge_inr=breakdown.shipping_charge_inr,
+                shipping_unknown=breakdown.shipping_unknown,
+                platform_fee_inr=breakdown.platform_fee_inr,
+                other_charges_inr=breakdown.other_charges_inr,
+                tax_status=tax_status,
+                base_known_cost_inr=breakdown.base_known_cost_inr,
+                comparable_total_inr=breakdown.comparable_total_inr,
+                item_condition=_to_item_condition(offer.item_condition),
+                availability=offer.availability,
+                stock_quantity=offer.stock_quantity,
+                price_state=eff_state,
+                freshness_tier=eff_tier,
+                anomaly_flagged=offer.anomaly_flagged,
+                source_type=prov.source_type,
+                seller_url=offer.seller_url,
+                confirmation_count=offer.confirmation_count,
+                last_verified_at=offer.last_verified_at,
+                expires_at=offer.expires_at,
+            )
+        )
+
+    # Deterministic sort allowlist
+    if sort == "tac_asc":
+        # Confirmed comparable totals ALWAYS sort before offers with unknown shipping.
+        dtos.sort(
+            key=lambda d: (
+                d.comparable_total_inr is None,
+                d.comparable_total_inr if d.comparable_total_inr is not None else d.base_known_cost_inr,
+                d.base_known_cost_inr,
+                str(d.id),
+            )
+        )
+    elif sort == "base_price_asc":
+        dtos.sort(key=lambda d: (d.base_known_cost_inr, d.current_price_inr, str(d.id)))
+    elif sort == "reliability_desc":
+        dtos.sort(
+            key=lambda d: (
+                d.seller.reliability_score is None,
+                -(d.seller.reliability_score if d.seller.reliability_score is not None else Decimal("0")),
+                d.base_known_cost_inr,
+                str(d.id),
+            )
+        )
+    elif sort == "freshness_desc":
+        dtos.sort(
+            key=lambda d: (
+                -_FRESHNESS_RANK.get(d.freshness_tier, 0),
+                -d.last_verified_at.timestamp(),
+                str(d.id),
+            )
+        )
+
+    total = len(dtos)
+    start = (page - 1) * page_size
+    paged = dtos[start : start + page_size]
+
+    notices: list[str] = []
+    if has_unknown_shipping:
+        notices.append(
+            "One or more offers have unknown shipping; comparable_total_inr is null "
+            "and they rank after confirmed totals."
+        )
+    if has_anomaly:
+        notices.append("One or more offers are flagged for a >45% price jump within 24h pending review.")
+    if has_community:
+        notices.append(
+            "Community-verified offers are student-submitted and strictly segregated from official API offers."
+        )
+    if not dtos:
+        notices.append("No live or eligible offers recorded for this variant yet.")
+
+    return paged, total, notices
+
+
+async def submit_community_offer_report(
+    db: AsyncSession,
+    *,
+    student_user: User,
+    payload: CommunityOfferReportRequest,
+    client_ip: str | None = None,
+) -> CommunityOfferReportResponseDTO:
+    """Accept a verified-student community price report without fetching the submitted URL."""
+    # Fail-closed per-user quotas: 5/min and 10/day
+    await enforce_rate_limit(
+        scope="community_report_min",
+        identifier=str(student_user.id),
+        limit=5,
+        window_seconds=60,
+        fail_closed_on_outage=True,
+    )
+    await enforce_rate_limit(
+        scope="community_report_day",
+        identifier=str(student_user.id),
+        limit=10,
+        window_seconds=86400,
+        fail_closed_on_outage=True,
+    )
+
+    safe_url = safe_external_https_url(payload.seller_url)
+    if safe_url is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="seller_url must be a valid public HTTPS URL without credentials or private host/IP.",
+        )
+
+    variant = (
+        await db.execute(select(ProductVariant).where(ProductVariant.id == payload.variant_id))
+    ).scalar_one_or_none()
+    if variant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product variant not found.",
+        )
+
+    clean_seller_name = sanitize_text(payload.seller_name, max_len=180)
+    if len(clean_seller_name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="seller_name contains insufficient valid text.",
+        )
+    clean_note = sanitize_text(payload.note, max_len=240) if payload.note else None
+
+    hostname = (urlsplit(safe_url).hostname or "").lower().rstrip(".") or None
+    seller = await repo.get_or_create_seller_by_name_domain(
+        db,
+        name=clean_seller_name,
+        domain=hostname,
+        seller_type="retailer",
+    )
+
+    now = datetime.now(UTC)
+    prov = SourceProvenance(
+        source_type="community_verified",
+        provider_name="student_community_report",
+        external_ref=str(student_user.id),
+        source_url=safe_url,
+        fetched_at=now,
+        normalization_version="v2_4ca",
+    )
+    db.add(prov)
+    await db.flush()
+
+    # Segregated hash namespace so community reports NEVER overwrite official API/feed offers.
+    segregated_hash = compute_offer_url_hash(safe_url, namespace_prefix="community:")
+    try:
+        res = await normalize_and_upsert_offer(
+            db,
+            NormalizedOfferInput(
+                variant_id=variant.id,
+                seller_id=seller.id,
+                provenance_id=prov.id,
+                source_type="community_verified",
+                seller_url=safe_url,
+                current_price=payload.observed_price_inr,
+                currency="INR",
+                mrp=payload.mrp_inr,
+                shipping_charge=payload.shipping_charge_inr,
+                platform_fee=Decimal("0.00"),
+                other_charges=Decimal("0.00"),
+                tax_status=payload.tax_status,
+                item_condition=payload.item_condition,
+                availability=payload.availability,
+                delivery_note=clean_note,
+                observed_at=now,
+                is_community=True,
+                url_hash_override=segregated_hash,
+            ),
+            now=now,
+        )
+    except OfferNormalizationError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    db.add(
+        AuditLog(
+            actor_user_id=student_user.id,
+            action="offer.community_report_submitted",
+            resource_type="offer",
+            resource_id=str(res.offer.id),
+            ip_hash=hash_ip(client_ip),
+            metadata_json={
+                "variant_id": str(variant.id),
+                "seller_id": str(seller.id),
+                "price_inr": str(res.offer.current_price),
+                "item_condition": payload.item_condition,
+                "anomaly_flagged": res.anomaly_flagged,
+                "conflict_count": len(res.conflict_log_ids),
+            },
+        )
+    )
+    await db.commit()
+    await invalidate_variant_pricing_caches({variant.id})
+
+    first_conflict_id: uuid.UUID | None = res.conflict_log_ids[0] if res.conflict_log_ids else None
+    return CommunityOfferReportResponseDTO(
+        offer_id=res.offer.id,
+        price_state="community_verified",
+        confirmation_count=res.offer.confirmation_count,
+        anomaly_flagged=res.anomaly_flagged,
+        conflict_log_id=first_conflict_id,
+    )
+
+
+def _fx_to_dto(snap: FxRateSnapshot) -> FxRateSnapshotDTO:
+    return FxRateSnapshotDTO(
+        id=snap.id,
+        base_currency=snap.base_currency,
+        quote_currency=snap.quote_currency,
+        rate=snap.rate,
+        source_name=snap.source_name,
+        source_url=snap.source_url,
+        observed_at=snap.observed_at,
+        expires_at=snap.expires_at,
+        is_verified=snap.is_verified,
+        created_by_id=snap.created_by_id,
+        created_at=snap.created_at,
+    )
+
+
+async def admin_create_fx_rate(
+    db: AsyncSession,
+    *,
+    admin_user: User,
+    payload: FxRateSnapshotCreateRequest,
+    client_ip: str | None = None,
+) -> FxRateSnapshotDTO:
+    scrubbed_url: str | None = None
+    if payload.source_url:
+        scrubbed_url = safe_external_https_url(payload.source_url)
+        if scrubbed_url is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="source_url must be a valid public HTTPS URL without credentials or private host/IP.",
+            )
+    try:
+        snap = await fx_service.admin_create_fx_snapshot(
+            db,
+            admin_user=admin_user,
+            base_currency=payload.base_currency,
+            quote_currency=payload.quote_currency,
+            rate=payload.rate,
+            source_name=sanitize_text(payload.source_name, max_len=64),
+            source_url=scrubbed_url,
+            observed_at=payload.observed_at,
+            expires_at=payload.expires_at,
+            is_verified=payload.is_verified,
+            client_ip=client_ip,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return _fx_to_dto(snap)
+
+
+async def admin_list_fx_rates(
+    db: AsyncSession,
+    *,
+    base_currency: str | None = None,
+    is_verified: bool | None = None,
+    page: int = 1,
+    page_size: int = 25,
+) -> tuple[list[FxRateSnapshotDTO], int]:
+    try:
+        rows, total = await fx_service.admin_list_fx_snapshots(
+            db,
+            base_currency=base_currency,
+            is_verified=is_verified,
+            page=page,
+            page_size=page_size,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return [_fx_to_dto(r) for r in rows], total
+
+
+async def sweep_expired_offers_batch(
+    db: AsyncSession,
+    *,
+    batch_size: int = 500,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Transaction-safe, idempotent expiry sweep using FOR UPDATE SKIP LOCKED.
+
+    Marks expired active offers inactive/unavailable. NEVER deletes or modifies `price_history`.
+    """
+    ref_now = now if now is not None else datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+
+    expired_rows = await repo.lock_expired_active_offers(db, now=ref_now, batch_size=batch_size)
+    if not expired_rows:
+        await db.rollback()
+        return {"expired_count": 0, "variants_invalidated": 0}
+
+    affected_variants: set[uuid.UUID] = set()
+    for offer in expired_rows:
+        offer.is_active = False
+        offer.price_state = "unavailable"
+        offer.freshness_tier = "unavailable"
+        affected_variants.add(offer.variant_id)
+
+    await db.commit()
+    await invalidate_variant_pricing_caches(affected_variants)
+    return {
+        "expired_count": len(expired_rows),
+        "variants_invalidated": len(affected_variants),
+    }

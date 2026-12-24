@@ -1,4 +1,4 @@
-"""S4 Seller & Price Intelligence ORM models (#18-#20, #35, #52, #53, #56)."""
+"""S4 Seller & Price Intelligence ORM models (#18-#20, #35, #52, #53, #56, #57)."""
 
 from __future__ import annotations
 
@@ -37,6 +37,14 @@ class Seller(Base):
             "seller_type IN ('retailer','distributor','campus_store','manufacturer','peer')",
             name="valid_seller_type",
         ),
+        CheckConstraint(
+            "reliability_score IS NULL OR (reliability_score >= 0 AND reliability_score <= 1)",
+            name="reliability_range",
+        ),
+        CheckConstraint(
+            "reliability_score IS NULL OR reliability_evidence_basis IS NOT NULL",
+            name="reliability_requires_basis",
+        ),
         Index("ix_sellers_type_domain", "seller_type", "domain"),
     )
 
@@ -48,13 +56,17 @@ class Seller(Base):
         PG_UUID(as_uuid=True), ForeignKey("colleges.id", ondelete="SET NULL")
     )
     reliability_score: Mapped[Decimal | None] = mapped_column(Numeric(4, 3))
+    reliability_evidence_basis: Mapped[str | None] = mapped_column(String(120))
+    reliability_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     return_policy_days: Mapped[int | None] = mapped_column(Integer)
 
 
 class Offer(Base):
     __tablename__ = "offers"
     __table_args__ = (
-        UniqueConstraint("variant_id", "seller_id", "offer_url_hash", name="uq_offers_unique_url"),
+        UniqueConstraint(
+            "variant_id", "seller_id", "offer_url_hash", "item_condition", name="uq_offers_unique_url_cond"
+        ),
         CheckConstraint("current_price >= 0", name="non_negative_price"),
         CheckConstraint(
             "price_state IN ('live','cached','community_verified','unavailable')",
@@ -70,9 +82,13 @@ class Offer(Base):
         ),
         CheckConstraint(
             "item_condition IN ('new','refurbished','used')",
-            name="ck_offers_valid_item_condition",
+            name="valid_item_condition",
         ),
-        CheckConstraint("platform_fee >= 0", name="ck_offers_non_negative_platform_fee"),
+        CheckConstraint("platform_fee >= 0", name="non_negative_platform_fee"),
+        CheckConstraint("native_price IS NULL OR native_price >= 0", name="non_neg_native_price"),
+        CheckConstraint("fx_rate_to_inr IS NULL OR fx_rate_to_inr > 0", name="pos_fx_rate"),
+        CheckConstraint("stock_quantity IS NULL OR stock_quantity >= 0", name="non_neg_stock_qty"),
+        CheckConstraint("tax_status IN ('included','excluded','unknown')", name="valid_tax_status"),
         Index(
             "ix_offers_variant_avail_state_price",
             "variant_id",
@@ -86,6 +102,16 @@ class Offer(Base):
             "item_condition",
             "availability",
             postgresql_where=text("is_active = true"),
+        ),
+        Index(
+            "ix_offers_sweep_active_expires",
+            "expires_at",
+            postgresql_where=text("is_active = true AND expires_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_offers_provider_config",
+            "provider_config_id",
+            postgresql_where=text("provider_config_id IS NOT NULL"),
         ),
     )
 
@@ -103,6 +129,10 @@ class Offer(Base):
         ForeignKey("source_provenance.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    provider_config_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("provider_configs.id", ondelete="SET NULL"),
+    )
     offer_url_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     seller_url: Mapped[str] = mapped_column(Text, nullable=False)
     current_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
@@ -110,17 +140,25 @@ class Offer(Base):
     shipping_charge: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     other_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default="0.00")
     currency: Mapped[str] = mapped_column(CHAR(3), nullable=False, server_default="INR")
+    native_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    native_currency: Mapped[str | None] = mapped_column(CHAR(3))
+    fx_rate_to_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    fx_source: Mapped[str | None] = mapped_column(String(64))
+    fx_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     availability: Mapped[str] = mapped_column(String(32), nullable=False, server_default="unknown")
+    stock_quantity: Mapped[int | None] = mapped_column(Integer)
     price_state: Mapped[str] = mapped_column(String(32), nullable=False)
     freshness_tier: Mapped[str] = mapped_column(String(32), nullable=False)
     confirmation_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     last_verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     item_condition: Mapped[str] = mapped_column(String(24), nullable=False, server_default="new")
     tax_included: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    tax_status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="unknown")
     platform_fee: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default="0.00")
     delivery_note: Mapped[str | None] = mapped_column(String(255))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    anomaly_flagged: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     provider_offer_ref: Mapped[str | None] = mapped_column(String(255))
     normalization_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="v1")
 
@@ -141,12 +179,35 @@ class PriceHistory(Base):
         ),
         CheckConstraint(
             "item_condition IN ('new','refurbished','used')",
-            name="ck_price_history_valid_item_condition",
+            name="valid_item_condition",
         ),
-        CheckConstraint("mrp IS NULL OR mrp >= 0", name="ck_price_history_non_negative_mrp"),
-        CheckConstraint("other_charges >= 0", name="ck_price_history_non_negative_other_charges"),
+        CheckConstraint("mrp IS NULL OR mrp >= 0", name="non_negative_mrp"),
+        CheckConstraint("other_charges >= 0", name="non_negative_other_charges"),
+        CheckConstraint("record_kind IN ('observation','correction','retraction')", name="valid_record_kind"),
+        CheckConstraint("native_amount IS NULL OR native_amount >= 0", name="non_neg_native_amount"),
+        CheckConstraint("fx_rate_to_inr IS NULL OR fx_rate_to_inr > 0", name="pos_fx_rate"),
+        CheckConstraint("tax_status IN ('included','excluded','unknown')", name="valid_tax_status"),
+        CheckConstraint(
+            "(record_kind = 'observation' AND supersedes_history_id IS NULL) "
+            "OR (record_kind IN ('correction','retraction') AND supersedes_history_id IS NOT NULL)",
+            name="correction_links_prior",
+        ),
         Index("ix_price_history_observed_brin", "observed_at", postgresql_using="brin"),
         Index("ix_price_history_variant_observed", "variant_id", "observed_at"),
+        Index(
+            "uq_price_history_dedup",
+            "variant_id",
+            "seller_id",
+            "observation_dedup_hash",
+            unique=True,
+            postgresql_where=text("observation_dedup_hash IS NOT NULL"),
+        ),
+        Index(
+            "ix_price_history_variant_cond_observed",
+            "variant_id",
+            "item_condition",
+            text("observed_at DESC"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
@@ -178,6 +239,16 @@ class PriceHistory(Base):
     other_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default="0.00")
     provider_response_ref: Mapped[str | None] = mapped_column(String(255))
     normalization_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="v1")
+    observation_dedup_hash: Mapped[str | None] = mapped_column(CHAR(64))
+    record_kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default="observation")
+    supersedes_history_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("price_history.id", ondelete="RESTRICT")
+    )
+    native_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    native_currency: Mapped[str | None] = mapped_column(CHAR(3))
+    fx_rate_to_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    fx_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tax_status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="unknown")
 
 
 class Discount(Base):
@@ -369,5 +440,47 @@ class OfferConflictLog(Base):
     )
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class FxRateSnapshot(Base):
+    """Auditable, dated FX conversion snapshot (#57). Never substitute live rates silently."""
+
+    __tablename__ = "fx_rate_snapshots"
+    __table_args__ = (
+        UniqueConstraint(
+            "base_currency",
+            "quote_currency",
+            "source_name",
+            "observed_at",
+            name="uq_fx_rate_snapshots_pair_source_ts",
+        ),
+        CheckConstraint("base_currency ~ '^[A-Z]{3}$'", name="valid_base_currency"),
+        CheckConstraint("quote_currency ~ '^[A-Z]{3}$'", name="valid_quote_currency"),
+        CheckConstraint("rate > 0", name="positive_rate"),
+        CheckConstraint("expires_at >= observed_at", name="expiry_after_obs"),
+        Index(
+            "ix_fx_rate_snapshots_lookup",
+            "base_currency",
+            "quote_currency",
+            text("observed_at DESC"),
+            postgresql_where=text("is_verified = true"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
+    base_currency: Mapped[str] = mapped_column(CHAR(3), nullable=False)
+    quote_currency: Mapped[str] = mapped_column(CHAR(3), nullable=False, server_default="INR")
+    rate: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

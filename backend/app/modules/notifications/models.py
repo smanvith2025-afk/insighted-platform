@@ -7,7 +7,19 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -18,7 +30,32 @@ from app.core.ids import new_uuid7
 
 class PriceAlert(Base):
     __tablename__ = "price_alerts"
-    __table_args__ = (Index("ix_price_alerts_variant_active", "variant_id", "is_active"),)
+    __table_args__ = (
+        CheckConstraint("baseline_price_inr IS NULL OR baseline_price_inr > 0", name="pos_baseline"),
+        CheckConstraint("item_condition IN ('new','refurbished','used')", name="valid_item_condition"),
+        CheckConstraint("trigger_count >= 0", name="non_neg_trigger_count"),
+        CheckConstraint(
+            "last_triggered_price_inr IS NULL OR last_triggered_price_inr >= 0",
+            name="non_neg_last_price",
+        ),
+        CheckConstraint(
+            "target_price_inr IS NOT NULL OR drop_pct_threshold IS NOT NULL",
+            name="has_threshold",
+        ),
+        CheckConstraint("cooldown_hours BETWEEN 6 AND 168", name="valid_cooldown"),
+        CheckConstraint(
+            "drop_pct_threshold IS NULL OR (drop_pct_threshold >= 1 AND drop_pct_threshold <= 90)",
+            name="valid_drop_pct",
+        ),
+        Index("ix_price_alerts_variant_active", "variant_id", "is_active"),
+        Index("ix_price_alerts_user_active", "user_id", "is_active"),
+        Index(
+            "ix_price_alerts_eval_due",
+            "is_active",
+            "last_triggered_at",
+            postgresql_where=text("is_active = true"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -31,9 +68,24 @@ class PriceAlert(Base):
     )
     target_price_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     drop_pct_threshold: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    baseline_price_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    item_condition: Mapped[str] = mapped_column(String(24), nullable=False, server_default="new")
     cooldown_hours: Mapped[int] = mapped_column(Integer, nullable=False, server_default="24")
+    channel_in_app: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    channel_email: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    trigger_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_triggered_price_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    last_triggered_offer_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("offers.id", ondelete="SET NULL")
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
 
 class Notification(Base):

@@ -1,13 +1,15 @@
-"""S4 persistence repository boundary for provider configs and sync runs (#52, #53)."""
+"""S4 persistence repository boundary for provider configs, sync runs, and offers (#18-#20, #52, #53)."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.pricing.models import ProviderConfig, ProviderSyncRun
+from app.modules.pricing.models import Offer, ProviderConfig, ProviderSyncRun, Seller
+from app.modules.specifications.models import SourceProvenance
 
 
 async def list_provider_configs(
@@ -84,3 +86,75 @@ async def list_sync_runs(
     stmt = stmt.order_by(ProviderSyncRun.started_at.desc()).offset((page - 1) * page_size).limit(page_size)
     rows = [(r[0], r[1]) for r in (await db.execute(stmt)).all()]
     return rows, total
+
+
+async def list_offers_for_variant_joined(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    *,
+    condition: str = "new",
+    include_unavailable: bool = False,
+) -> list[tuple[Offer, Seller, SourceProvenance, ProviderConfig | None]]:
+    """Fetch offers for a single exact variant joined with seller, provenance, and provider config."""
+    stmt = (
+        select(Offer, Seller, SourceProvenance, ProviderConfig)
+        .join(Seller, Offer.seller_id == Seller.id)
+        .join(SourceProvenance, Offer.provenance_id == SourceProvenance.id)
+        .outerjoin(ProviderConfig, Offer.provider_config_id == ProviderConfig.id)
+        .where(Offer.variant_id == variant_id)
+    )
+    if condition != "all":
+        stmt = stmt.where(Offer.item_condition == condition)
+    if not include_unavailable:
+        stmt = stmt.where(Offer.is_active.is_(True), Offer.availability != "discontinued")
+    rows = (await db.execute(stmt)).all()
+    return [(r[0], r[1], r[2], r[3]) for r in rows]
+
+
+async def get_or_create_seller_by_name_domain(
+    db: AsyncSession,
+    *,
+    name: str,
+    domain: str | None,
+    seller_type: str = "retailer",
+) -> Seller:
+    """Resolve an existing seller by lower(name) + domain (or create without invented reliability)."""
+    stmt = select(Seller).where(func.lower(Seller.name) == name.strip().lower())
+    if domain:
+        stmt = stmt.where(func.lower(Seller.domain) == domain.strip().lower())
+    else:
+        stmt = stmt.where(Seller.domain.is_(None))
+    existing = (await db.execute(stmt.limit(1))).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    seller = Seller(
+        name=name.strip()[:180],
+        seller_type=seller_type,
+        domain=domain.strip().lower()[:180] if domain else None,
+        reliability_score=None,
+        reliability_evidence_basis=None,
+    )
+    db.add(seller)
+    await db.flush()
+    return seller
+
+
+async def lock_expired_active_offers(
+    db: AsyncSession,
+    *,
+    now: datetime,
+    batch_size: int = 500,
+) -> list[Offer]:
+    """Lock a bounded batch of expired active offers using FOR UPDATE SKIP LOCKED."""
+    stmt = (
+        select(Offer)
+        .where(
+            Offer.is_active.is_(True),
+            Offer.expires_at.is_not(None),
+            Offer.expires_at <= now,
+        )
+        .order_by(Offer.expires_at.asc())
+        .limit(batch_size)
+        .with_for_update(skip_locked=True)
+    )
+    return list((await db.execute(stmt)).scalars().all())

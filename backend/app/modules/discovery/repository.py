@@ -568,3 +568,15 @@ async def list_conflict_logs(
     )
     items = list((await db.execute(stmt)).scalars().all())
     return items, total
+
+
+async def get_conflict_log_by_id(
+    db: AsyncSession,
+    conflict_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> OfferConflictLog | None:
+    stmt = select(OfferConflictLog).where(OfferConflictLog.id == conflict_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()

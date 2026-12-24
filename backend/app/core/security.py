@@ -317,3 +317,24 @@ def require_roles(*allowed_roles: str) -> Callable[..., Any]:
         return current_user
 
     return _role_guard
+
+
+VERIFIED_STUDENT_STATUSES: frozenset[str] = frozenset({"email_verified", "id_verified"})
+
+
+async def require_verified_student(current_user: Any = Depends(get_current_user)) -> Any:
+    """Dependency requiring an active, unexpired email- or ID-verified student account."""
+    if current_user.verification_status not in VERIFIED_STUDENT_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verified student status is required for this action.",
+        )
+    exp = current_user.verification_expires_at
+    if exp is not None:
+        exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=UTC)
+        if exp_utc <= datetime.now(UTC):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Student verification has expired. Please re-verify your institutional status.",
+            )
+    return current_user

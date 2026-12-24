@@ -1,9 +1,10 @@
-"""S4 Pydantic v2 DTO schemas for Phase 4B provider management, sync, and partner imports."""
+"""S4 Pydantic v2 DTO schemas for Phase 4B provider management & Phase 4C-A offers/FX."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field
 ProviderTierLiteral = Literal["tier1_free", "tier2_affiliate", "tier3_paid"]
 SyncStatusLiteral = Literal["running", "succeeded", "partial", "failed", "rate_limited", "circuit_open"]
 IdentifierTypeLiteral = Literal["mpn", "isbn", "sku", "part_number"]
+TaxStatusLiteral = Literal["included", "excluded", "unknown"]
+ItemConditionLiteral = Literal["new", "refurbished", "used"]
+OfferConditionFilterLiteral = Literal["new", "refurbished", "used", "all"]
+OfferSortLiteral = Literal["tac_asc", "base_price_asc", "reliability_desc", "freshness_desc"]
+CommunityAvailabilityLiteral = Literal["in_stock", "limited_stock", "out_of_stock"]
 
 
 class IdentifierLookupItem(BaseModel):
@@ -112,3 +118,106 @@ class PartnerImportResponseDTO(BaseModel):
     rows_replayed: int
     rows_rejected: int
     validation_errors: list[PartnerRowErrorDTO]
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-A: Offers, Community Reports & FX Snapshots
+# ---------------------------------------------------------------------------
+
+
+class OfferSellerDTO(BaseModel):
+    id: uuid.UUID
+    name: str
+    seller_type: str
+    domain: str | None
+    reliability_score: Decimal | None
+    reliability_evidence_basis: str | None
+    return_policy_days: int | None
+
+
+class OfferFxSnapshotDTO(BaseModel):
+    rate: Decimal
+    source_name: str
+    observed_at: datetime
+    disclaimer: str = "Converted using dated verified FX snapshot; actual settlement rate may differ."
+
+
+class OfferDTO(BaseModel):
+    id: uuid.UUID
+    variant_id: uuid.UUID
+    seller: OfferSellerDTO
+    current_price_inr: Decimal
+    native_price: Decimal | None
+    native_currency: str | None
+    fx_snapshot: OfferFxSnapshotDTO | None
+    mrp_inr: Decimal | None
+    discount_amount_inr: Decimal | None
+    discount_pct: Decimal | None
+    shipping_charge_inr: Decimal | None
+    shipping_unknown: bool
+    platform_fee_inr: Decimal
+    other_charges_inr: Decimal
+    tax_status: TaxStatusLiteral
+    base_known_cost_inr: Decimal
+    comparable_total_inr: Decimal | None
+    item_condition: ItemConditionLiteral
+    availability: str
+    stock_quantity: int | None
+    price_state: str
+    freshness_tier: str
+    anomaly_flagged: bool
+    source_type: str
+    seller_url: str
+    confirmation_count: int
+    last_verified_at: datetime
+    expires_at: datetime | None
+
+
+class CommunityOfferReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    variant_id: uuid.UUID
+    seller_name: str = Field(min_length=2, max_length=180)
+    seller_url: str = Field(min_length=8, max_length=2048)
+    observed_price_inr: Decimal = Field(gt=0, le=Decimal("10000000.00"))
+    mrp_inr: Decimal | None = Field(default=None, gt=0, le=Decimal("10000000.00"))
+    shipping_charge_inr: Decimal | None = Field(default=None, ge=0, le=Decimal("100000.00"))
+    tax_status: TaxStatusLiteral = "unknown"
+    item_condition: ItemConditionLiteral = "new"
+    availability: CommunityAvailabilityLiteral = "in_stock"
+    note: str | None = Field(default=None, max_length=240)
+
+
+class CommunityOfferReportResponseDTO(BaseModel):
+    offer_id: uuid.UUID
+    price_state: Literal["community_verified"] = "community_verified"
+    confirmation_count: int
+    anomaly_flagged: bool
+    conflict_log_id: uuid.UUID | None
+
+
+class FxRateSnapshotCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_currency: str = Field(min_length=3, max_length=3)
+    quote_currency: str = Field(default="INR", min_length=3, max_length=3)
+    rate: Decimal = Field(gt=0, le=Decimal("999999.999999"))
+    source_name: str = Field(min_length=2, max_length=64)
+    source_url: str | None = Field(default=None, max_length=2048)
+    observed_at: datetime
+    expires_at: datetime
+    is_verified: bool = False
+
+
+class FxRateSnapshotDTO(BaseModel):
+    id: uuid.UUID
+    base_currency: str
+    quote_currency: str
+    rate: Decimal
+    source_name: str
+    source_url: str | None
+    observed_at: datetime
+    expires_at: datetime
+    is_verified: bool
+    created_by_id: uuid.UUID | None
+    created_at: datetime
