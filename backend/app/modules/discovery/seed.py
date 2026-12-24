@@ -1637,36 +1637,22 @@ DEMO_PRODUCTS: list[_ProdSpec] = [
     ),
 ]
 
-# Checkpoint 4A F-04 Remediation: strict per-(title, variant_label) allowlist of
-# manufacturer-supported model/part numbers. Unverified shorthand, generic module names,
-# laptop marketing lines, and mismatched caliper MPNs (e.g., 500-196-30 on 200mm) are
-# explicitly stored as NULL rather than inventing or reusing unverified codes.
+# Checkpoint 4A F-04 Final Polish: strict per-(title, variant_label) allowlist of the
+# 20 exact manufacturer-supported model/part numbers. Family-only codes (10),
+# unverified/misaligned codes (6), laptop marketing lines, and mismatched caliper MPNs
+# (e.g., 500-196-30 on 200mm) are explicitly stored as NULL rather than inventing or
+# reusing non-exact designations.
 VERIFIED_VARIANT_MODEL_NUMBERS: dict[tuple[str, str], str] = {
-    ("BME280 Environmental Sensor Module", "Standard"): "BME280",
-    ("BMP280 Barometric Pressure Sensor", "Standard"): "BMP280",
     ("Casio fx-9750GIII Graphing Calculator", "Graphing"): "FX-9750GIII",
     ("Casio fx-991CW ClassWiz Scientific Calculator", "ClassWiz CW"): "FX-991CW",
     ("Casio fx-991EX ClassWiz Scientific Calculator", "ClassWiz EX"): "FX-991EX",
-    ("DRV8825 Stepper Motor Driver Carrier", "Standard"): "DRV8825",
-    ("ESP32-C3-DevKitM-1", "Standard"): "ESP32-C3-DEVKITM-1",
-    ("ESP32-S3-DevKitC-1", "Standard"): "ESP32-S3-DEVKITC-1",
     ("Fluke 101 Digital Multimeter", "Standard"): "101",
     ("Fluke 115 True-RMS Digital Multimeter", "Standard"): "115",
     ("Fluke 117 Electricians Multimeter", "Standard"): "117",
-    ("HP 300s+ Scientific Calculator", "Standard"): "HP-300S+",
-    ("Hakko FX-600 Adjustable Soldering Iron", "Standard"): "FX-600",
-    ("Hakko FX-888D Digital Soldering Station", "IN 230V"): "FX-888D",
     ("Hantek DSO2C10 Digital Storage Oscilloscope", "Standard"): "DSO2C10",
-    ("L293D Motor Driver IC", "DIP-16"): "L293D",
-    ("L298N Dual H-Bridge Motor Driver Module", "Standard"): "L298N",
-    ("LM35 Analog Temperature Sensor", "TO-92"): "LM35",
-    ("LM358 Dual Operational Amplifier IC", "DIP-8"): "LM358",
-    ("LM7805 Linear Voltage Regulator IC", "TO-220"): "LM7805",
     ("MG996R Metal Gear Servo Motor", "Standard"): "MG996R",
-    ("MPU-6050 6-Axis Accelerometer & Gyroscope", "Standard"): "MPU-6050",
     ("Meco 108B+TRMS Digital Multimeter", "Standard"): "108B+TRMS",
     ("Mitutoyo Digital Vernier Caliper", "150mm"): "500-196-30",
-    ("NE555 Precision Timer IC", "DIP-8"): "NE555",
     ("Rigol DS1054Z Digital Storage Oscilloscope", "Standard"): "DS1054Z",
     ("SG90 Micro Servo Motor", "Standard"): "SG90",
     ("Siglent SDS1104X-E Digital Oscilloscope", "Standard"): "SDS1104X-E",
@@ -1677,7 +1663,6 @@ VERIFIED_VARIANT_MODEL_NUMBERS: dict[tuple[str, str], str] = {
     ("UNI-T UT210E Mini Clamp Meter", "Standard"): "UT210E",
     ("UNI-T UT33A+ Digital Multimeter", "Standard"): "UT33A+",
     ("UNI-T UT61E+ True-RMS Digital Multimeter", "Standard"): "UT61E+",
-    ("Weller WE1010 Digital Soldering Station", "IN 230V"): "WE1010",
 }
 
 

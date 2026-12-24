@@ -58,17 +58,38 @@ async def test_catalog_search_tsvector_trgm_filters_and_edge_cases(client: Async
     assert r_brand_wild.status_code == 200
     assert r_brand_wild.json()["meta"]["total"] == 0
 
-    # F-07: Non-destructive category hint preserves cross-category results!
-    r_cross_tb = await client.get("/api/v1/products/search?q=textbook%20ESP32")
-    assert r_cross_tb.status_code == 200
-    # Even when hint favors microcontrollers, cross-category search does not hard-exclude other categories
-    r_sensor = await client.get("/api/v1/products/search?q=Arduino%20sensor%20module")
-    assert r_sensor.status_code == 200
-    # With non-destructive boost, sensors-modules matches appear via trgm/title/category without being dropped
-    r_tb_only = await client.get("/api/v1/products/search?q=ESP32%20Algorithms")
-    assert r_tb_only.status_code == 200
-    assert r_tb_only.json()["data"]["parsed_filters"]["category_hint"] == "microcontrollers-dev-boards"
+    # F-07: Non-destructive category hint boosts matching category without dropping cross-category hits!
+    r_robotics = await client.get("/api/v1/products/search?q=robotics&page_size=30")
+    assert r_robotics.status_code == 200
+    rob_body = r_robotics.json()
+    rob_items = rob_body["data"]["items"]
+    rob_cats = {item["category_slug"] for item in rob_items}
+    assert rob_body["data"]["parsed_filters"]["category_hint"] == "robotics-actuators"
+    assert rob_body["meta"]["total"] >= 3
+    assert "robotics-actuators" in rob_cats
+    assert len(rob_cats - {"robotics-actuators"}) >= 1
+    assert "sensors-modules" in rob_cats
+    assert rob_items[0]["category_slug"] == "robotics-actuators"
+
+    r_mcu = await client.get("/api/v1/products/search?q=microcontroller&page_size=30")
+    assert r_mcu.status_code == 200
+    mcu_body = r_mcu.json()
+    mcu_items = mcu_body["data"]["items"]
+    mcu_cats = {item["category_slug"] for item in mcu_items}
+    assert mcu_body["data"]["parsed_filters"]["category_hint"] == "microcontrollers-dev-boards"
+    assert mcu_body["meta"]["total"] >= 2
+    assert "microcontrollers-dev-boards" in mcu_cats
+    assert "circuit-prototyping" in mcu_cats
+
     # Confirm explicit category_slug STILL hard-filters
+    r_explicit_hit = await client.get(
+        "/api/v1/products/search?q=robotics&category_slug=sensors-modules&page_size=30"
+    )
+    assert r_explicit_hit.status_code == 200
+    exp_items = r_explicit_hit.json()["data"]["items"]
+    assert r_explicit_hit.json()["meta"]["total"] >= 1
+    assert all(item["category_slug"] == "sensors-modules" for item in exp_items)
+
     r_explicit = await client.get("/api/v1/products/search?q=Casio&category_slug=engineering-textbooks")
     assert r_explicit.status_code == 200
     assert r_explicit.json()["meta"]["total"] == 0

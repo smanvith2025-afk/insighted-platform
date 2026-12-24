@@ -400,7 +400,7 @@ async def test_demo_catalogue_seed_provenance_and_idempotency_f04() -> None:
         assert cal_map["150mm"] == "500-196-30"
         assert cal_map["200mm"] is None
 
-        # F-04: Exactly the allowlisted verified model numbers are non-null (zero synthetic shorthand!)
+        # F-04: Exactly the 20 allowlisted verified model numbers are non-null (16 non-exact cleared to NULL!)
         non_null_models = (
             await session.execute(
                 select(Product.title, ProductVariant.variant_label, ProductVariant.model_number)
@@ -408,9 +408,29 @@ async def test_demo_catalogue_seed_provenance_and_idempotency_f04() -> None:
                 .where(ProductVariant.is_demo_seed.is_(True), ProductVariant.model_number.is_not(None))
             )
         ).all()
-        assert len(non_null_models) == len(VERIFIED_VARIANT_MODEL_NUMBERS) == 36
+        assert len(non_null_models) == len(VERIFIED_VARIANT_MODEL_NUMBERS) == 20
         for title, vlabel, mnum in non_null_models:
             assert VERIFIED_VARIANT_MODEL_NUMBERS.get((title, vlabel)) == mnum
+
+        cleared_non_exact_models = {
+            "ESP32-S3-DEVKITC-1",
+            "ESP32-C3-DEVKITM-1",
+            "FX-888D",
+            "FX-600",
+            "WE1010",
+            "LM35",
+            "LM358",
+            "LM7805",
+            "NE555",
+            "L293D",
+            "BME280",
+            "BMP280",
+            "MPU-6050",
+            "L298N",
+            "DRV8825",
+            "HP-300S+",
+        }
+        assert not ({mnum for _, _, mnum in non_null_models} & cleared_non_exact_models)
 
         # Zero fabricated offers, prices, history, specs, or enabled providers
         assert int((await session.execute(select(func.count(Offer.id)))).scalar_one()) == 0
@@ -583,6 +603,7 @@ async def test_quarantine_safeguards_concurrency_replay_and_rbac(client: AsyncCl
                 "brand_name": "Espressif",
                 "category_slug": "microcontrollers-dev-boards",
                 "mpn": test_mpn,
+                "gtin": "036000291452",
                 "differentiators": {"flash_mb": "16MB"},
             },
         )
@@ -658,7 +679,66 @@ async def test_quarantine_safeguards_concurrency_replay_and_rbac(client: AsyncCl
             ).scalar_one()
             assert created_v.sku_fingerprint == expected_16mb_fp
 
-        # F-03: duplicate create_new_variant with same fingerprint -> 409
+        # F-03: duplicate create_new_variant with identical canonical fingerprint -> HTTP 409
+        r_dup_fp = await client.post(
+            "/api/v1/admin/data-quality/identity/resolve-candidate",
+            headers=admin_hdr,
+            json={
+                "provider_key": "element14_in",
+                "seller_name": seller_name,
+                "external_item_id": f"EXT-DUP-FP-{tag}",
+                "raw_title": f"Espressif Test Dev Board {tag} 16MB",
+                "brand_name": "Espressif",
+                "category_slug": "microcontrollers-dev-boards",
+                "mpn": test_mpn,
+                "gtin": "4006381333931",
+                "differentiators": {"flash_mb": "16MB"},
+            },
+        )
+        assert r_dup_fp.status_code == 201
+        dup_fp_data = r_dup_fp.json()["data"]
+        dup_fp_mid = dup_fp_data["mapping"]["id"]
+        created_mapping_ids.append(uuid.UUID(dup_fp_mid))
+        assert dup_fp_data["mapping"]["match_status"] == "quarantined"
+
+        r_dup_resolve = await client.post(
+            f"/api/v1/admin/data-quality/quarantine/{dup_fp_mid}/resolve",
+            headers=admin_hdr,
+            json={
+                "action": "create_new_variant",
+                "new_product_id": str(test_prod_id),
+                "new_variant_label": "16MB Flash Duplicate",
+                "review_notes": "Attempt duplicate canonical fingerprint insert.",
+            },
+        )
+        assert r_dup_resolve.status_code == 409
+        async with async_session_factory() as session:
+            fp_rows = (
+                (
+                    await session.execute(
+                        select(ProductVariant).where(ProductVariant.sku_fingerprint == expected_16mb_fp)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(fp_rows) == 1
+            assert fp_rows[0].id == new_var_id
+            assert fp_rows[0].variant_label == "16MB Flash"
+            prod_variants = (
+                (await session.execute(select(ProductVariant).where(ProductVariant.product_id == test_prod_id)))
+                .scalars()
+                .all()
+            )
+            assert len(prod_variants) == 2
+            test_prods = (
+                (await session.execute(select(Product).where(Product.title == f"Espressif Test Dev Board {tag}")))
+                .scalars()
+                .all()
+            )
+            assert len(test_prods) == 1
+
+        # F-03: Concurrent resolution race -> EXACTLY one 200 and one 409!
         r_conf2 = await client.post(
             "/api/v1/admin/data-quality/identity/resolve-candidate",
             headers=admin_hdr,
@@ -676,7 +756,6 @@ async def test_quarantine_safeguards_concurrency_replay_and_rbac(client: AsyncCl
         assert r_conf2.status_code == 201
         created_mapping_ids.append(uuid.UUID(r_conf2.json()["data"]["mapping"]["id"]))
 
-        # F-03: Concurrent resolution race -> EXACTLY one 200 and one 409!
         mid_race = r_conf2.json()["data"]["mapping"]["id"]
         race_a, race_b = await asyncio.gather(
             client.post(
