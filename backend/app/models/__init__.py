@@ -1,4 +1,4 @@
-"""Central ORM model registry importing all 51 physical tables (Phase 3 Checkpoint B)."""
+"""Central ORM model registry importing all 56 physical tables (Phase 4 Checkpoint 4A)."""
 
 from app.modules.academic.models import (
     AcademicResource,
@@ -27,6 +27,7 @@ from app.modules.budget.models import (
     ProjectComponent,
     ShoppingList,
     ShoppingListItem,
+    StudentWatchlist,
 )
 from app.modules.compatibility.models import ProductCompatibility, SoftwareRequirement
 from app.modules.discovery.models import (
@@ -35,6 +36,7 @@ from app.modules.discovery.models import (
     ProductCategory,
     ProductMedia,
     ProductVariant,
+    SellerProductMapping,
 )
 from app.modules.marketplace.models import (
     EquipmentBooking,
@@ -49,7 +51,15 @@ from app.modules.notifications.models import (
     Notification,
     PriceAlert,
 )
-from app.modules.pricing.models import Discount, Offer, PriceHistory, Seller
+from app.modules.pricing.models import (
+    Discount,
+    Offer,
+    OfferConflictLog,
+    PriceHistory,
+    ProviderConfig,
+    ProviderSyncRun,
+    Seller,
+)
 from app.modules.recommendations.models import Recommendation, RecommendationExplanation
 from app.modules.reviews.models import (
     BrandReliabilityStat,
@@ -84,6 +94,7 @@ __all__ = [
     "MarketplaceListing",
     "Notification",
     "Offer",
+    "OfferConflictLog",
     "PasswordResetToken",
     "PriceAlert",
     "PriceHistory",
@@ -95,6 +106,8 @@ __all__ = [
     "ProductVariant",
     "Project",
     "ProjectComponent",
+    "ProviderConfig",
+    "ProviderSyncRun",
     "Recommendation",
     "RecommendationExplanation",
     "Rental",
@@ -102,6 +115,7 @@ __all__ = [
     "ReviewAuthenticityAssessment",
     "ReviewSource",
     "Seller",
+    "SellerProductMapping",
     "Semester",
     "ShoppingList",
     "ShoppingListItem",
@@ -110,6 +124,7 @@ __all__ = [
     "StudentChecklistItem",
     "StudentExperience",
     "StudentProfile",
+    "StudentWatchlist",
     "Subject",
     "User",
 ]

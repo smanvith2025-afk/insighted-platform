@@ -28,7 +28,10 @@ from app.modules.budget.router import router as s10_router
 from app.modules.compatibility.router import DESCRIPTOR as S7_DESC
 from app.modules.compatibility.router import router as s7_router
 from app.modules.discovery.router import DESCRIPTOR as S3_DESC
+from app.modules.discovery.router import admin_data_quality_router as s3_admin_data_quality_router
+from app.modules.discovery.router import products_router as s3_products_router
 from app.modules.discovery.router import router as s3_router
+from app.modules.discovery.router import variants_router as s3_variants_router
 from app.modules.marketplace.router import DESCRIPTOR as S11_DESC
 from app.modules.marketplace.router import router as s11_router
 from app.modules.notifications.router import DESCRIPTOR as S12_DESC
@@ -93,6 +96,9 @@ for _router in (
     s2_checklist_router,
     s2_admin_academic_router,
     s3_router,
+    s3_products_router,
+    s3_variants_router,
+    s3_admin_data_quality_router,
     s4_router,
     s5_router,
     s6_router,

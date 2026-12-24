@@ -69,9 +69,7 @@ class ProjectComponent(Base):
     )
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     slot_role: Mapped[str] = mapped_column(String(80), nullable=False)
-    auto_added_accessory: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default="false"
-    )
+    auto_added_accessory: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     unmatched_label: Mapped[str | None] = mapped_column(String(200))
 
 
@@ -92,9 +90,7 @@ class Budget(Base):
     )
     total_cap_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     currency: Mapped[str] = mapped_column(CHAR(3), nullable=False, server_default="INR")
-    category_allocations: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False, server_default="{}"
-    )
+    category_allocations: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
 
 
 class ShoppingList(Base):
@@ -141,7 +137,36 @@ class ShoppingListItem(Base):
         PG_UUID(as_uuid=True), ForeignKey("offers.id", ondelete="SET NULL")
     )
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
-    acquisition_mode: Mapped[str] = mapped_column(
-        String(24), nullable=False, server_default="buy_new"
-    )
+    acquisition_mode: Mapped[str] = mapped_column(String(24), nullable=False, server_default="buy_new")
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="planned")
+
+
+class StudentWatchlist(Base):
+    """Student-owned saved variants for tracking & alert setup (#55)."""
+
+    __tablename__ = "student_watchlists"
+    __table_args__ = (
+        UniqueConstraint("user_id", "variant_id", name="uq_student_watchlists_user_variant"),
+        CheckConstraint(
+            "target_budget_inr IS NULL OR target_budget_inr > 0",
+            name="ck_student_watchlists_pos_budget",
+        ),
+        Index("ix_student_watchlists_user_created", "user_id", "created_at"),
+        Index("ix_student_watchlists_variant", "variant_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    variant_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("product_variants.id", ondelete="CASCADE"), nullable=False
+    )
+    target_budget_inr: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    notes: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

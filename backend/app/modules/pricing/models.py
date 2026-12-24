@@ -1,10 +1,11 @@
-"""S4 Seller & Price Intelligence ORM models (#18 sellers, #19 offers, #20 price_history, #35 discounts)."""
+"""S4 Seller & Price Intelligence ORM models (#18-#20, #35, #52, #53, #56)."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     CHAR,
@@ -19,7 +20,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -65,12 +68,24 @@ class Offer(Base):
             "availability IN ('in_stock','limited_stock','out_of_stock','pre_order','discontinued','unknown')",
             name="valid_availability",
         ),
+        CheckConstraint(
+            "item_condition IN ('new','refurbished','used')",
+            name="ck_offers_valid_item_condition",
+        ),
+        CheckConstraint("platform_fee >= 0", name="ck_offers_non_negative_platform_fee"),
         Index(
             "ix_offers_variant_avail_state_price",
             "variant_id",
             "availability",
             "price_state",
             "current_price",
+        ),
+        Index(
+            "ix_offers_variant_active_cond",
+            "variant_id",
+            "item_condition",
+            "availability",
+            postgresql_where=text("is_active = true"),
         ),
     )
 
@@ -93,15 +108,21 @@ class Offer(Base):
     current_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     mrp: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     shipping_charge: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
-    other_charges: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, server_default="0.00"
-    )
+    other_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default="0.00")
     currency: Mapped[str] = mapped_column(CHAR(3), nullable=False, server_default="INR")
     availability: Mapped[str] = mapped_column(String(32), nullable=False, server_default="unknown")
     price_state: Mapped[str] = mapped_column(String(32), nullable=False)
     freshness_tier: Mapped[str] = mapped_column(String(32), nullable=False)
     confirmation_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     last_verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    item_condition: Mapped[str] = mapped_column(String(24), nullable=False, server_default="new")
+    tax_included: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    platform_fee: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default="0.00")
+    delivery_note: Mapped[str | None] = mapped_column(String(255))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    provider_offer_ref: Mapped[str | None] = mapped_column(String(255))
+    normalization_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="v1")
 
 
 class PriceHistory(Base):
@@ -118,6 +139,12 @@ class PriceHistory(Base):
             "freshness_tier IN ('live_lt_15m','recent_24h','aging_7d','stale_gt_7d','unavailable')",
             name="valid_freshness_tier",
         ),
+        CheckConstraint(
+            "item_condition IN ('new','refurbished','used')",
+            name="ck_price_history_valid_item_condition",
+        ),
+        CheckConstraint("mrp IS NULL OR mrp >= 0", name="ck_price_history_non_negative_mrp"),
+        CheckConstraint("other_charges >= 0", name="ck_price_history_non_negative_other_charges"),
         Index("ix_price_history_observed_brin", "observed_at", postgresql_using="brin"),
         Index("ix_price_history_variant_observed", "variant_id", "observed_at"),
     )
@@ -146,13 +173,16 @@ class PriceHistory(Base):
     observed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    item_condition: Mapped[str] = mapped_column(String(24), nullable=False, server_default="new")
+    mrp: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    other_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, server_default="0.00")
+    provider_response_ref: Mapped[str | None] = mapped_column(String(255))
+    normalization_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="v1")
 
 
 class Discount(Base):
     __tablename__ = "discounts"
-    __table_args__ = (
-        Index("ix_discounts_expires_verification", "expires_at", "requires_college_verification"),
-    )
+    __table_args__ = (Index("ix_discounts_expires_verification", "expires_at", "requires_college_verification"),)
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
     brand_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -169,12 +199,175 @@ class Discount(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     discount_type: Mapped[str] = mapped_column(String(64), nullable=False)
     value_text: Mapped[str] = mapped_column(String(160), nullable=False)
-    requires_college_verification: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default="false"
-    )
+    requires_college_verification: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     region: Mapped[str] = mapped_column(String(16), nullable=False, server_default="IN")
     official_url: Mapped[str] = mapped_column(Text, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_verified_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ProviderConfig(Base):
+    """Non-secret provider adapter registry (#52). Never store API keys or tokens here."""
+
+    __tablename__ = "provider_configs"
+    __table_args__ = (
+        CheckConstraint(
+            "provider_tier IN ('tier1_free','tier2_affiliate','tier3_paid')",
+            name="ck_provider_configs_valid_tier",
+        ),
+        CheckConstraint(
+            "circuit_state IN ('closed','open','half_open')",
+            name="ck_provider_configs_valid_circuit_state",
+        ),
+        CheckConstraint("live_ttl_minutes >= 0", name="ck_provider_configs_non_neg_ttl"),
+        CheckConstraint("rpm_limit IS NULL OR rpm_limit > 0", name="ck_provider_configs_pos_rpm"),
+        CheckConstraint(
+            "daily_quota_limit IS NULL OR daily_quota_limit > 0",
+            name="ck_provider_configs_pos_daily_quota",
+        ),
+        CheckConstraint(
+            "sync_interval_minutes IS NULL OR sync_interval_minutes > 0",
+            name="ck_provider_configs_pos_sync_interval",
+        ),
+        Index(
+            "ix_provider_configs_enabled",
+            "is_enabled",
+            postgresql_where=text("is_enabled = true"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
+    provider_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider_tier: Mapped[str] = mapped_column(String(24), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    requires_paid_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    credentials_env_prefix: Mapped[str | None] = mapped_column(String(64))
+    base_url: Mapped[str | None] = mapped_column(String(255))
+    allowed_hosts: Mapped[list[str]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    rpm_limit: Mapped[int | None] = mapped_column(Integer)
+    daily_quota_limit: Mapped[int | None] = mapped_column(Integer)
+    live_ttl_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="15")
+    sync_interval_minutes: Mapped[int | None] = mapped_column(Integer)
+    circuit_state: Mapped[str] = mapped_column(String(16), nullable=False, server_default="closed")
+    circuit_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    updated_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ProviderSyncRun(Base):
+    """Execution audit ledger for provider sync batches (#53)."""
+
+    __tablename__ = "provider_sync_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "trigger_type IN ('scheduled','on_demand','admin_manual','import_csv')",
+            name="ck_provider_sync_runs_valid_trigger",
+        ),
+        CheckConstraint(
+            "status IN ('running','succeeded','partial','failed','rate_limited','circuit_open')",
+            name="ck_provider_sync_runs_valid_status",
+        ),
+        CheckConstraint(
+            "duration_ms IS NULL OR duration_ms >= 0",
+            name="ck_provider_sync_runs_non_neg_duration",
+        ),
+        CheckConstraint(
+            "requests_made >= 0 AND quota_consumed >= 0 AND items_fetched >= 0 "
+            "AND items_exact_matched >= 0 AND items_quarantined >= 0 "
+            "AND items_rejected >= 0 AND offers_updated >= 0 "
+            "AND history_points_added >= 0 AND conflicts_logged >= 0",
+            name="ck_provider_sync_runs_non_neg_counts",
+        ),
+        Index("ix_provider_sync_runs_provider_started", "provider_config_id", "started_at"),
+        Index("ix_provider_sync_runs_status_started", "status", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
+    provider_config_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("provider_configs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    trigger_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    triggered_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    requests_made: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    quota_consumed: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    items_fetched: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    items_exact_matched: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    items_quarantined: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    items_rejected: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    offers_updated: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    history_points_added: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    conflicts_logged: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    error_summary: Mapped[str | None] = mapped_column(String(500))
+    celery_task_id: Mapped[str | None] = mapped_column(String(128))
+
+
+class OfferConflictLog(Base):
+    """Immutable conflict & anomaly log retaining multi-source disagreements (#56)."""
+
+    __tablename__ = "offer_conflict_logs"
+    __table_args__ = (
+        CheckConstraint(
+            "conflict_type IN ('price_disagreement','stock_disagreement','price_jump_anomaly',"
+            "'currency_mismatch','spec_disagreement','identity_conflict')",
+            name="ck_offer_conflict_logs_valid_type",
+        ),
+        CheckConstraint(
+            "resolved_status IN ('auto_resolved','pending_review','confirmed','dismissed')",
+            name="ck_offer_conflict_logs_valid_status",
+        ),
+        Index("ix_offer_conflict_logs_status_detected", "resolved_status", "detected_at"),
+        Index("ix_offer_conflict_logs_variant_detected", "variant_id", "detected_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
+    variant_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("product_variants.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    offer_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("offers.id", ondelete="SET NULL")
+    )
+    conflict_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_a_provenance_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("source_provenance.id", ondelete="SET NULL")
+    )
+    source_b_provenance_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("source_provenance.id", ondelete="SET NULL")
+    )
+    value_a: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    value_b: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    delta_pct: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
+    resolution_rule: Mapped[str] = mapped_column(String(64), nullable=False)
+    resolved_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="pending_review")
+    resolved_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    detected_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

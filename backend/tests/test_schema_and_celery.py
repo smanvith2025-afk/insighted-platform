@@ -1,4 +1,4 @@
-"""Tests verifying exact 51-table schema (Checkpoint B), extensions, constraints, Redis, and Celery ping."""
+"""Tests verifying exact 56-table schema (Phase 4A), extensions, constraints, Redis, and Celery ping."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from app.core.ids import new_uuid7
 from app.core.redis import check_redis_connection
 
 
-def test_orm_metadata_has_exact_51_tables() -> None:
-    assert len(Base.metadata.tables) == 51
+def test_orm_metadata_has_exact_56_tables() -> None:
+    assert len(Base.metadata.tables) == 56
 
 
-async def test_postgres_has_exact_51_tables_and_extensions() -> None:
+async def test_postgres_has_exact_56_tables_and_extensions() -> None:
     async with async_session_factory() as session:
         table_rows = await session.execute(
             text(
@@ -30,7 +30,7 @@ async def test_postgres_has_exact_51_tables_and_extensions() -> None:
         )
         db_tables = {row[0] for row in table_rows.all()}
         orm_tables = set(Base.metadata.tables.keys())
-        assert len(db_tables) == 51
+        assert len(db_tables) == 56
         assert db_tables == orm_tables
 
         ext_rows = await session.execute(
@@ -49,10 +49,7 @@ async def test_offers_price_state_check_constraint_enforced() -> None:
                 {"id": cat_id, "s": f"cat-{cat_id.hex[:8]}", "n": "Test Cat"},
             )
             await session.execute(
-                text(
-                    "INSERT INTO products (id, category_id, slug, title) "
-                    "VALUES (:id, :c, :s, :t)"
-                ),
+                text("INSERT INTO products (id, category_id, slug, title) VALUES (:id, :c, :s, :t)"),
                 {"id": prod_id, "c": cat_id, "s": f"p-{prod_id.hex[:8]}", "t": "Test Prod"},
             )
             await session.execute(
@@ -105,9 +102,7 @@ async def test_equipment_bookings_overlap_exclusion_enforced() -> None:
         t_overlap_end = t0 + timedelta(hours=3)
         try:
             await session.execute(
-                text(
-                    "INSERT INTO users (id, email, password_hash) VALUES (:id, :e, 'hash')"
-                ),
+                text("INSERT INTO users (id, email, password_hash) VALUES (:id, :e, 'hash')"),
                 {"id": user_id, "e": f"u-{user_id.hex[:8]}@example.ac.in"},
             )
             await session.execute(

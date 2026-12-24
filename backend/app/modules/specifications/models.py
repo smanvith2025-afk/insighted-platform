@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -33,6 +34,10 @@ class SourceProvenance(Base):
             "'google_books','user_submitted','admin_curated','community_verified')",
             name="valid_source_type",
         ),
+        CheckConstraint(
+            "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
+            name="ck_source_provenance_valid_confidence",
+        ),
         Index("ix_source_provenance_provider_fetched", "provider_name", "fetched_at"),
     )
 
@@ -44,6 +49,10 @@ class SourceProvenance(Base):
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    normalization_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default="v1")
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3))
+    http_status: Mapped[int | None] = mapped_column(SmallInteger)
+    provider_request_id: Mapped[str | None] = mapped_column(String(128))
 
 
 class ProductSpecification(Base):
