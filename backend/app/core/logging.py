@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import MutableMapping
+import re
+from collections.abc import Iterable, MutableMapping
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import structlog
 
@@ -21,11 +23,20 @@ REDACTED_KEYS = frozenset(
         "csrf_token",
         "token_hash",
         "authorization",
+        "bearer",
         "cookie",
+        "set-cookie",
         "otp",
         "otp_hash",
         "api_key",
+        "apikey",
+        "callinfo.apikey",
+        "x-api-key",
         "secret",
+        "client_secret",
+        "x-digikey-client-secret",
+        "x-digikey-client-id",
+        "fk-affiliate-token",
         "jwt_secret_key",
         "id_encryption_key",
         "hash_salt",
@@ -35,8 +46,61 @@ REDACTED_KEYS = frozenset(
         "mouser_api_key",
         "element14_api_key",
         "digikey_client_secret",
+        "digikey_client_id",
+        "serpapi_api_key",
+        "keepa_api_key",
     }
 )
+
+_SENSITIVE_QUERY_PARAMS = frozenset(
+    {
+        "apikey",
+        "api_key",
+        "callinfo.apikey",
+        "token",
+        "access_token",
+        "refresh_token",
+        "secret",
+        "client_secret",
+        "key",
+        "password",
+        "auth",
+    }
+)
+
+_SENSITIVE_TEXT_PATTERN = re.compile(
+    r"(?i)((?:callinfo\.apikey|api_?key|access_token|client_secret|token|password|secret)\s*[=:]\s*|\bbearer\s+)([^\s&;,'\"}\]]+)"
+)
+
+
+def scrub_url_secrets(url: str) -> str:
+    """Strip embedded userinfo and redact sensitive query parameter values from a URL."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "[INVALID_URL]"
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = f"[REDACTED]@{netloc.rsplit('@', 1)[1]}"
+    if parts.query:
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        scrubbed_pairs = [
+            (k, "[REDACTED]" if k.strip().lower() in _SENSITIVE_QUERY_PARAMS else v) for k, v in pairs
+        ]
+        query = urlencode(scrubbed_pairs, doseq=True)
+    else:
+        query = ""
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def scrub_text_secrets(text: str, secret_values: Iterable[str] = ()) -> str:
+    """Redact known secret substrings and sensitive key=value patterns from text."""
+    cleaned = text
+    for secret in secret_values:
+        if secret and len(secret) >= 4:
+            cleaned = cleaned.replace(secret, "[REDACTED]")
+    cleaned = _SENSITIVE_TEXT_PATTERN.sub(r"\1[REDACTED]", cleaned)
+    return cleaned
 
 
 def sanitize_mapping(data: dict[str, Any]) -> dict[str, Any]:
