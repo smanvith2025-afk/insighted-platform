@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from celery import Celery
+from celery.schedules import crontab
 from kombu import Connection
 
 from app.core.config import settings
@@ -14,6 +15,7 @@ celery_app = Celery(
     "insighted",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
+    include=["app.modules.auth_profiles.tasks"],
 )
 
 celery_app.conf.update(
@@ -31,6 +33,10 @@ celery_app.conf.update(
         "insighted-heartbeat-every-5-min": {
             "task": "app.core.celery_app.heartbeat",
             "schedule": 300.0,
+        },
+        "s1-purge-expired-verification-docs-daily": {
+            "task": "app.modules.auth_profiles.tasks.purge_expired_verification_docs",
+            "schedule": crontab(hour=2, minute=30),
         },
     },
 )

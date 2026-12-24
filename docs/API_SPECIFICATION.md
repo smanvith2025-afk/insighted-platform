@@ -38,21 +38,32 @@
 
 ## 2. Endpoint Catalog by Logical Service
 
-### S1 — Authentication & Student Profiles (`/auth`, `/profile`, `/verification`)
+### S1 — Authentication & Student Profiles (`/auth`, `/profile`, `/verification`) — *Implemented (Phase 3 Checkpoint A)*
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/auth/register` | Public | Create account (Argon2id hash, DPDP consent timestamp required) |
-| `POST` | `/auth/login` | Public | Issue JWT access token + HttpOnly refresh cookie |
-| `POST` | `/auth/refresh` | Cookie | Rotate refresh token & issue new access token |
-| `POST` | `/auth/logout` | User | Revoke refresh session |
+| `POST` | `/auth/register` | Public (RL) | Create account (Argon2id hash, explicit DPDP consent required, `extra="forbid"`) |
+| `POST` | `/auth/login` | Public (RL) | Issue short-lived access JWT + rotating `HttpOnly` refresh cookie + double-submit CSRF token |
+| `GET` | `/auth/csrf` | Public | Return active CSRF cookie token for browser SPA reload sync (`Cache-Control: no-store`) |
+| `POST` | `/auth/refresh` | Cookie + Dual CSRF | Rotate refresh token & detect token-family replay (`Origin` + `X-CSRF-Token` required) |
+| `POST` | `/auth/logout` | Cookie + Dual CSRF | Revoke active refresh session & clear cookies |
+| `POST` | `/auth/logout-all` | User | Revoke all refresh sessions across devices |
+| `GET` | `/auth/me` | User | Return authenticated user identity summary |
+| `GET` | `/auth/sessions` | User | List active non-revoked refresh sessions |
+| `DELETE` | `/auth/sessions/{id}` | User | Revoke a specific session owned by the current user (`404` anti-IDOR) |
+| `POST` | `/auth/password-reset/request` | Public (RL) | Anti-enumeration `202` generic reset request (single-use hashed token emailed) |
+| `POST` | `/auth/password-reset/confirm` | Public (RL) | Validate single-use reset token, update Argon2id hash, revoke all sessions |
+| `POST` | `/auth/change-password` | User (RL) | Verify current password, update hash, revoke all other sessions |
 | `GET` | `/profile` | User | Retrieve student profile, academic context, preferences |
-| `PATCH` | `/profile` | User | Update branch, semester, budget cap, owned gear, ranking weights |
-| `DELETE` | `/profile` | User | DPDP right-to-erasure request (anonymizes PII, cancels alerts) |
-| `POST` | `/verification/email/request` | User | Send OTP to `.ac.in` / `.edu.in` institutional email |
-| `POST` | `/verification/email/confirm` | User | Verify OTP → upgrade role to `verified_student` |
-| `POST` | `/verification/id-upload` | User | Upload college ID to encrypted ephemeral store for moderation |
-| `GET` | `/verification/status` | User | Check current verification status & expiry |
+| `PATCH` | `/profile` | User | Update allowlisted fields only (`extra="forbid"` rejects privileged fields) |
+| `DELETE` | `/profile` | User | DPDP right-to-erasure (anonymizes PII, purges retained ID files, revokes sessions) |
+| `POST` | `/verification/email/request` | User (RL) | Send 6-digit CSPRNG OTP to matching college `email_domain` |
+| `POST` | `/verification/email/confirm` | User (RL) | Constant-time verify OTP hash → upgrade `student` to `verified_student` |
+| `POST` | `/verification/id-upload` | User (RL) | Upload JPEG/PNG/PDF (`<=5 MB`, magic-byte validated) encrypted with AES-256-GCM |
+| `GET` | `/verification/status` | User | Check current verification status & expiry (no file keys exposed) |
+| `GET` | `/admin/verifications` | College/Platform Admin | Paginated moderation queue (`college_admin` scoped to own `college_id`) |
+| `GET` | `/admin/verifications/{id}/document` | College/Platform Admin | Decrypt & stream ID image in memory (`no-store`, audit-logged) |
+| `POST` | `/admin/verifications/{id}/decision` | College/Platform Admin | Approve/reject & **immediately delete encrypted ID file** |
 
 ### S2 — Academic Curriculum & Checklists (`/academic`, `/checklist`)
 

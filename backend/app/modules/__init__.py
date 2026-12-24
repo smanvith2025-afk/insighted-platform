@@ -15,7 +15,12 @@ from app.modules.ai_assistant.router import router as s9_router
 from app.modules.analytics_explainability.router import DESCRIPTOR as S13_DESC
 from app.modules.analytics_explainability.router import router as s13_router
 from app.modules.auth_profiles.router import DESCRIPTOR as S1_DESC
+from app.modules.auth_profiles.router import (
+    admin_verification_router as s1_admin_verification_router,
+)
+from app.modules.auth_profiles.router import profile_router as s1_profile_router
 from app.modules.auth_profiles.router import router as s1_router
+from app.modules.auth_profiles.router import verification_router as s1_verification_router
 from app.modules.budget.router import DESCRIPTOR as S10_DESC
 from app.modules.budget.router import router as s10_router
 from app.modules.compatibility.router import DESCRIPTOR as S7_DESC
@@ -79,6 +84,9 @@ async def list_modules() -> dict[str, Any]:
 
 for _router in (
     s1_router,
+    s1_profile_router,
+    s1_verification_router,
+    s1_admin_verification_router,
     s2_router,
     s3_router,
     s4_router,

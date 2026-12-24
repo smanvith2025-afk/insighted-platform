@@ -3,7 +3,8 @@
 Covers **all 50 core characteristics (#1–#50)** across Modules 1–5 and **all 10 mandatory ecosystem capabilities (#51–#60)** in Module 6.  
 Every single feature maps to one of the **13 logical backend services**, a **target implementation phase (3–10)**, and defines all 8 required specification fields.
 
-**Status Key**: `Planned` (Phase 0/1 spec complete; zero code implemented yet).  
+**Status Key**: `Planned` (Phase 0/1 spec complete; zero code implemented yet) | `Checkpoint A Ready` (S1 identity/verification foundation implemented & verified; dependent S2/S4/S11 flows still pending).  
+**Phase 3 Checkpoint A Update**: S1 (`auth_profiles`) identity, Argon2id auth, rotating refresh tokens, dual CSRF, DPDP erasure, Tier 1 email OTP, Tier 2 AES-256-GCM ephemeral ID verification, and S13 `audit_logs` are implemented & verified on `feat/phase-3-identity-academic` (Migration `20261224_0002`, 49 tables). Features `#2`, `#3`, `#5` remain `Planned` until Checkpoint B (S2) is authorized.  
 **Service Key**: S1 Auth & Profiles | S2 Academic Curriculum | S3 Product Discovery | S4 Seller & Price Intel | S5 Review Intel | S6 Product Specs | S7 Compatibility | S8 Recommendation & Ranking | S9 AI Assistant | S10 Budget Planning | S11 Student Marketplace | S12 Notifications | S13 Analytics & Explainability.
 
 ---

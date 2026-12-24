@@ -22,7 +22,9 @@ COPY alembic.ini ./alembic.ini
 COPY tests ./tests
 
 RUN useradd --create-home --shell /bin/bash appuser \
-    && chown -R appuser:appuser /app
+    && mkdir -p /var/insighted/ephemeral_uploads /tmp/insighted-dev-outbox \
+    && chmod 700 /var/insighted/ephemeral_uploads /tmp/insighted-dev-outbox \
+    && chown -R appuser:appuser /app /var/insighted/ephemeral_uploads /tmp/insighted-dev-outbox
 
 USER appuser
 
