@@ -83,6 +83,8 @@ def _build_profile_response(profile: StudentProfile) -> StudentProfileResponse:
     return StudentProfileResponse(
         college_id=profile.college_id,
         branch_id=profile.branch_id,
+        degree_programme_id=profile.degree_programme_id,
+        academic_year_id=profile.academic_year_id,
         current_semester=profile.current_semester,
         graduation_year=profile.graduation_year,
         semester_budget_inr=profile.semester_budget_inr,
@@ -118,7 +120,7 @@ def _ensure_policy(password: str, email: str | None = None) -> None:
         validate_password_policy(password, email)
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -596,7 +598,7 @@ async def change_password(
         )
     if secrets.compare_digest(current_password, new_password):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="New password must be different from your current password.",
         )
     _ensure_policy(new_password, current_user.email)
@@ -648,27 +650,31 @@ async def update_profile(
         user.full_name = payload.full_name
         updated_fields.append("full_name")
 
+    from app.modules.academic import service as academic_service
+
     if "college_id" in fields_set:
         if payload.college_id is not None:
-            college = await repository.get_college_by_id(db, payload.college_id)
-            if college is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Selected college was not found.",
-                )
+            await academic_service.verify_college_exists(db, payload.college_id)
         profile.college_id = payload.college_id
         updated_fields.append("college_id")
 
     if "branch_id" in fields_set:
         if payload.branch_id is not None:
-            branch = await repository.get_branch_by_id(db, payload.branch_id)
-            if branch is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Selected branch was not found.",
-                )
+            await academic_service.verify_branch_exists(db, payload.branch_id)
         profile.branch_id = payload.branch_id
         updated_fields.append("branch_id")
+
+    if "degree_programme_id" in fields_set:
+        if payload.degree_programme_id is not None:
+            await academic_service.verify_degree_programme_exists(db, payload.degree_programme_id)
+        profile.degree_programme_id = payload.degree_programme_id
+        updated_fields.append("degree_programme_id")
+
+    if "academic_year_id" in fields_set:
+        if payload.academic_year_id is not None:
+            await academic_service.verify_academic_year_exists(db, payload.academic_year_id)
+        profile.academic_year_id = payload.academic_year_id
+        updated_fields.append("academic_year_id")
 
     for field_name in (
         "current_semester",
@@ -762,6 +768,8 @@ async def erase_profile_dpdp(
     if profile is not None:
         profile.college_id = None
         profile.branch_id = None
+        profile.degree_programme_id = None
+        profile.academic_year_id = None
         profile.current_semester = None
         profile.graduation_year = None
         profile.bio = None
@@ -942,7 +950,7 @@ async def submit_id_verification(
     cleaned_id = id_number.strip()
     if len(cleaned_id) < 4 or len(cleaned_id) > 64:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Student ID reference number must be between 4 and 64 characters.",
         )
 

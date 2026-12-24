@@ -25,6 +25,8 @@ export interface UserSummary {
 export interface StudentProfile {
   college_id: string | null;
   branch_id: string | null;
+  degree_programme_id: string | null;
+  academic_year_id: string | null;
   current_semester: number | null;
   graduation_year: number | null;
   semester_budget_inr: string;
@@ -311,11 +313,16 @@ export async function getProfileApi(): Promise<ProfileBundle> {
 export async function updateProfileApi(
   payload: Partial<{
     full_name: string;
+    college_id: string | null;
+    branch_id: string | null;
+    degree_programme_id: string | null;
+    academic_year_id: string | null;
     current_semester: number | null;
     graduation_year: number | null;
     semester_budget_inr: string;
     bio: string | null;
     existing_equipment: string[];
+    complete_onboarding: boolean;
   }>,
 ): Promise<ProfileBundle> {
   return requestJson<ProfileBundle>(

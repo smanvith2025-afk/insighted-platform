@@ -1,4 +1,14 @@
-"""Redis 7 sliding-window rate limiter dependency returning RFC 7807 HTTP 429."""
+"""Redis 7 sliding-window rate limiter dependency returning RFC 7807 HTTP 429.
+
+Production remediation note (tracked in docs/RISK_REGISTER.md as R-19):
+In local development/testing this limiter fails open with a warning log if Redis is
+unreachable so transient container restarts do not cause total outages. Before staging
+or production launch, sensitive auth/verification routes MUST adopt:
+  1. Configurable fail-closed mode (`RATE_LIMIT_FAIL_CLOSED=true` in prod) on /auth/* & /verification/*.
+  2. Redis Sentinel / managed HA deployment.
+  3. Bounded in-process token-bucket fallback for non-auth routes during brief outages.
+  4. Alerting on `rate_limit_redis_unavailable` warning spikes.
+"""
 
 from __future__ import annotations
 

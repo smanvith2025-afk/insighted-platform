@@ -65,19 +65,29 @@
 | `GET` | `/admin/verifications/{id}/document` | College/Platform Admin | Decrypt & stream ID image in memory (`no-store`, audit-logged) |
 | `POST` | `/admin/verifications/{id}/decision` | College/Platform Admin | Approve/reject & **immediately delete encrypted ID file** |
 
-### S2 — Academic Curriculum & Checklists (`/academic`, `/checklist`)
+### S2 — Academic Curriculum & Checklists (`/academic`, `/checklist`, `/admin/academic`) — *Implemented (Phase 3 Checkpoint B)*
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `GET` | `/academic/colleges` | Public | Search/list supported colleges & university systems |
-| `GET` | `/academic/branches` | Public | List engineering branches (CSE, ISE, ECE, EEE, ME, CE, CHE, AIML, custom) |
-| `GET` | `/academic/courses` | Public | Query courses by `college_id`, `branch_id`, `semester` |
+| `GET` | `/academic/colleges` | Public | Paginated college catalogue (`q`, `city`, `state`, `college_type`, `include_demo`; zero PII) |
+| `GET` | `/academic/colleges/{id}` | Public | College detail with mapped branches, degree programmes, and curriculum versions |
+| `GET` | `/academic/branches` | Public | Browse engineering branches & departments (`college_id`, `q`) |
+| `GET` | `/academic/degrees` | Public | List degree programmes (`is_active`) |
+| `GET` | `/academic/years` | Public | List academic years (`is_current`) |
+| `GET` | `/academic/semesters` | Public | List semesters `1..10` |
+| `GET` | `/academic/subjects` | Public | Search subject catalogue via `pg_trgm` + escaped ILIKE (`q`, `category`, `college_id`, `branch_id`, `semester_number`) |
+| `GET` | `/academic/courses` | Public | Query subject-to-semester curriculum mappings |
 | `GET` | `/academic/courses/{id}/resources` | Public | Get mandatory/recommended/optional resources with rationale |
-| `GET` | `/academic/lookahead` | User | Future-semester DAG predictor (next 1–4 semesters) |
-| `POST` | `/academic/curricula/import` | College Admin | Validate & import versioned curriculum JSON/YAML |
-| `GET` | `/checklist` | User | Personalized semester checklist with readiness % |
-| `POST` | `/checklist/sync` | User | Idempotently sync checklist to current profile & courses |
-| `PATCH` | `/checklist/items/{id}` | User | Update status (`needed|owned|planned|rented|purchased|skipped`) |
+| `GET` | `/academic/resources` | Public | Browse categorized academic resources (`q`, `resource_category`, `requirement_level`, `college_id`, `branch_id`, `semester_number`) |
+| `GET` | `/academic/requirements` | Optional Auth | Grouped `mandatory`/`recommended`/`optional` requirements (defaults to profile when authenticated) |
+| `POST` | `/academic/curricula/import` | College/Platform Admin | Transactional JSON curriculum import (`?dry_run=true` supported; itemized RFC 7807 `422` rollback on error) |
+| `GET` | `/checklist` | User | Personalized semester checklist grouped by course with deterministic `readiness_pct` & `has_demo_items` |
+| `POST` | `/checklist/sync` | User | Idempotently sync checklist from profile (preserves existing statuses) |
+| `PATCH` | `/checklist/items/{id}` | User | Update status (`needed|owned|planned|rented|purchased|skipped`; strict ownership `404`) |
+| `POST/PATCH/DELETE` | `/admin/academic/{colleges,branches,degrees,years}` | Platform Admin | Manage global academic entities (all writes audit-logged) |
+| `POST/DELETE` | `/admin/academic/colleges/{id}/branches` | College/Platform Admin | Map/unmap branches offered at a college (own college scope enforced) |
+| `POST/PATCH/DELETE` | `/admin/academic/{subjects,courses,resources}` | College/Platform Admin | Manage subjects, courses, and resources (own college scope enforced) |
+| `GET` | `/academic/lookahead` | User | Future-semester DAG predictor *(deferred to Phase 7)* |
 
 ### S3 — Product Discovery (`/products`, `/discover`)
 

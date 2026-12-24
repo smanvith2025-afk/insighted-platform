@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { StatusBadge } from "@/components/status-badge";
+import { listCollegesApi, type CollegeSummary } from "@/lib/academic-api";
 import {
   ApiError,
   changePasswordApi,
@@ -29,6 +30,7 @@ export default function ProfilePage() {
   const [bundle, setBundle] = useState<ProfileBundle | null>(null);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [verifStatus, setVerifStatus] = useState<VerificationStatus | null>(null);
+  const [colleges, setColleges] = useState<CollegeSummary[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
@@ -62,15 +64,17 @@ export default function ProfilePage() {
   const loadAll = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [prof, sess, verif] = await Promise.all([
+      const [prof, sess, verif, colList] = await Promise.all([
         getProfileApi(),
         getSessionsApi(),
         getVerificationStatusApi(),
+        listCollegesApi({ page_size: 100 }).catch(() => ({ data: [], meta: {} })),
       ]);
       setBundle(prof);
       setUser(prof.user);
       setSessions(sess);
       setVerifStatus(verif);
+      setColleges(colList.data);
 
       setFullName(prof.user.full_name ?? "");
       setSemester(prof.profile.current_semester ? String(prof.profile.current_semester) : "");
@@ -303,7 +307,11 @@ export default function ProfilePage() {
       <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
         <h2 className="text-base font-semibold text-[#e6ecf5]">Student Profile</h2>
         <p className="mt-1 text-xs text-[#98a4b8]">
-          College and branch catalogue selectors arrive in Checkpoint B (S2 Academic Intelligence).
+          Need to change college, branch, degree, or academic year?{" "}
+          <Link href="/onboarding" className="text-[#38bdf8] hover:underline">
+            Update academic onboarding
+          </Link>
+          .
         </p>
         <form onSubmit={handleSaveProfile} className="mt-4 grid gap-4 sm:grid-cols-2">
           <div>
@@ -412,13 +420,20 @@ export default function ProfilePage() {
         <div className="mt-5 grid gap-6 md:grid-cols-2">
           <form onSubmit={handleRequestOtp} className="space-y-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4">
             <h3 className="text-xs font-semibold text-[#e6ecf5]">Tier 1 · Institutional Email OTP</h3>
-            <input
-              placeholder="College UUID"
+            <select
+              aria-label="College for email verification"
               value={collegeId}
               onChange={(e) => setCollegeId(e.target.value)}
-              className="w-full rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 font-mono text-xs text-[#e6ecf5]"
+              className="w-full rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5]"
               required
-            />
+            >
+              <option value="">Select college…</option>
+              {colleges.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.email_domain || "no domain"})
+                </option>
+              ))}
+            </select>
             <input
               type="email"
               placeholder="you@college.ac.in"
@@ -461,13 +476,20 @@ export default function ProfilePage() {
               Tier 2 · Ephemeral College ID Upload (AES-256-GCM encrypted, deleted after decision)
             </h3>
             <div className="grid gap-3 sm:grid-cols-3">
-              <input
-                placeholder="College UUID"
+              <select
+                aria-label="College for ID upload"
                 value={idCollegeId}
                 onChange={(e) => setIdCollegeId(e.target.value)}
-                className="rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 font-mono text-xs text-[#e6ecf5]"
+                className="rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5]"
                 required
-              />
+              >
+                <option value="">Select college…</option>
+                {colleges.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
               <input
                 placeholder="ID reference number (hashed only)"
                 value={idNumber}

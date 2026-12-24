@@ -18,8 +18,8 @@ export function AppShell() {
   };
 
   const navLinkClass = (href: string) =>
-    `rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-      pathname === href
+    `rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+      pathname === href || (href !== "/" && pathname?.startsWith(href))
         ? "bg-[#171d2a] text-[#38bdf8]"
         : "text-[#98a4b8] hover:bg-[#121721] hover:text-[#e6ecf5]"
     }`;
@@ -30,26 +30,50 @@ export function AppShell() {
         aria-label="Primary navigation"
         className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6 py-3"
       >
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <Link
             href="/"
             className="font-mono text-sm font-semibold tracking-widest text-[#38bdf8] uppercase"
           >
             InsightEd
           </Link>
-          <div className="flex items-center gap-1">
-            <Link href="/" className={navLinkClass("/")}>
-              Overview
-            </Link>
+          <div className="flex flex-wrap items-center gap-1">
             {user && (
-              <Link href="/profile" className={navLinkClass("/profile")}>
-                Profile
+              <Link href="/dashboard" className={navLinkClass("/dashboard")}>
+                Dashboard
               </Link>
             )}
+            <Link href="/academic/colleges" className={navLinkClass("/academic/colleges")}>
+              Colleges
+            </Link>
+            <Link href="/academic/subjects" className={navLinkClass("/academic/subjects")}>
+              Subjects
+            </Link>
+            <Link href="/academic/resources" className={navLinkClass("/academic/resources")}>
+              Resources
+            </Link>
+            {user && (
+              <>
+                <Link href="/checklist" className={navLinkClass("/checklist")}>
+                  Checklist
+                </Link>
+                <Link href="/onboarding" className={navLinkClass("/onboarding")}>
+                  Onboarding
+                </Link>
+                <Link href="/profile" className={navLinkClass("/profile")}>
+                  Profile
+                </Link>
+              </>
+            )}
             {isAdmin && (
-              <Link href="/admin/verifications" className={navLinkClass("/admin/verifications")}>
-                Verifications
-              </Link>
+              <>
+                <Link href="/admin/academic" className={navLinkClass("/admin/academic")}>
+                  Admin Academic
+                </Link>
+                <Link href="/admin/verifications" className={navLinkClass("/admin/verifications")}>
+                  Verifications
+                </Link>
+              </>
             )}
           </div>
         </div>
@@ -68,7 +92,6 @@ export function AppShell() {
                     : "neutral"
                 }
               />
-              <span className="hidden text-xs text-[#98a4b8] sm:inline">{user.email}</span>
               <button
                 type="button"
                 onClick={handleLogout}

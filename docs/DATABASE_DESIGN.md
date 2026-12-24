@@ -418,7 +418,7 @@ erDiagram
 
 ---
 
-## 3. Complete Table Reference (46 Physical Tables)
+## 3. Complete Table Reference (51 Physical Tables — Phase 3 Checkpoint B)
 
 | # | Table | Key Columns & Constraints | Critical Indexes |
 |---|-------|---------------------------|------------------|
@@ -468,6 +468,20 @@ erDiagram
 | 44 | `maintenance_schedules` | PK `id`; FK `user_id`, `variant_id`; `task_title`, `interval_days`, `next_due_at`, `is_muted`, `last_completed_at` | `(is_muted, next_due_at)` |
 | 45 | `id_verification_requests` | PK `id`; FK `user_id`, `college_id`, `reviewed_by_id`; `ephemeral_object_key` (nulled post-decision!), `id_hash`, `status`, `expires_at` | `(status, created_at)` |
 | 46 | `audit_logs` | **Append-only**; PK `id`; FK `actor_user_id` (nullable); `action`, `resource_type`, `resource_id`, `ip_hash`, `metadata JSONB`, `created_at` | `BRIN (created_at)`, `(resource_type, resource_id)` |
+| 47 | `auth_refresh_tokens` | *(Migration `0002`, Checkpoint A)* PK `id`; FK `user_id` (`ON DELETE CASCADE`); `family_id` (rotation/reuse detection); UK `token_hash` (SHA-256); `user_agent`, `ip_hash`, `expires_at`, `revoked_at`, self-FK `replaced_by_token_id` | `(user_id, revoked_at)`, `(family_id)`, `(expires_at)` |
+| 48 | `password_reset_tokens` | *(Migration `0002`, Checkpoint A)* PK `id`; FK `user_id` (`ON DELETE CASCADE`); UK `token_hash` (SHA-256); `expires_at`, `used_at`, `ip_hash`, `created_at` | `(user_id, used_at)`, `(expires_at)` |
+| 49 | `email_verification_challenges` | *(Migration `0002`, Checkpoint A)* PK `id`; FK `user_id` (`CASCADE`), `college_id` (`RESTRICT`); `institutional_email`, `otp_hash` (SHA-256); CHECK `attempts BETWEEN 0 AND max_attempts`; `expires_at`, `consumed_at` | `(user_id, consumed_at)`, `(expires_at)` |
+| 50 | `degree_programmes` | *(Migration `0003`, Checkpoint B)* PK `id`; UK `code` (`BE`, `BTECH`, `MTECH`, `BS`); `name`, CHECK `duration_years BETWEEN 1 AND 6`, CHECK `total_semesters BETWEEN 1 AND 12`, `description`, `is_active` | UK `code` |
+| 51 | `academic_years` | *(Migration `0003`, Checkpoint B)* PK `id`; UK `label` (`2025-26`, `2026-27`); CHECK `end_year = start_year + 1`; `is_current` | UK `label` |
+
+### 3.1 Phase 3 Additive Column Summary (`0002` & `0003`)
+- **`users` (`0002`)**: `full_name`, `is_active`, `failed_login_attempts` (`>= 0`), `locked_until`, `institutional_email`, `verification_expires_at`.
+- **`student_profiles` (`0002` + `0003`)**: `graduation_year` (`2020..2040`), `bio`, `onboarding_completed_at`, FK `degree_programme_id -> degree_programmes.id`, FK `academic_year_id -> academic_years.id`.
+- **`colleges` (`0003`)**: `state`, `college_type` (`autonomous|state_university|national_institute|private_university|deemed|other`), `is_demo_seed` (`BOOLEAN NOT NULL DEFAULT false`), index `(state, college_type)`.
+- **`branches` (`0003`)**: `department_name`, `description`.
+- **`subjects` (`0003`)**: `credits` (`0..12`), `description`, `is_demo_seed`.
+- **`courses` (`0003`)**: FK `degree_programme_id`, FK `academic_year_id`, `credits` (`0..12`), `is_demo_seed`.
+- **`academic_resources` (`0003`)**: `title`, `description`, `resource_category` (`textbook|computing|electronics_kit|tool|safety_gear|software|lab_manual|calculator|general`), `metadata_json JSONB`, `is_demo_seed`, index `(resource_category, requirement_level)`.
 
 ---
 

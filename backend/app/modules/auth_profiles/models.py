@@ -94,6 +94,12 @@ class StudentProfile(Base):
     branch_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("branches.id", ondelete="SET NULL")
     )
+    degree_programme_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("degree_programmes.id", ondelete="SET NULL")
+    )
+    academic_year_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("academic_years.id", ondelete="SET NULL")
+    )
     current_semester: Mapped[int | None] = mapped_column(SmallInteger)
     graduation_year: Mapped[int | None] = mapped_column(SmallInteger)
     semester_budget_inr: Mapped[Decimal] = mapped_column(

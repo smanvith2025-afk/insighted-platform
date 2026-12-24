@@ -1,7 +1,7 @@
 # InsightEd — AI-Powered Engineering Student Resource & Shopping Intelligence Platform
 
-> **Status**: Phase 0, Phase 1, Phase 2, & Phase 3 Checkpoint A (S1 Identity & Auth) — **COMPLETE**  
-> **Implementation Status**: **Branch `feat/phase-3-identity-academic`** — S1 (`auth_profiles`) and S13 audit trail implemented, migrated (49 tables), tested (30 backend / 8 frontend tests), and verified via Docker Compose. **Checkpoint B (S2 Academic Intelligence) has NOT started and awaits explicit human approval.**
+> **Status**: Phase 0, Phase 1, Phase 2, Phase 3 Checkpoint A (S1), & Phase 3 Checkpoint B (S2) — **COMPLETE**  
+> **Implementation Status**: **Branch `feat/phase-3-identity-academic`** — S1 (`auth_profiles`), S2 (`academic`), and S13 audit trail implemented, migrated (**51 tables** at `20261224_0003`), seeded with 3 clearly labeled unverified sample college archetypes (`is_demo_seed=true`, `is_verified=false`), tested (**36 backend / 12 frontend tests**), and verified via Docker Compose. **Checkpoint C (integration & final Phase 3 sign-off) has NOT started and awaits explicit human approval.**
 
 ---
 
@@ -84,7 +84,7 @@ Verified on host machine (Windows PowerShell, 2026-12-24):
 | **Phase 0** | Product Research and Requirements | **Complete** |
 | **Phase 1** | Architecture and Technical Design | **Complete** |
 | **Phase 2** | Project Foundation | **Complete** |
-| Phase 3 | Student Identity & Academic Intelligence | **Checkpoint A Complete** (S1 Identity & Auth verified; S2 pending approval) |
+| Phase 3 | Student Identity & Academic Intelligence | **Checkpoint B Complete** (S1 + S2 verified; Checkpoint C pending approval) |
 | Phase 4 | Product Discovery & Price Intelligence | Planned |
 | Phase 5 | Trust & Review Intelligence | Planned |
 | Phase 6 | Engineering Intelligence | Planned |

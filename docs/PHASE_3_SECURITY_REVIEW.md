@@ -86,6 +86,7 @@ flowchart TB
   - `POST /verification/email/request`: `3 / hr` per user
   - `POST /verification/id-upload`: `3 / day` per user
   - All other authenticated mutating endpoints: `30 / min` per user
+- **Known Dev Limitation & Production Remediation (`R-19`)**: `app/core/rate_limit.py` currently fails open (with a `rate_limit_redis_unavailable` structured warning) if Redis is unreachable so local dev survives brief container restarts. **Before staging/production deployment**, implement: (1) `RATE_LIMIT_FAIL_CLOSED=true` on `/auth/*` and `/verification/*`, (2) Redis HA / Sentinel, (3) bounded in-process token-bucket fallback for non-auth reads, and (4) alerting on `rate_limit_redis_unavailable` events.
 
 ---
 

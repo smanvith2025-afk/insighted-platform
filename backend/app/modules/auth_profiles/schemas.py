@@ -56,6 +56,8 @@ class ProfileUpdateRequest(StrictRequest):
     full_name: str | None = Field(default=None, min_length=2, max_length=160)
     college_id: uuid.UUID | None = None
     branch_id: uuid.UUID | None = None
+    degree_programme_id: uuid.UUID | None = None
+    academic_year_id: uuid.UUID | None = None
     current_semester: int | None = Field(default=None, ge=1, le=10)
     graduation_year: int | None = Field(default=None, ge=2020, le=2040)
     semester_budget_inr: Decimal | None = Field(default=None, ge=Decimal("0"))
@@ -114,6 +116,8 @@ class UserSummaryResponse(BaseModel):
 class StudentProfileResponse(BaseModel):
     college_id: uuid.UUID | None
     branch_id: uuid.UUID | None
+    degree_programme_id: uuid.UUID | None
+    academic_year_id: uuid.UUID | None
     current_semester: int | None
     graduation_year: int | None
     semester_budget_inr: Decimal

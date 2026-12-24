@@ -52,7 +52,7 @@ def validate_uploaded_id_bytes(data: bytes, declared_content_type: str | None) -
         )
     if len(data) > MAX_ID_UPLOAD_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Uploaded ID document exceeds the 5 MB maximum limit.",
         )
 

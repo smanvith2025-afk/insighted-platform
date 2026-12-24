@@ -9,6 +9,8 @@ from fastapi import APIRouter
 
 from app.modules._base import ModuleDescriptor
 from app.modules.academic.router import DESCRIPTOR as S2_DESC
+from app.modules.academic.router import admin_academic_router as s2_admin_academic_router
+from app.modules.academic.router import checklist_router as s2_checklist_router
 from app.modules.academic.router import router as s2_router
 from app.modules.ai_assistant.router import DESCRIPTOR as S9_DESC
 from app.modules.ai_assistant.router import router as s9_router
@@ -88,6 +90,8 @@ for _router in (
     s1_verification_router,
     s1_admin_verification_router,
     s2_router,
+    s2_checklist_router,
+    s2_admin_academic_router,
     s3_router,
     s4_router,
     s5_router,

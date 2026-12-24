@@ -1,11 +1,13 @@
-"""Central ORM model registry importing all 49 physical tables (Phase 3 Checkpoint A)."""
+"""Central ORM model registry importing all 51 physical tables (Phase 3 Checkpoint B)."""
 
 from app.modules.academic.models import (
     AcademicResource,
+    AcademicYear,
     Branch,
     College,
     CollegeBranch,
     Course,
+    DegreeProgramme,
     Semester,
     StudentChecklistItem,
     Subject,
@@ -60,6 +62,7 @@ from app.modules.specifications.models import ProductSpecification, SourceProven
 
 __all__ = [
     "AcademicResource",
+    "AcademicYear",
     "AuditLog",
     "AuthRefreshToken",
     "Branch",
@@ -69,6 +72,7 @@ __all__ = [
     "College",
     "CollegeBranch",
     "Course",
+    "DegreeProgramme",
     "Discount",
     "EmailVerificationChallenge",
     "EquipmentBooking",
