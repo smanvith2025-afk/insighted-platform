@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as _models  # noqa: F401 - register all 56 ORM mappers
 from app.core.database import async_session_factory, engine
-from app.modules.discovery.identity import compute_sku_fingerprint, slugify
+from app.modules.discovery.identity import compute_sku_fingerprint, normalize_differentiators, slugify
 from app.modules.discovery.models import Brand, Product, ProductCategory, ProductVariant
 from app.modules.pricing.models import ProviderConfig
 
@@ -257,7 +257,8 @@ DEMO_CATEGORIES: list[dict[str, Any]] = [
     },
 ]
 
-# Compact tuple spec: (category_slug, brand, title, model_number_or_None, description, variants)
+# Compact tuple spec: (category_slug, brand, title, _legacy_unused_slot, description, variants)
+# Verified model numbers are governed exclusively by VERIFIED_VARIANT_MODEL_NUMBERS (F-04).
 # Each variant tuple: (variant_label, differentiators, region_code)
 # NOTE: Zero unverified MPNs, ISBNs, GTINs, prices, or offers are invented.
 _VarSpec = tuple[str, dict[str, Any], str]
@@ -1636,6 +1637,49 @@ DEMO_PRODUCTS: list[_ProdSpec] = [
     ),
 ]
 
+# Checkpoint 4A F-04 Remediation: strict per-(title, variant_label) allowlist of
+# manufacturer-supported model/part numbers. Unverified shorthand, generic module names,
+# laptop marketing lines, and mismatched caliper MPNs (e.g., 500-196-30 on 200mm) are
+# explicitly stored as NULL rather than inventing or reusing unverified codes.
+VERIFIED_VARIANT_MODEL_NUMBERS: dict[tuple[str, str], str] = {
+    ("BME280 Environmental Sensor Module", "Standard"): "BME280",
+    ("BMP280 Barometric Pressure Sensor", "Standard"): "BMP280",
+    ("Casio fx-9750GIII Graphing Calculator", "Graphing"): "FX-9750GIII",
+    ("Casio fx-991CW ClassWiz Scientific Calculator", "ClassWiz CW"): "FX-991CW",
+    ("Casio fx-991EX ClassWiz Scientific Calculator", "ClassWiz EX"): "FX-991EX",
+    ("DRV8825 Stepper Motor Driver Carrier", "Standard"): "DRV8825",
+    ("ESP32-C3-DevKitM-1", "Standard"): "ESP32-C3-DEVKITM-1",
+    ("ESP32-S3-DevKitC-1", "Standard"): "ESP32-S3-DEVKITC-1",
+    ("Fluke 101 Digital Multimeter", "Standard"): "101",
+    ("Fluke 115 True-RMS Digital Multimeter", "Standard"): "115",
+    ("Fluke 117 Electricians Multimeter", "Standard"): "117",
+    ("HP 300s+ Scientific Calculator", "Standard"): "HP-300S+",
+    ("Hakko FX-600 Adjustable Soldering Iron", "Standard"): "FX-600",
+    ("Hakko FX-888D Digital Soldering Station", "IN 230V"): "FX-888D",
+    ("Hantek DSO2C10 Digital Storage Oscilloscope", "Standard"): "DSO2C10",
+    ("L293D Motor Driver IC", "DIP-16"): "L293D",
+    ("L298N Dual H-Bridge Motor Driver Module", "Standard"): "L298N",
+    ("LM35 Analog Temperature Sensor", "TO-92"): "LM35",
+    ("LM358 Dual Operational Amplifier IC", "DIP-8"): "LM358",
+    ("LM7805 Linear Voltage Regulator IC", "TO-220"): "LM7805",
+    ("MG996R Metal Gear Servo Motor", "Standard"): "MG996R",
+    ("MPU-6050 6-Axis Accelerometer & Gyroscope", "Standard"): "MPU-6050",
+    ("Meco 108B+TRMS Digital Multimeter", "Standard"): "108B+TRMS",
+    ("Mitutoyo Digital Vernier Caliper", "150mm"): "500-196-30",
+    ("NE555 Precision Timer IC", "DIP-8"): "NE555",
+    ("Rigol DS1054Z Digital Storage Oscilloscope", "Standard"): "DS1054Z",
+    ("SG90 Micro Servo Motor", "Standard"): "SG90",
+    ("Siglent SDS1104X-E Digital Oscilloscope", "Standard"): "SDS1104X-E",
+    ("Soldron 25W Micro Soldering Iron", "25W"): "SI25A",
+    ("TI-30XIIS Scientific Calculator", "Standard"): "TI-30XIIS",
+    ("TI-36X Pro Scientific Calculator", "Standard"): "TI-36X-PRO",
+    ("UNI-T UT123 Pocket Digital Multimeter", "Standard"): "UT123",
+    ("UNI-T UT210E Mini Clamp Meter", "Standard"): "UT210E",
+    ("UNI-T UT33A+ Digital Multimeter", "Standard"): "UT33A+",
+    ("UNI-T UT61E+ True-RMS Digital Multimeter", "Standard"): "UT61E+",
+    ("Weller WE1010 Digital Soldering Station", "IN 230V"): "WE1010",
+}
+
 
 async def seed_phase4a_catalogue(db: AsyncSession) -> dict[str, int]:
     """Idempotently seed baseline provider_configs + 168 real demo products (zero prices/offers)."""
@@ -1679,11 +1723,13 @@ async def seed_phase4a_catalogue(db: AsyncSession) -> dict[str, int]:
 
     products_added = 0
     variants_added = 0
-    for cat_slug, brand_name, title, model_num, description, variants in DEMO_PRODUCTS:
+    variants_updated = 0
+    for cat_slug, brand_name, title, _legacy_model_num, description, variants in DEMO_PRODUCTS:
         cat = categories_by_slug[cat_slug]
         brand = brands_by_name[brand_name]
         prod_slug = slugify(
-            f"{brand_name}-{title}" if not title.lower().startswith(brand_name.lower()) else title, max_len=200
+            f"{brand_name}-{title}" if not title.lower().startswith(brand_name.lower()) else title,
+            max_len=200,
         )
         existing_prod = (await db.execute(select(Product).where(Product.slug == prod_slug))).scalar_one_or_none()
         if existing_prod is None:
@@ -1700,33 +1746,59 @@ async def seed_phase4a_catalogue(db: AsyncSession) -> dict[str, int]:
             await db.flush()
             products_added += 1
 
-        for var_label, diffs, region in variants:
-            primary_id = model_num or prod_slug
+        for var_label, raw_diffs, region in variants:
+            # Strict F-04 provenance: only retain verified per-(title, variant_label) model numbers.
+            verified_model_num = VERIFIED_VARIANT_MODEL_NUMBERS.get((title, var_label))
+            norm_diffs = normalize_differentiators(raw_diffs)
+            primary_id = verified_model_num or prod_slug
             fp = compute_sku_fingerprint(
                 category_family=cat_slug,
                 brand_name=brand_name,
                 primary_id=primary_id,
-                differentiators=diffs,
+                differentiators=norm_diffs,
                 region_code=region,
             )
             existing_var = (
-                await db.execute(select(ProductVariant).where(ProductVariant.sku_fingerprint == fp))
-            ).scalar_one_or_none()
-            if existing_var is None:
-                db.add(
-                    ProductVariant(
-                        product_id=existing_prod.id,
-                        sku_fingerprint=fp,
-                        variant_label=var_label,
-                        differentiators=diffs,
-                        mpn_or_isbn=None,
-                        gtin=None,
-                        model_number=model_num,
-                        region_code=region,
-                        is_demo_seed=True,
+                await db.execute(
+                    select(ProductVariant).where(
+                        ProductVariant.product_id == existing_prod.id,
+                        ProductVariant.variant_label == var_label,
+                        ProductVariant.is_demo_seed.is_(True),
                     )
                 )
-                variants_added += 1
+            ).scalar_one_or_none()
+            if existing_var is None:
+                existing_by_fp = (
+                    await db.execute(select(ProductVariant).where(ProductVariant.sku_fingerprint == fp))
+                ).scalar_one_or_none()
+                if existing_by_fp is None:
+                    db.add(
+                        ProductVariant(
+                            product_id=existing_prod.id,
+                            sku_fingerprint=fp,
+                            variant_label=var_label,
+                            differentiators=norm_diffs,
+                            mpn_or_isbn=None,
+                            gtin=None,
+                            model_number=verified_model_num,
+                            region_code=region,
+                            is_demo_seed=True,
+                        )
+                    )
+                    variants_added += 1
+            else:
+                changed = False
+                if existing_var.model_number != verified_model_num:
+                    existing_var.model_number = verified_model_num
+                    changed = True
+                if dict(existing_var.differentiators or {}) != norm_diffs:
+                    existing_var.differentiators = norm_diffs
+                    changed = True
+                if existing_var.sku_fingerprint != fp:
+                    existing_var.sku_fingerprint = fp
+                    changed = True
+                if changed:
+                    variants_updated += 1
 
     await db.commit()
     return {
@@ -1735,7 +1807,9 @@ async def seed_phase4a_catalogue(db: AsyncSession) -> dict[str, int]:
         "brands_added": brands_added,
         "products_added": products_added,
         "variants_added": variants_added,
+        "variants_updated": variants_updated,
         "total_demo_products_defined": len(DEMO_PRODUCTS),
+        "verified_model_numbers_retained": len(VERIFIED_VARIANT_MODEL_NUMBERS),
     }
 
 

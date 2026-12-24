@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
@@ -11,10 +12,8 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY pyproject.toml ./
-RUN mkdir -p app && touch app/__init__.py \
-    && pip install ".[dev]" \
-    && rm -rf app
+COPY requirements.lock pyproject.toml ./
+RUN pip install --no-deps -r requirements.lock
 
 COPY app ./app
 COPY alembic ./alembic

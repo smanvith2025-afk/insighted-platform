@@ -1,9 +1,11 @@
 """Deterministic product identity normalization, SHA-256 fingerprinting, and conflict detection.
 
 Zero probabilistic/LLM merging:
-- Auto-match (`exact_match`) ONLY on verified hard identifiers + zero differentiator conflicts.
-- Hard conflicts (`incompatible_variant`) are never merged and are logged for audit/quarantine.
-- Ambiguous/name-only similarities (`probable_match`, `insufficient_evidence`) are always quarantined.
+- Auto-match (`exact_match`) ONLY on verified hard identifiers + zero hard conflicts +
+  zero missing/one-sided hard differentiators.
+- Sibling-variant conflicts do not block an unambiguous exact match against another sibling.
+- Hard conflicts (`incompatible_variant`), incomplete differentiators, and name-only matches
+  (`probable_match`, `insufficient_evidence`) are always quarantined.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ _MM_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*mm$", re.IGNORECASE)
 _INCH_RE = re.compile(r'^(\d+(?:\.\d+)?)\s*(?:inch|inches|in|")$', re.IGNORECASE)
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
-# Hard differentiator keys whose mismatch strictly forbids merging two variants.
+# Hard differentiator keys whose mismatch OR one-sided omission forbids auto-merging.
 HARD_DIFFERENTIATOR_KEYS: frozenset[str] = frozenset(
     {
         "ram_gb",
@@ -97,7 +99,6 @@ def normalize_mpn(mpn: str | None) -> str | None:
         return None
     cleaned = sanitize_text(mpn, max_len=120).upper()
     cleaned = re.sub(r"\s+", "", cleaned)
-    # Strip only edge punctuation; internal hyphens (e.g., -N16, -R3) carry variant meaning.
     cleaned = cleaned.strip("-_/")
     return cleaned if len(cleaned) >= 2 else None
 
@@ -205,10 +206,17 @@ def compute_sku_fingerprint(
     differentiators: dict[str, Any] | None = None,
     region_code: str = "IN",
 ) -> str:
-    """Compute deterministic SHA-256 `sku_fingerprint` for a canonical variant."""
+    """Compute deterministic SHA-256 `sku_fingerprint` for a canonical variant.
+
+    Raises ValueError when `primary_id` is missing or blank so insufficient identity
+    evidence can never collide on a shared placeholder fingerprint.
+    """
+    raw_id = sanitize_text(primary_id or "", max_len=160)
+    if not raw_id:
+        raise ValueError("primary_id is required for deterministic sku_fingerprint generation.")
     norm_cat = slugify(category_family, max_len=80) or "general"
     norm_brand = normalize_brand(brand_name) or "unbranded"
-    norm_id = sanitize_text(primary_id or "", max_len=160).upper().replace(" ", "-") or "no-id"
+    norm_id = raw_id.upper().replace(" ", "-")
     norm_diffs = normalize_differentiators(differentiators)
     diff_part = ";".join(f"{k}={v}" for k, v in norm_diffs.items())
     norm_region = normalize_region(region_code)
@@ -251,7 +259,7 @@ def detect_differentiator_conflicts(
     incoming: dict[str, str],
     existing: dict[str, str],
 ) -> list[dict[str, str]]:
-    """Return list of hard variant differentiator mismatches between two normalized dicts."""
+    """Return hard variant differentiator value mismatches on keys present on both sides."""
     conflicts: list[dict[str, str]] = []
     shared_keys = sorted(set(incoming.keys()) & set(existing.keys()))
     for key in shared_keys:
@@ -266,6 +274,25 @@ def detect_differentiator_conflicts(
                 }
             )
     return conflicts
+
+
+def detect_incomplete_differentiators(
+    incoming: dict[str, str],
+    existing: dict[str, str],
+) -> list[dict[str, str | None]]:
+    """Return hard differentiator keys present on ONLY one side (unknown != compatible)."""
+    gaps: list[dict[str, str | None]] = []
+    only_incoming = set(incoming.keys()) - set(existing.keys())
+    only_existing = set(existing.keys()) - set(incoming.keys())
+    for key in sorted((only_incoming | only_existing) & HARD_DIFFERENTIATOR_KEYS):
+        gaps.append(
+            {
+                "field": key,
+                "incoming": incoming.get(key),
+                "existing": existing.get(key),
+            }
+        )
+    return gaps
 
 
 @dataclass(frozen=True)
@@ -298,6 +325,7 @@ class ExistingVariantSnapshot:
     model_number: str | None
     region_code: str
     differentiators: dict[str, str]
+    product_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -353,6 +381,24 @@ def build_candidate_identity(
     )
 
 
+def _is_sibling_variant(winner: ExistingVariantSnapshot, other: ExistingVariantSnapshot) -> bool:
+    """Return True when `other` belongs to the same parent product as `winner`."""
+    if winner.product_id and other.product_id:
+        return winner.product_id == other.product_id
+    w_brand = normalize_brand(winner.brand_name)
+    o_brand = normalize_brand(other.brand_name)
+    if w_brand and o_brand and w_brand == o_brand:
+        if (
+            winner.model_number
+            and other.model_number
+            and normalize_model_number(winner.model_number) == normalize_model_number(other.model_number)
+        ):
+            return True
+        if clean_title_for_similarity(winner.product_title) == clean_title_for_similarity(other.product_title):
+            return True
+    return False
+
+
 def evaluate_candidate_match(
     candidate: CandidateIdentity,
     existing_variants: list[ExistingVariantSnapshot],
@@ -361,8 +407,10 @@ def evaluate_candidate_match(
 ) -> MatchDecision:
     """Deterministically classify a candidate against existing canonical variants.
 
-    Never merges solely by name similarity and never merges on conflicting identifiers
-    or differentiators.
+    - Never merges solely by name similarity.
+    - Never merges on hard identifier, region, category, or differentiator conflicts.
+    - Never merges when hard differentiators are missing/one-sided (unknown != compatible).
+    - Sibling-variant conflicts do not block a unique exact match against another sibling.
     """
     cand_brand = normalize_brand(candidate.brand_name)
     primary_id = candidate.isbn13 or candidate.mpn or candidate.model_number or candidate.gtin
@@ -378,8 +426,8 @@ def evaluate_candidate_match(
         else None
     )
 
-    # Tier 1: Hard identifier evaluation (ISBN-13, GTIN, Brand+MPN, exact sku_fingerprint)
-    hard_matches: list[tuple[ExistingVariantSnapshot, list[str]]] = []
+    exact_compatible: list[tuple[ExistingVariantSnapshot, list[str]]] = []
+    hard_incomplete: list[tuple[ExistingVariantSnapshot, list[dict[str, str | None]], list[str]]] = []
     hard_conflicts: list[tuple[ExistingVariantSnapshot, list[dict[str, str]], list[str]]] = []
 
     for snap in existing_variants:
@@ -387,6 +435,7 @@ def evaluate_candidate_match(
         id_conflicts: list[dict[str, str]] = []
         snap_brand = normalize_brand(snap.brand_name)
         brand_ok = bool(cand_brand and snap_brand and cand_brand == snap_brand)
+        norm_snap_diffs = normalize_differentiators(snap.differentiators)
 
         if computed_fp and computed_fp == snap.sku_fingerprint:
             matched_signals.append("sku_fingerprint")
@@ -423,67 +472,110 @@ def evaluate_candidate_match(
         if not matched_signals and not id_conflicts:
             continue
 
-        # Check region and hard differentiator conflicts
-        diff_conflicts = detect_differentiator_conflicts(
-            candidate.differentiators, normalize_differentiators(snap.differentiators)
-        )
-        if candidate.isbn13 and "isbn13" in matched_signals and candidate.region_code != snap.region_code:
-            diff_conflicts.append(
+        # Cross-category conflict guard (F-05)
+        cat_conflicts: list[dict[str, str]] = []
+        if candidate.category_slug and snap.category_slug and candidate.category_slug != snap.category_slug:
+            cat_conflicts.append(
                 {
-                    "field": "region_code",
-                    "incoming": candidate.region_code,
-                    "existing": snap.region_code,
+                    "field": "category_slug",
+                    "incoming": candidate.category_slug,
+                    "existing": snap.category_slug,
                 }
             )
-        all_conflicts = id_conflicts + diff_conflicts
 
-        # Secondary guard: exact MPN/model match with mismatched region counts as conflict
-        if (
-            not all_conflicts
-            and ("brand_mpn" in matched_signals or "brand_model_number" in matched_signals)
-            and candidate.region_code != snap.region_code
-        ):
-            all_conflicts.append(
+        # Region conflict guard applied uniformly to ALL hard matches incl. GTIN (F-05)
+        region_conflicts: list[dict[str, str]] = []
+        if matched_signals and normalize_region(candidate.region_code) != normalize_region(snap.region_code):
+            region_conflicts.append(
                 {
                     "field": "region_code",
-                    "incoming": candidate.region_code,
-                    "existing": snap.region_code,
+                    "incoming": normalize_region(candidate.region_code),
+                    "existing": normalize_region(snap.region_code),
                 }
             )
+
+        diff_conflicts = detect_differentiator_conflicts(candidate.differentiators, norm_snap_diffs)
+        all_conflicts = id_conflicts + cat_conflicts + region_conflicts + diff_conflicts
 
         if all_conflicts:
             hard_conflicts.append((snap, all_conflicts, matched_signals))
-        elif matched_signals:
-            hard_matches.append((snap, matched_signals))
+            continue
 
-    # Ambiguous multi-variant hard match -> quarantine rather than silently picking one.
-    if len(hard_matches) > 1:
+        # Missing or one-sided hard differentiators MUST quarantine (F-01)
+        incomplete_diffs = detect_incomplete_differentiators(candidate.differentiators, norm_snap_diffs)
+        if incomplete_diffs:
+            hard_incomplete.append((snap, incomplete_diffs, matched_signals))
+        else:
+            exact_compatible.append((snap, matched_signals))
+
+    # Ambiguous multi-variant exact match -> quarantine rather than picking arbitrarily.
+    if len(exact_compatible) > 1:
         return MatchDecision(
             classification="incompatible_variant",
             mapping_status="quarantined",
             canonical_variant_id=None,
-            candidate_variant_id=hard_matches[0][0].variant_id,
+            candidate_variant_id=exact_compatible[0][0].variant_id,
             confidence=Decimal("0.600"),
             signals={
                 "reason": "ambiguous_multiple_hard_matches",
-                "matched_variant_ids": [m[0].variant_id for m in hard_matches],
+                "matched_variant_ids": [m[0].variant_id for m in exact_compatible],
                 "warnings": candidate.warnings,
             },
             conflicts=[],
         )
 
-    # Single unambiguous exact match with zero conflicts -> auto-link allowed.
-    if len(hard_matches) == 1 and not hard_conflicts:
-        snap, signals = hard_matches[0]
+    # Single unambiguous exact compatible match.
+    # Sibling-variant conflicts (e.g., 16GB candidate vs 8GB sibling) do NOT block this match!
+    if len(exact_compatible) == 1:
+        winner, signals = exact_compatible[0]
+        non_sibling_conflicts = [(s, c, sig) for s, c, sig in hard_conflicts if not _is_sibling_variant(winner, s)]
+        if not non_sibling_conflicts:
+            ignored_siblings = [s.variant_id for s, _, _ in hard_conflicts if _is_sibling_variant(winner, s)]
+            return MatchDecision(
+                classification="exact_match",
+                mapping_status="exact_match",
+                canonical_variant_id=winner.variant_id,
+                candidate_variant_id=winner.variant_id,
+                confidence=Decimal("1.000"),
+                signals={
+                    "matched_signals": signals,
+                    "computed_sku_fingerprint": computed_fp,
+                    "ignored_sibling_conflict_ids": ignored_siblings,
+                    "warnings": candidate.warnings,
+                },
+                conflicts=[],
+            )
+        # Conflict against a distinct non-sibling product must still quarantine.
+        c_snap, c_list, c_sigs = non_sibling_conflicts[0]
         return MatchDecision(
-            classification="exact_match",
-            mapping_status="exact_match",
-            canonical_variant_id=snap.variant_id,
-            candidate_variant_id=snap.variant_id,
-            confidence=Decimal("1.000"),
+            classification="incompatible_variant",
+            mapping_status="quarantined",
+            canonical_variant_id=None,
+            candidate_variant_id=c_snap.variant_id,
+            confidence=Decimal("0.200"),
             signals={
-                "matched_signals": signals,
-                "computed_sku_fingerprint": computed_fp,
+                "reason": "non_sibling_hard_conflict",
+                "matched_signals": c_sigs,
+                "exact_candidate_id": winner.variant_id,
+                "conflicts": c_list,
+                "warnings": candidate.warnings,
+            },
+            conflicts=c_list,
+        )
+
+    # Hard-ID matched but missing/one-sided hard differentiators -> quarantine (never auto-merge).
+    if hard_incomplete:
+        snap, gaps, matched_signals = hard_incomplete[0]
+        return MatchDecision(
+            classification="insufficient_evidence",
+            mapping_status="quarantined",
+            canonical_variant_id=None,
+            candidate_variant_id=snap.variant_id,
+            confidence=Decimal("0.550"),
+            signals={
+                "reason": "incomplete_variant_differentiators",
+                "matched_signals": matched_signals,
+                "missing_or_onesided_differentiators": gaps,
                 "warnings": candidate.warnings,
             },
             conflicts=[],
@@ -514,9 +606,8 @@ def evaluate_candidate_match(
         snap_brand = normalize_brand(snap.brand_name)
         if not (cand_brand and snap_brand and cand_brand == snap_brand):
             continue
-        diff_conflicts = detect_differentiator_conflicts(
-            candidate.differentiators, normalize_differentiators(snap.differentiators)
-        )
+        norm_snap_diffs = normalize_differentiators(snap.differentiators)
+        diff_conflicts = detect_differentiator_conflicts(candidate.differentiators, norm_snap_diffs)
         sim = char_trigram_similarity(candidate.raw_title, snap.product_title)
         if diff_conflicts and sim >= probable_threshold:
             return MatchDecision(

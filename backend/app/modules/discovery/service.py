@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_ip, sha256_hex
@@ -17,13 +18,16 @@ from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.discovery import repository as repo
 from app.modules.discovery.identity import (
+    ExistingVariantSnapshot,
     build_candidate_identity,
     compute_payload_hash,
     compute_sku_fingerprint,
+    detect_incomplete_differentiators,
     evaluate_candidate_match,
+    normalize_differentiators,
     sanitize_text,
 )
-from app.modules.discovery.models import Product, ProductVariant, SellerProductMapping
+from app.modules.discovery.models import ProductVariant, SellerProductMapping
 from app.modules.discovery.query_parser import parse_search_query
 from app.modules.discovery.schemas import (
     BrandDTO,
@@ -151,13 +155,15 @@ async def search_catalog(
     page_size: int = 20,
 ) -> tuple[ProductSearchResponseDTO, int]:
     parsed = parse_search_query(q)
-    # Apply explicit category_slug first; fall back to deterministic query hint only when omitted.
-    effective_category = category_slug or parsed.category_hint
+    # Only hard-filter when caller explicitly supplied category_slug.
+    # Natural-language category hints act strictly as non-destructive ranking boosts (F-07).
+    category_boost = parsed.category_hint if not category_slug else None
 
     rows, total = await repo.search_products(
         db,
         query_text=parsed.search_text if q else "",
-        category_slug=effective_category,
+        category_slug=category_slug,
+        category_boost_slug=category_boost,
         brand_slug=brand_slug,
         include_demo=include_demo,
         sort=sort,
@@ -448,6 +454,8 @@ async def admin_resolve_candidate_identity(
         "model_number": candidate.model_number,
         "region_code": candidate.region_code,
         "differentiators": candidate.differentiators,
+        "brand_name": candidate.brand_name,
+        "category_slug": candidate.category_slug,
     }
     payload_hash = compute_payload_hash(
         {
@@ -458,49 +466,100 @@ async def admin_resolve_candidate_identity(
         }
     )
     now = datetime.now(UTC)
-    existing = await repo.get_mapping_by_external_key(
-        db,
-        provider_config_id=provider.id,
-        seller_id=seller.id,
-        external_item_id=payload.external_item_id.strip(),
-    )
 
-    if existing is not None:
-        # Idempotent replay: never overwrite admin decisions or duplicate mappings.
+    async def _handle_replay(existing: SellerProductMapping) -> ResolveCandidateResponseDTO:
+        # Idempotent replay: preserve original raw_payload_hash & admin decisions (F-06).
         existing.last_seen_at = now
         conflict_logged = False
         conflict_log_id: uuid.UUID | None = None
-        if existing.raw_payload_hash != payload_hash:
-            # Payload changed — evaluate conflict without silently overwriting existing binding!
-            if existing.canonical_variant_id is not None:
-                existing_snaps = await repo.load_existing_variant_snapshots(
-                    db,
-                    hard_ids=[
-                        i for i in [candidate.isbn13, candidate.mpn, candidate.gtin, candidate.model_number] if i
-                    ],
-                    brand_name=candidate.brand_name,
-                    category_slug=candidate.category_slug,
-                )
-                target_snaps = [s for s in existing_snaps if s.variant_id == str(existing.canonical_variant_id)]
-                if target_snaps:
-                    re_eval = evaluate_candidate_match(candidate, target_snaps)
-                    if re_eval.conflicts:
-                        conflict = OfferConflictLog(
-                            variant_id=existing.canonical_variant_id,
-                            conflict_type="identity_conflict",
-                            value_a={
-                                "external_item_id": existing.external_item_id,
-                                "previous_hash": existing.raw_payload_hash,
-                            },
-                            value_b={"conflicts": re_eval.conflicts, "incoming_hash": payload_hash},
-                            resolution_rule="preserve_existing_binding_quarantine_diff",
-                            resolved_status="pending_review",
+        payload_changed = existing.raw_payload_hash != payload_hash
+        if payload_changed:
+            target_vid = existing.canonical_variant_id or existing.candidate_variant_id
+            conflicts_found: list[dict[str, str]] = []
+            if target_vid is not None:
+                target_ctx = await repo.get_variant_with_product_context(db, target_vid)
+                if target_ctx is not None:
+                    t_var, t_prod, t_cat, t_brand = target_ctx
+                    t_snap = ExistingVariantSnapshot(
+                        variant_id=str(t_var.id),
+                        product_id=str(t_prod.id),
+                        product_title=t_prod.title,
+                        category_slug=t_cat.slug,
+                        brand_name=t_brand.name if t_brand else None,
+                        sku_fingerprint=t_var.sku_fingerprint,
+                        mpn_or_isbn=t_var.mpn_or_isbn,
+                        gtin=t_var.gtin,
+                        model_number=t_var.model_number,
+                        region_code=t_var.region_code,
+                        differentiators=dict(t_var.differentiators or {}),
+                    )
+                    re_eval = evaluate_candidate_match(candidate, [t_snap])
+                    conflicts_found = re_eval.conflicts
+                    if conflicts_found:
+                        # Avoid duplicate pending rows for the exact same incoming payload hash.
+                        prior_conflicts = (
+                            (
+                                await db.execute(
+                                    select(OfferConflictLog).where(
+                                        OfferConflictLog.variant_id == target_vid,
+                                        OfferConflictLog.conflict_type == "identity_conflict",
+                                        OfferConflictLog.resolved_status == "pending_review",
+                                    )
+                                )
+                            )
+                            .scalars()
+                            .all()
                         )
-                        db.add(conflict)
-                        await db.flush()
-                        conflict_logged = True
-                        conflict_log_id = conflict.id
-            existing.raw_payload_hash = payload_hash
+                        matching_existing = next(
+                            (
+                                c
+                                for c in prior_conflicts
+                                if (c.value_b or {}).get("incoming_hash") == payload_hash
+                                and (c.value_b or {}).get("mapping_id") == str(existing.id)
+                            ),
+                            None,
+                        )
+                        if matching_existing is not None:
+                            conflict_log_id = matching_existing.id
+                        else:
+                            conflict = OfferConflictLog(
+                                variant_id=target_vid,
+                                conflict_type="identity_conflict",
+                                value_a={
+                                    "external_item_id": existing.external_item_id,
+                                    "original_payload_hash": existing.raw_payload_hash,
+                                    "original_identifiers": dict(existing.raw_identifiers or {}),
+                                },
+                                value_b={
+                                    "mapping_id": str(existing.id),
+                                    "incoming_hash": payload_hash,
+                                    "incoming_identifiers": raw_identifiers,
+                                    "conflicts": conflicts_found,
+                                },
+                                resolution_rule="preserve_existing_binding_quarantine_diff",
+                                resolved_status="pending_review",
+                            )
+                            db.add(conflict)
+                            await db.flush()
+                            conflict_logged = True
+                            conflict_log_id = conflict.id
+            db.add(
+                AuditLog(
+                    actor_user_id=admin_user.id,
+                    action="identity.replay_payload_changed",
+                    resource_type="seller_product_mapping",
+                    resource_id=str(existing.id),
+                    ip_hash=hash_ip(client_ip),
+                    metadata_json={
+                        "provider_key": provider.provider_key,
+                        "previous_hash": existing.raw_payload_hash,
+                        "incoming_hash": payload_hash,
+                        "match_status": existing.match_status,
+                        "conflict_logged": conflict_logged,
+                        "conflict_log_id": str(conflict_log_id) if conflict_log_id else None,
+                    },
+                )
+            )
 
         await db.commit()
         await db.refresh(existing)
@@ -512,12 +571,34 @@ async def admin_resolve_candidate_identity(
             conflict_log_id=conflict_log_id,
         )
 
+    existing = await repo.get_mapping_by_external_key(
+        db,
+        provider_config_id=provider.id,
+        seller_id=seller.id,
+        external_item_id=payload.external_item_id.strip(),
+    )
+    if existing is not None:
+        return await _handle_replay(existing)
+
     hard_ids = [i for i in [candidate.isbn13, candidate.mpn, candidate.gtin, candidate.model_number] if i]
+    primary_id = candidate.isbn13 or candidate.mpn or candidate.model_number or candidate.gtin
+    computed_fp = (
+        compute_sku_fingerprint(
+            category_family=candidate.category_slug or "general",
+            brand_name=candidate.brand_name,
+            primary_id=primary_id,
+            differentiators=candidate.differentiators,
+            region_code=candidate.region_code,
+        )
+        if primary_id
+        else None
+    )
     snapshots = await repo.load_existing_variant_snapshots(
         db,
         category_slug=candidate.category_slug,
         brand_name=candidate.brand_name,
         hard_ids=hard_ids,
+        sku_fingerprint=computed_fp,
     )
     decision = evaluate_candidate_match(candidate, snapshots)
 
@@ -539,8 +620,20 @@ async def admin_resolve_candidate_identity(
         created_at=now,
         updated_at=now,
     )
-    db.add(mapping)
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            db.add(mapping)
+            await db.flush()
+    except IntegrityError:
+        concurrent_existing = await repo.get_mapping_by_external_key(
+            db,
+            provider_config_id=provider.id,
+            seller_id=seller.id,
+            external_item_id=payload.external_item_id.strip(),
+        )
+        if concurrent_existing is not None:
+            return await _handle_replay(concurrent_existing)
+        raise
 
     conflict_logged = False
     conflict_log_id = None
@@ -629,7 +722,8 @@ async def admin_resolve_quarantine(
     payload: ResolveQuarantineRequest,
     client_ip: str | None,
 ) -> SellerProductMappingDTO:
-    row = await repo.get_mapping_with_labels(db, mapping_id)
+    # Acquire row-level FOR UPDATE lock to prevent concurrent double-resolution (F-03).
+    row = await repo.get_mapping_with_labels(db, mapping_id, for_update=True)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mapping not found.")
     mapping, provider_key, seller_name = row
@@ -642,6 +736,9 @@ async def admin_resolve_quarantine(
 
     now = datetime.now(UTC)
     prior_status = mapping.match_status
+    override_reasons: list[str] = []
+    used_override = False
+    conflicts_resolved = 0
 
     if payload.action == "approve_merge":
         target_id = payload.target_variant_id or mapping.candidate_variant_id
@@ -650,15 +747,94 @@ async def admin_resolve_quarantine(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="target_variant_id is required to approve a merge.",
             )
-        target = (
-            await db.execute(select(ProductVariant).where(ProductVariant.id == target_id))
-        ).scalar_one_or_none()
-        if target is None:
+        target_ctx = await repo.get_variant_with_product_context(db, target_id)
+        if target_ctx is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Target canonical variant not found.",
             )
-        mapping.canonical_variant_id = target.id
+        target_var, target_prod, target_cat, target_brand = target_ctx
+        if not target_prod.is_active or target_prod.deleted_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot merge into an inactive or soft-deleted product.",
+            )
+
+        # Re-evaluate compatibility against the target variant before merging (F-02).
+        raw_ids = dict(mapping.raw_identifiers or {})
+        cand = build_candidate_identity(
+            raw_title=mapping.raw_title,
+            brand_name=raw_ids.get("brand_name"),
+            category_slug=raw_ids.get("category_slug"),
+            raw_mpn=raw_ids.get("mpn"),
+            raw_isbn=raw_ids.get("isbn13"),
+            raw_gtin=raw_ids.get("gtin"),
+            raw_model_number=raw_ids.get("model_number"),
+            region_code=str(raw_ids.get("region_code") or "IN"),
+            differentiators=dict(raw_ids.get("differentiators") or {}),
+        )
+        t_snap = ExistingVariantSnapshot(
+            variant_id=str(target_var.id),
+            product_id=str(target_prod.id),
+            product_title=target_prod.title,
+            category_slug=target_cat.slug,
+            brand_name=target_brand.name if target_brand else None,
+            sku_fingerprint=target_var.sku_fingerprint,
+            mpn_or_isbn=target_var.mpn_or_isbn,
+            gtin=target_var.gtin,
+            model_number=target_var.model_number,
+            region_code=target_var.region_code,
+            differentiators=dict(target_var.differentiators or {}),
+        )
+        re_eval = evaluate_candidate_match(cand, [t_snap])
+        incomplete_diffs = detect_incomplete_differentiators(
+            cand.differentiators, normalize_differentiators(t_snap.differentiators)
+        )
+        if re_eval.conflicts:
+            override_reasons.append("hard_identifier_or_variant_conflict")
+        if incomplete_diffs:
+            override_reasons.append("incomplete_variant_differentiators")
+        if prior_status == "quarantined" and not override_reasons:
+            override_reasons.append("quarantined_mapping_requires_explicit_override")
+
+        if override_reasons:
+            if not payload.force_override:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Merge blocked due to compatibility/quarantine checks ({', '.join(override_reasons)}). "
+                        "Provide force_override=true and a rationale (min 10 chars) to explicitly override."
+                    ),
+                )
+            notes_clean = sanitize_text(payload.review_notes or "", max_len=1000)
+            if len(notes_clean) < 10:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="force_override requires review_notes rationale of at least 10 characters.",
+                )
+            used_override = True
+
+        # Update any pending OfferConflictLog rows linked to this mapping.
+        pending_logs = (
+            (
+                await db.execute(
+                    select(OfferConflictLog).where(
+                        OfferConflictLog.conflict_type == "identity_conflict",
+                        OfferConflictLog.resolved_status == "pending_review",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for clog in pending_logs:
+            if (clog.value_b or {}).get("mapping_id") == str(mapping.id):
+                clog.resolved_status = "confirmed"
+                clog.resolved_by_id = admin_user.id
+                clog.resolved_at = now
+                conflicts_resolved += 1
+
+        mapping.canonical_variant_id = target_var.id
         mapping.match_status = "exact_match"
 
     elif payload.action == "create_new_variant":
@@ -667,16 +843,13 @@ async def admin_resolve_quarantine(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="new_product_id and new_variant_label are required to create a new variant.",
             )
-        prod = (
-            await db.execute(
-                select(Product).where(Product.id == payload.new_product_id, Product.deleted_at.is_(None))
-            )
-        ).scalar_one_or_none()
-        if prod is None:
+        prod_ctx = await repo.get_product_with_context(db, payload.new_product_id)
+        if prod_ctx is None or not prod_ctx[0].is_active or prod_ctx[0].deleted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Target product not found.",
+                detail="Active target product not found.",
             )
+        prod, cat, brand = prod_ctx
         raw_ids = dict(mapping.raw_identifiers or {})
         primary_id = (
             raw_ids.get("isbn13")
@@ -685,12 +858,15 @@ async def admin_resolve_quarantine(
             or raw_ids.get("gtin")
             or mapping.external_item_id
         )
+        norm_diffs = normalize_differentiators(dict(raw_ids.get("differentiators") or {}))
+        region = str(raw_ids.get("region_code") or "IN")
+        # Canonical fingerprint MUST match normal ingestion & seed (category.slug, brand.name) (F-03).
         fp = compute_sku_fingerprint(
-            category_family=str(prod.category_id),
-            brand_name=None,
+            category_family=cat.slug,
+            brand_name=brand.name if brand else None,
             primary_id=str(primary_id),
-            differentiators=dict(raw_ids.get("differentiators") or {}),
-            region_code=str(raw_ids.get("region_code") or "IN"),
+            differentiators=norm_diffs,
+            region_code=region,
         )
         existing_fp = (
             await db.execute(select(ProductVariant).where(ProductVariant.sku_fingerprint == fp))
@@ -704,21 +880,46 @@ async def admin_resolve_quarantine(
             product_id=prod.id,
             sku_fingerprint=fp,
             variant_label=sanitize_text(payload.new_variant_label, max_len=255),
-            differentiators=dict(raw_ids.get("differentiators") or {}),
+            differentiators=norm_diffs,
             mpn_or_isbn=raw_ids.get("isbn13") or raw_ids.get("mpn"),
             gtin=raw_ids.get("gtin"),
             model_number=raw_ids.get("model_number"),
-            region_code=str(raw_ids.get("region_code") or "IN"),
+            region_code=region,
             is_demo_seed=False,
         )
-        db.add(new_var)
-        await db.flush()
+        try:
+            async with db.begin_nested():
+                db.add(new_var)
+                await db.flush()
+        except IntegrityError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A variant with the same deterministic sku_fingerprint already exists.",
+            ) from exc
         mapping.canonical_variant_id = new_var.id
         mapping.match_status = "exact_match"
 
     else:  # reject
         mapping.canonical_variant_id = None
         mapping.match_status = "rejected"
+        pending_logs = (
+            (
+                await db.execute(
+                    select(OfferConflictLog).where(
+                        OfferConflictLog.conflict_type == "identity_conflict",
+                        OfferConflictLog.resolved_status == "pending_review",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for clog in pending_logs:
+            if (clog.value_b or {}).get("mapping_id") == str(mapping.id):
+                clog.resolved_status = "dismissed"
+                clog.resolved_by_id = admin_user.id
+                clog.resolved_at = now
+                conflicts_resolved += 1
 
     mapping.review_notes = sanitize_text(payload.review_notes, max_len=1000) if payload.review_notes else None
     mapping.reviewed_by_id = admin_user.id
@@ -738,6 +939,9 @@ async def admin_resolve_quarantine(
                 "canonical_variant_id": str(mapping.canonical_variant_id)
                 if mapping.canonical_variant_id
                 else None,
+                "force_override": used_override,
+                "override_reasons": override_reasons,
+                "conflicts_resolved": conflicts_resolved,
             },
         )
     )

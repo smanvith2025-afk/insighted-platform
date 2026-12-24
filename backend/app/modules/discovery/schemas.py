@@ -129,6 +129,8 @@ class CompareSpecsResponseDTO(BaseModel):
 
 
 class ResolveCandidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     provider_key: str = Field(min_length=2, max_length=64)
     seller_name: str = Field(min_length=2, max_length=180)
     seller_type: Literal["retailer", "distributor", "campus_store", "manufacturer", "peer"] = "distributor"
@@ -191,10 +193,13 @@ class ResolveCandidateResponseDTO(BaseModel):
 
 
 class ResolveQuarantineRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     action: QuarantineAction
     target_variant_id: uuid.UUID | None = None
     new_variant_label: str | None = Field(default=None, min_length=2, max_length=255)
     new_product_id: uuid.UUID | None = None
+    force_override: bool = False
     review_notes: str | None = Field(default=None, max_length=1000)
 
 

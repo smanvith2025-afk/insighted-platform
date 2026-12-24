@@ -84,3 +84,16 @@ flowchart TD
    - **Approve Merge**: binds `canonical_variant_id`, sets `match_status='exact_match'`, records `reviewed_by_id` + `reviewed_at`, writes `audit_logs`, activates offers.
    - **Create New Variant**: inserts distinct `product_variants` row with unique `sku_fingerprint`, binds mapping to it.
    - **Reject Mapping**: sets `match_status='rejected'` so future syncs do not re-queue the noisy listing.
+
+---
+
+## 6. Checkpoint 4A Remediation Invariants (F-01, F-02, F-03, F-05)
+- `compute_sku_fingerprint()` raises `ValueError` on missing/blank `primary_id` (no placeholder collision).
+- One-sided or missing hard differentiators trigger `incomplete_variant_differentiators` quarantine (never auto-merged).
+- Sibling-variant conflicts (same parent `product_id`) do not block a unique exact match against another sibling.
+- Region (`region_code`) and category (`category_slug`) mismatch checks apply uniformly to **all** hard matches including GTIN-only matches.
+- Exact hard-ID snapshot lookup runs separately from the bounded lexical pool (`LIMIT 250`) and fetches sibling variants.
+- `approve_merge` acquires `FOR UPDATE`, verifies active/non-deleted product, re-evaluates compatibility, and requires `force_override=true` + rationale (≥ 10 chars) to override any conflict or quarantine status.
+- `create_new_variant` computes canonical fingerprints strictly from `(category.slug, brand.name)`.
+
+*Note*: Minor audit items `F-09` (constraint naming & `provider_configs.source_type` check) and `F-10` (`ids` query `max_length`, skip spec fetch when `include_specs=false`, admin rate limit by user ID) remain tracked as deferred LOW items.

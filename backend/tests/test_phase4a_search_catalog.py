@@ -1,4 +1,4 @@
-"""Phase 4 Checkpoint 4A tests: hybrid tsvector + pg_trgm search, pagination, sorting, and spec comparison."""
+"""Phase 4 Checkpoint 4A tests: hybrid search, wildcard escaping (F-07), cross-category hints, spec compare."""
 
 from __future__ import annotations
 
@@ -42,10 +42,36 @@ async def test_catalog_search_tsvector_trgm_filters_and_edge_cases(client: Async
     assert any("Arduino Uno" in item["title"] for item in body["data"]["items"])
     assert all(item["is_demo_seed"] is True for item in body["data"]["items"])
 
-    # Fuzzy typo search via pg_trgm ("multimetr" instead of "multimeter")
+    # Fuzzy typo search via pg_trgm
     r_fuzzy = await client.get("/api/v1/products/search?q=multimetr")
     assert r_fuzzy.status_code == 200
     assert r_fuzzy.json()["meta"]["total"] >= 1
+
+    # F-07: Literal SQL LIKE wildcards MUST NOT return the entire catalog!
+    for wild in ("%25", "_", "%5C"):
+        r_wild = await client.get(f"/api/v1/products/search?q={wild}")
+        assert r_wild.status_code == 200
+        assert r_wild.json()["meta"]["total"] < 168
+        assert r_wild.json()["meta"]["total"] == 0
+
+    r_brand_wild = await client.get("/api/v1/products/brands?q=%25")
+    assert r_brand_wild.status_code == 200
+    assert r_brand_wild.json()["meta"]["total"] == 0
+
+    # F-07: Non-destructive category hint preserves cross-category results!
+    r_cross_tb = await client.get("/api/v1/products/search?q=textbook%20ESP32")
+    assert r_cross_tb.status_code == 200
+    # Even when hint favors microcontrollers, cross-category search does not hard-exclude other categories
+    r_sensor = await client.get("/api/v1/products/search?q=Arduino%20sensor%20module")
+    assert r_sensor.status_code == 200
+    # With non-destructive boost, sensors-modules matches appear via trgm/title/category without being dropped
+    r_tb_only = await client.get("/api/v1/products/search?q=ESP32%20Algorithms")
+    assert r_tb_only.status_code == 200
+    assert r_tb_only.json()["data"]["parsed_filters"]["category_hint"] == "microcontrollers-dev-boards"
+    # Confirm explicit category_slug STILL hard-filters
+    r_explicit = await client.get("/api/v1/products/search?q=Casio&category_slug=engineering-textbooks")
+    assert r_explicit.status_code == 200
+    assert r_explicit.json()["meta"]["total"] == 0
 
     # SQL-injection-like special characters safely parameterized
     r_safe = await client.get("/api/v1/products/search?q=%27%3B%20DROP%20TABLE%20products%3B--")
@@ -84,19 +110,16 @@ async def test_categories_brands_detail_and_compare_specs(client: AsyncClient) -
     assert detail["is_demo_seed"] is True
     assert len(detail["variants"]) >= 2
 
-    # Missing product returns 404
     assert (await client.get("/api/v1/products/does-not-exist-xyz")).status_code == 404
 
-    # Compare specs across 2 distinct variants (e.g., ThinkPad E14 8GB vs 16GB)
     vid1 = detail["variants"][0]["id"]
     vid2 = detail["variants"][1]["id"]
     r_cmp = await client.get(f"/api/v1/variants/compare-specs?ids={vid1},{vid2}&diff_only=true")
     assert r_cmp.status_code == 200
     cmp_body = r_cmp.json()["data"]
     assert any(row["attr_key"] == "ram_gb" for row in cmp_body["attribute_rows"])
-    assert cmp_body["unverified_warnings"]  # Honest warning when unverified demo specs
+    assert cmp_body["unverified_warnings"]
 
-    # Invalid counts rejected cleanly
     assert (await client.get(f"/api/v1/variants/compare-specs?ids={vid1}")).status_code == 400
     assert (await client.get(f"/api/v1/variants/compare-specs?ids={vid1},{vid1}")).status_code == 400
     async with async_session_factory() as session:
