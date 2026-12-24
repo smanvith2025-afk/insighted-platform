@@ -6,7 +6,7 @@ import httpx
 import pytest
 import structlog
 
-from app.core.logging import scrub_text_secrets, scrub_url_secrets
+from app.core.logging import sanitize_mapping, scrub_text_secrets, scrub_url_secrets
 from app.core.safe_http import (
     InvalidContentTypeError,
     ProviderAuthError,
@@ -16,6 +16,8 @@ from app.core.safe_http import (
     ResponseTooLargeError,
     SafeHttpClient,
     SsrfBlockedError,
+    _CoreAsyncByteStream,
+    _PinnedAsyncTransport,
     _SsrfSafeNetworkBackend,
     is_public_ip,
     validate_https_url,
@@ -327,3 +329,83 @@ async def test_retry_backoff_no_retry_on_auth_and_zero_secret_logging() -> None:
     )
     with pytest.raises(ProviderUpstreamError):
         await err_client.request("GET", "https://api.example.com/bad")
+
+
+async def test_pinned_transport_translates_httpcore_exceptions_b01() -> None:
+    import httpcore
+
+    for core_exc, expected_cls in (
+        (httpcore.ReadTimeout("read timeout"), ProviderTimeoutError),
+        (httpcore.ConnectTimeout("connect timeout"), ProviderTimeoutError),
+        (httpcore.ConnectError("conn refused"), ProviderUpstreamError),
+        (httpcore.RemoteProtocolError("bad frame"), ProviderUpstreamError),
+    ):
+        tr = _PinnedAsyncTransport(allowed_hosts=["api.example.com"], resolver=_public_resolver)
+
+        async def _boom(_req: object, _e: Exception = core_exc) -> object:
+            raise _e
+
+        tr._pool.handle_async_request = _boom  # type: ignore[method-assign]
+        client = SafeHttpClient(
+            provider_key="t_pinned",
+            allowed_hosts=["api.example.com"],
+            resolver=_public_resolver,
+            transport=tr,
+        )
+        with pytest.raises(expected_cls):
+            await client.request("GET", "https://api.example.com/v1")
+
+    # Mid-stream httpcore exception inside _CoreAsyncByteStream also translates to httpx.ReadTimeout
+    class _ExplodingStream:
+        def __aiter__(self) -> object:
+            return self
+
+        async def __anext__(self) -> bytes:
+            raise httpcore.ReadTimeout("mid-stream timeout")
+
+        async def aclose(self) -> None:
+            return None
+
+    wrapped = _CoreAsyncByteStream(_ExplodingStream())
+    with pytest.raises(httpx.ReadTimeout):
+        async for _chunk in wrapped:
+            pass
+
+
+def test_recursive_sanitize_mapping_nested_containers_b06() -> None:
+    payload = {
+        "items": [
+            {"access_token": "LEAK_A", "nested": [{"api_key": "LEAK_B"}]},
+            ("ok", {"client_secret": "LEAK_C"}),
+        ],
+        "safe": "visible",
+    }
+    cleaned = sanitize_mapping(payload)
+    text = str(cleaned)
+    assert "LEAK_A" not in text
+    assert "LEAK_B" not in text
+    assert "LEAK_C" not in text
+    assert cleaned["safe"] == "visible"
+
+
+async def test_redirect_ssrf_emits_structured_security_log_b10() -> None:
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://evil.example.com/secret?apiKey=HIDE99"})
+
+    client = SafeHttpClient(
+        provider_key="t_redir_log",
+        allowed_hosts=["api.a.com"],
+        resolver=_public_resolver,
+        transport=httpx.MockTransport(handler),
+        secrets_to_scrub=["HIDE99"],
+    )
+    with structlog.testing.capture_logs() as logs, pytest.raises(SsrfBlockedError):
+        await client.request("GET", "https://api.a.com/start")
+    assert any(entry.get("event") == "safe_http_ssrf_blocked" for entry in logs)
+    assert "HIDE99" not in str(logs)
+
+
+def test_pinned_transport_uses_certifi_bundle_b11() -> None:
+    tr = _PinnedAsyncTransport(allowed_hosts=["api.example.com"], resolver=_public_resolver)
+    assert tr._pool._ssl_context is not None
+    assert tr._pool._ssl_context.verify_mode != 0

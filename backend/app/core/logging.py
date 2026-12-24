@@ -103,16 +103,27 @@ def scrub_text_secrets(text: str, secret_values: Iterable[str] = ()) -> str:
     return cleaned
 
 
+def _sanitize_value(value: Any) -> Any:
+    """Recursively sanitize dicts nested inside lists, tuples, and dicts."""
+    if isinstance(value, dict):
+        return sanitize_mapping(value)
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_value(item) for item in value)
+    if isinstance(value, set):
+        return {_sanitize_value(item) for item in value}
+    return value
+
+
 def sanitize_mapping(data: dict[str, Any]) -> dict[str, Any]:
     """Recursively strip or redact sensitive keys from dictionaries (logs & audit metadata)."""
     cleaned: dict[str, Any] = {}
     for key, value in data.items():
-        if key.lower() in REDACTED_KEYS:
+        if str(key).lower() in REDACTED_KEYS:
             cleaned[key] = "[REDACTED]"
-        elif isinstance(value, dict):
-            cleaned[key] = sanitize_mapping(value)
         else:
-            cleaned[key] = value
+            cleaned[key] = _sanitize_value(value)
     return cleaned
 
 
@@ -122,10 +133,10 @@ def _redact_sensitive_keys(
     event_dict: MutableMapping[str, Any],
 ) -> MutableMapping[str, Any]:
     for key in list(event_dict.keys()):
-        if key.lower() in REDACTED_KEYS:
+        if str(key).lower() in REDACTED_KEYS:
             event_dict[key] = "[REDACTED]"
-        elif isinstance(event_dict[key], dict):
-            event_dict[key] = sanitize_mapping(event_dict[key])
+        else:
+            event_dict[key] = _sanitize_value(event_dict[key])
     return event_dict
 
 

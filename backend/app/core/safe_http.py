@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
+import certifi
 import httpcore
 import httpx
 import structlog
@@ -143,6 +144,7 @@ class ProviderRateLimitError(SafeHttpError):
         retry_after_seconds: float | None = None,
         status_code: int | None = 429,
         correlation_id: str | None = None,
+        is_local_throttle: bool = False,
     ) -> None:
         super().__init__(
             message,
@@ -152,6 +154,7 @@ class ProviderRateLimitError(SafeHttpError):
             correlation_id=correlation_id,
         )
         self.retry_after_seconds = retry_after_seconds
+        self.is_local_throttle = is_local_throttle
 
 
 class ProviderUpstreamError(SafeHttpError):
@@ -384,6 +387,34 @@ class _SsrfSafeNetworkBackend(httpcore.AnyIOBackend):
         )
 
 
+_HTTPCORE_EXC_MAP: tuple[tuple[type[BaseException], type[httpx.RequestError]], ...] = (
+    (httpcore.ConnectTimeout, httpx.ConnectTimeout),
+    (httpcore.ReadTimeout, httpx.ReadTimeout),
+    (httpcore.WriteTimeout, httpx.WriteTimeout),
+    (httpcore.PoolTimeout, httpx.PoolTimeout),
+    (httpcore.TimeoutException, httpx.TimeoutException),
+    (httpcore.ConnectError, httpx.ConnectError),
+    (httpcore.ReadError, httpx.ReadError),
+    (httpcore.WriteError, httpx.WriteError),
+    (httpcore.NetworkError, httpx.NetworkError),
+    (httpcore.RemoteProtocolError, httpx.RemoteProtocolError),
+    (httpcore.LocalProtocolError, httpx.LocalProtocolError),
+    (httpcore.ProtocolError, httpx.ProtocolError),
+    (httpcore.ProxyError, httpx.ProxyError),
+    (httpcore.UnsupportedProtocol, httpx.UnsupportedProtocol),
+)
+
+
+def _translate_httpcore_error(exc: Exception) -> httpx.RequestError | None:
+    """Translate httpcore transport/timeout/protocol exceptions to matching httpx subclasses."""
+    if isinstance(exc, SsrfBlockedError):
+        return None
+    for core_cls, httpx_cls in _HTTPCORE_EXC_MAP:
+        if isinstance(exc, core_cls):
+            return httpx_cls(str(exc))
+    return None
+
+
 class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
     """HTTPX async transport wrapping an httpcore AsyncConnectionPool with DNS pinning."""
 
@@ -393,7 +424,8 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
         allowed_hosts: Sequence[str],
         resolver: DnsResolver | None = None,
     ) -> None:
-        ssl_ctx = ssl.create_default_context()
+        # Use explicit certifi CA bundle to align with standard httpx TLS verification (B-11).
+        ssl_ctx = ssl.create_default_context(cafile=certifi.where())
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=ssl_ctx,
             max_connections=10,
@@ -418,7 +450,13 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        core_resp = await self._pool.handle_async_request(core_req)
+        try:
+            core_resp = await self._pool.handle_async_request(core_req)
+        except Exception as exc:
+            mapped = _translate_httpcore_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
         return httpx.Response(
             status_code=core_resp.status,
             headers=core_resp.headers,
@@ -435,11 +473,23 @@ class _CoreAsyncByteStream(httpx.AsyncByteStream):
         self._stream = stream
 
     async def __aiter__(self) -> Any:
-        async for chunk in self._stream:
-            yield chunk
+        try:
+            async for chunk in self._stream:
+                yield chunk
+        except Exception as exc:
+            mapped = _translate_httpcore_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
 
     async def aclose(self) -> None:
-        await self._stream.aclose()
+        try:
+            await self._stream.aclose()
+        except Exception as exc:
+            mapped = _translate_httpcore_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+            raise
 
 
 class SafeHttpClient:
@@ -514,6 +564,7 @@ class SafeHttpClient:
         max_retries: int | None = None,
         read_timeout: float | None = None,
         allow_404: bool = False,
+        skip_rate_limit_hook: bool = False,
     ) -> SafeHttpResponse:
         """Execute an SSRF-validated, size-bounded, secret-scrubbed HTTPS request."""
         corr_id = correlation_id or f"prov_{new_uuid7().hex[:20]}"
@@ -530,7 +581,7 @@ class SafeHttpClient:
         req_headers = {**self.default_headers, **dict(headers or {})}
 
         for attempt in range(retries + 1):
-            if self._rate_limit_hook is not None:
+            if self._rate_limit_hook is not None and not skip_rate_limit_hook:
                 await self._rate_limit_hook()
 
             try:
@@ -675,11 +726,22 @@ class SafeHttpClient:
                                         correlation_id=corr_id,
                                     )
                                 next_url = urljoin(current_url, location)
-                                _, next_host, _ = validate_https_url(
-                                    next_url,
-                                    allowed_hosts=self.allowed_hosts,
-                                    correlation_id=corr_id,
-                                )
+                                try:
+                                    _, next_host, _ = validate_https_url(
+                                        next_url,
+                                        allowed_hosts=self.allowed_hosts,
+                                        correlation_id=corr_id,
+                                    )
+                                except SsrfBlockedError as exc:
+                                    logger.warning(
+                                        "safe_http_ssrf_blocked",
+                                        provider_key=self.provider_key,
+                                        correlation_id=corr_id,
+                                        hop=hop,
+                                        url=self._scrub(scrub_url_secrets(next_url)),
+                                        reason=self._scrub(str(exc)),
+                                    )
+                                    raise
                                 if next_host != current_host:
                                     current_headers = {
                                         k: v
