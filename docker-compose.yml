@@ -49,6 +49,7 @@ services:
       retries: 10
 
   backend:
+    image: insighted-platform-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -74,12 +75,13 @@ services:
       start_period: 15s
 
   celery-worker:
+    image: insighted-platform-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: insighted-celery-worker
     restart: unless-stopped
-    command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2", "-Q", "celery,pricing_sync"]
+    command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2", "-Q", "celery,pricing_sync,open_world_discovery"]
     env_file:
       - .env
     volumes:
@@ -98,6 +100,7 @@ services:
       start_period: 20s
 
   celery-beat:
+    image: insighted-platform-backend:latest
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -110,6 +113,31 @@ services:
       redis:
         condition: service_healthy
     mem_limit: 256m
+
+  discovery-browser:
+    profiles: ["browser"]
+    image: insighted-platform-discovery-browser:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.browser
+    container_name: insighted-discovery-browser
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      OPEN_WORLD_BROWSER_ENABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    mem_limit: 1024m
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.core.celery_app:celery_app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
 
   frontend:
     build:

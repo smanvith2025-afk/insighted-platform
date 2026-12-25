@@ -80,6 +80,19 @@ class Settings(BaseSettings):
     element14_api_key: str = ""
     open_library_user_agent: str = "InsightEd-Dev/0.1 (local-development@example.invalid)"
 
+    # Open-World Discovery Engine (optional paid/external integrations disabled unless configured)
+    open_world_discovery_enabled: bool = True
+    open_world_browser_enabled: bool = False
+    open_world_browser_max_concurrency: int = Field(default=2, ge=1, le=4)
+    open_world_browser_timeout_seconds: float = Field(default=12.0, ge=3.0, le=30.0)
+    open_world_max_page_bytes: int = Field(default=2_097_152, ge=65_536, le=5_242_880)
+    open_world_llm_fallback_enabled: bool = False
+    open_icecat_username: str = "openicecat-live"
+    open_icecat_app_key: str = ""
+    brave_search_api_key: str = ""
+    searxng_base_url: str = ""
+    discovery_bot_user_agent: str = "InsightEdBot/0.1 (+https://insighted.local/bot)"
+
     @field_validator("llm_provider")
     @classmethod
     def validate_llm_provider(cls, value: str) -> str:

@@ -19,6 +19,7 @@ celery_app = Celery(
         "app.modules.auth_profiles.tasks",
         "app.modules.pricing.tasks",
         "app.modules.notifications.tasks",
+        "app.modules.discovery.open_world.tasks",
     ],
 )
 
@@ -35,6 +36,15 @@ celery_app.conf.update(
     result_expires=3600,
     task_routes={
         "app.modules.pricing.tasks.*": {"queue": "pricing_sync"},
+        "app.modules.discovery.open_world.tasks.run_open_world_discovery_job": {
+            "queue": "open_world_discovery"
+        },
+        "app.modules.discovery.open_world.tasks.extract_candidate_browser": {
+            "queue": "discovery_browser"
+        },
+        "app.modules.discovery.open_world.tasks.cleanup_expired_discovery_artifacts": {
+            "queue": "open_world_discovery"
+        },
     },
     beat_schedule={
         "insighted-heartbeat-every-5-min": {
@@ -56,6 +66,10 @@ celery_app.conf.update(
         "s12-evaluate-price-alerts-30m": {
             "task": "app.modules.notifications.tasks.evaluate_price_alerts",
             "schedule": 1800.0,
+        },
+        "s3-cleanup-discovery-artifacts-daily": {
+            "task": "app.modules.discovery.open_world.tasks.cleanup_expired_discovery_artifacts",
+            "schedule": crontab(hour=3, minute=15),
         },
     },
 )

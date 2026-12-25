@@ -31,7 +31,8 @@ class SourceProvenance(Base):
     __table_args__ = (
         CheckConstraint(
             "source_type IN ('official_api','affiliate_feed','campus_store_feed','open_library',"
-            "'google_books','user_submitted','admin_curated','community_verified')",
+            "'google_books','user_submitted','admin_curated','community_verified',"
+            "'open_spec_catalog','manufacturer_public','structured_web','discovery_feed')",
             name="valid_source_type",
         ),
         CheckConstraint(
@@ -80,3 +81,4 @@ class ProductSpecification(Base):
     value_text: Mapped[str | None] = mapped_column(Text)
     value_bool: Mapped[bool | None] = mapped_column(Boolean)
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    has_spec_conflict: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")

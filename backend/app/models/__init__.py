@@ -1,4 +1,4 @@
-"""Central ORM model registry importing all 58 physical tables (Phase 4C-A remediation)."""
+"""Central ORM model registry importing all 62 physical tables (Open-World Discovery)."""
 
 from app.modules.academic.models import (
     AcademicResource,
@@ -37,6 +37,12 @@ from app.modules.discovery.models import (
     ProductMedia,
     ProductVariant,
     SellerProductMapping,
+)
+from app.modules.discovery.open_world.models import (
+    DiscoveryCandidate,
+    DiscoveryJob,
+    DiscoverySource,
+    SpecificationEvidence,
 )
 from app.modules.marketplace.models import (
     EquipmentBooking,
@@ -86,6 +92,9 @@ __all__ = [
     "Course",
     "DegreeProgramme",
     "Discount",
+    "DiscoveryCandidate",
+    "DiscoveryJob",
+    "DiscoverySource",
     "EmailVerificationChallenge",
     "EquipmentBooking",
     "FxRateSnapshot",
@@ -125,6 +134,7 @@ __all__ = [
     "ShoppingListItem",
     "SoftwareRequirement",
     "SourceProvenance",
+    "SpecificationEvidence",
     "StudentChecklistItem",
     "StudentExperience",
     "StudentProfile",
