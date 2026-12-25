@@ -121,15 +121,30 @@ price_alerts_router = APIRouter(
 
 @price_alerts_router.get(
     "",
-    summary="List all price alerts owned by the authenticated student",
+    summary="List price alerts owned by the authenticated student (paginated and filterable)",
 )
 async def list_price_alerts(
     request: Request,
+    is_active: bool | None = Query(default=None),
+    variant_id: uuid.UUID | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    items = await service.list_price_alerts(db, current_user=current_user)
-    return _envelope([i.model_dump(mode="json") for i in items], request)
+    items, total = await service.list_price_alerts(
+        db,
+        current_user=current_user,
+        is_active=is_active,
+        variant_id=variant_id,
+        page=page,
+        page_size=page_size,
+    )
+    return _envelope(
+        [i.model_dump(mode="json") for i in items],
+        request,
+        _page_meta(page, page_size, total),
+    )
 
 
 @price_alerts_router.post(

@@ -20,17 +20,34 @@ from app.modules.specifications.models import SourceProvenance
 
 async def list_alerts_for_user(
     db: AsyncSession,
+    *,
     user_id: uuid.UUID,
-) -> list[tuple[PriceAlert, ProductVariant, Product]]:
+    is_active: bool | None = None,
+    variant_id: uuid.UUID | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[tuple[PriceAlert, ProductVariant, Product]], int]:
+    """Return bounded, filtered `(rows, total)` strictly scoped to `user_id`."""
+    filters: list[Any] = [PriceAlert.user_id == user_id]
+    if is_active is not None:
+        filters.append(PriceAlert.is_active.is_(is_active))
+    if variant_id is not None:
+        filters.append(PriceAlert.variant_id == variant_id)
+
+    total = int(
+        (await db.execute(select(func.count(PriceAlert.id)).where(and_(*filters)))).scalar_one()
+    )
     stmt = (
         select(PriceAlert, ProductVariant, Product)
         .join(ProductVariant, PriceAlert.variant_id == ProductVariant.id)
         .join(Product, ProductVariant.product_id == Product.id)
-        .where(PriceAlert.user_id == user_id)
+        .where(and_(*filters))
         .order_by(PriceAlert.created_at.desc(), PriceAlert.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
     )
     rows = (await db.execute(stmt)).all()
-    return [(r[0], r[1], r[2]) for r in rows]
+    return [(r[0], r[1], r[2]) for r in rows], total
 
 
 async def get_alert_for_user(
@@ -48,6 +65,16 @@ async def get_alert_for_user(
     if row is None:
         return None
     return (row[0], row[1], row[2])
+
+
+async def count_total_alerts_for_user(db: AsyncSession, user_id: uuid.UUID) -> int:
+    return int(
+        (
+            await db.execute(
+                select(func.count(PriceAlert.id)).where(PriceAlert.user_id == user_id)
+            )
+        ).scalar_one()
+    )
 
 
 async def count_active_alerts_for_user(db: AsyncSession, user_id: uuid.UUID) -> int:

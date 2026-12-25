@@ -31,6 +31,7 @@ from app.modules.pricing.normalizer import (
 from app.modules.specifications.models import SourceProvenance
 
 MAX_ACTIVE_ALERTS_PER_USER = 25
+MAX_TOTAL_ALERTS_PER_USER = 100
 MIN_DROP_PCT = Decimal("1.00")
 MAX_DROP_PCT = Decimal("90.00")
 _QUANT_2DP = Decimal("0.01")

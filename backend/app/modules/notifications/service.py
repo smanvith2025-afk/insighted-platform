@@ -24,6 +24,7 @@ from app.modules.notifications import repository as repo
 from app.modules.notifications.models import Notification, PriceAlert
 from app.modules.notifications.price_alerts import (
     MAX_ACTIVE_ALERTS_PER_USER,
+    MAX_TOTAL_ALERTS_PER_USER,
     evaluate_alert_against_offers,
     select_alert_eligible_offer,
     validate_drop_pct_threshold,
@@ -134,15 +135,26 @@ async def list_price_alerts(
     db: AsyncSession,
     *,
     current_user: User,
-) -> list[PriceAlertDTO]:
+    is_active: bool | None = None,
+    variant_id: uuid.UUID | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[PriceAlertDTO], int]:
     await enforce_rate_limit(
         scope="price_alert_read",
         identifier=str(current_user.id),
         limit=60,
         window_seconds=60,
     )
-    rows = await repo.list_alerts_for_user(db, current_user.id)
-    return [_alert_to_dto(a, v, p) for a, v, p in rows]
+    rows, total = await repo.list_alerts_for_user(
+        db,
+        user_id=current_user.id,
+        is_active=is_active,
+        variant_id=variant_id,
+        page=page,
+        page_size=page_size,
+    )
+    return [_alert_to_dto(a, v, p) for a, v, p in rows], total
 
 
 async def create_price_alert(
@@ -203,8 +215,14 @@ async def create_price_alert(
             )
         baseline_q = baseline_offer.comparable_total_inr
 
+    await pricing_repo.acquire_advisory_xact_lock(db, "price_alert_cap", str(current_user.id))
+    total_count = await repo.count_total_alerts_for_user(db, current_user.id)
+    if total_count >= MAX_TOTAL_ALERTS_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Total price alert limit reached ({MAX_TOTAL_ALERTS_PER_USER} maximum).",
+        )
     if payload.is_active:
-        await pricing_repo.acquire_advisory_xact_lock(db, "price_alert_cap", str(current_user.id))
         active_count = await repo.count_active_alerts_for_user(db, current_user.id)
         if active_count >= MAX_ACTIVE_ALERTS_PER_USER:
             raise HTTPException(
@@ -336,6 +354,12 @@ async def update_price_alert(
 
     if new_active and not alert.is_active:
         await pricing_repo.acquire_advisory_xact_lock(db, "price_alert_cap", str(current_user.id))
+        total_count = await repo.count_total_alerts_for_user(db, current_user.id)
+        if total_count > MAX_TOTAL_ALERTS_PER_USER:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Total price alert limit reached ({MAX_TOTAL_ALERTS_PER_USER} maximum).",
+            )
         active_count = await repo.count_active_alerts_for_user(db, current_user.id)
         if active_count >= MAX_ACTIVE_ALERTS_PER_USER:
             raise HTTPException(
