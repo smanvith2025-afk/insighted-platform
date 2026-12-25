@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Implementation Plan & Checkpoints
 
-**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Accepted (`cc281f1`, PASS) · Phase 4C-F Implemented & Verified (Awaiting Independent Read-Only Audit)  
+**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Accepted (`cc281f1`, PASS) · Phase 4C-F Accepted & Closed (`88697c4`, PASS)  
 **Date**: `2026-12-25`  
 **Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
 **Current Migration Head**: `20261224_0006` (`58` application tables; `0/11` providers enabled)  
@@ -195,10 +195,18 @@ flowchart LR
   - Main branch: untouched at **`50bcea1f9835241dc68892ef28e39f25b1f2af65`** (no merge performed).
   - Risk status: **`R-19` remains HIGH** production-readiness prerequisite.
 
-### Phase 4C-F — Implemented & Verified (Awaiting Independent Read-Only Audit)
-- **Status**: **NOT self-accepted** — awaiting fresh independent read-only acceptance audit.
-- **Test Commits**: `2bb805c` (`backend/tests/test_phase4c_integration.py` — Workflows A–F + 11 cross-module financial invariants) · `aebf662` (`backend/tests/test_phase4c_security_reliability.py` — defensive security integration + 12 controlled failure-recovery modes).
-- **Zero Production Code Changes / Zero Migrations**: `58` application tables @ `20261224_0006`; `0/11` providers enabled; `main` untouched @ `50bcea1`.
-- **Disposable-DB Benchmark (`insighted_perf_tmp`, dropped post-run)**: `200` products, `1,000` variants, `10,000` offers, `50,100` `price_history` rows (`EXPLAIN ANALYZE` `0.437 ms`, `Bitmap Index Scan`), `10,000` active alerts swept in `11.494s` (`870 alerts/sec`, `0` failures), Redis compare cache `3.35x` speedup (`4.96ms → 1.48ms`).
-- **Retained Deferred Findings**: `CE-05a`–`CE-05d`, `CE-06a`–`CE-06b`, `CD-05`, `CB-10`–`CB-12`, `CC-08`–`CC-09`, and **`R-19` (HIGH — production-readiness prerequisite)**.
-- **Full Evidence**: See [`PHASE_4C_F_ACCEPTANCE_REPORT.md`](PHASE_4C_F_ACCEPTANCE_REPORT.md).
+### Phase 4C-F — Accepted & Closed (`PASS`)
+- **Formal Verdict**: **PHASE 4C-F: ACCEPTED & CLOSED (`PASS`)** *(NOT production-ready while `R-19` remains **HIGH**; Open-World Discovery is **NOT YET IMPLEMENTED**)*
+- **Exact Accepted HEAD**: `88697c45fd1cb089abfd09b928bfbf9a758f01e6` (remediation of `CF-01`–`CF-03`; prior audited docs commit `c3be3fa` `CONDITIONAL PASS`; initial test commits `2bb805c`, `aebf662`)
+- **Independent Re-Audit Verdict**: **PASS** (`0` CRITICAL · `0` HIGH · `0` MEDIUM unresolved in Phase 4C-F)
+- **Resolved Findings**: `CF-01` (real PG `OperationalError` + Celery retry/exhaustion), `CF-02` (Workflow E HTTP/DB assertions for stale FX, concurrent 100-alert cap, 14%/15% drop-% boundary, Redis cursor wrap-around), `CF-03` (continuous `MouserAdapter.search()` → `ingest_provider_item()` → `normalize_and_upsert_offer()` → `/compare` + independent expired vs. anomaly exclusions; verified zero production disabled-provider bypass).
+- **Retained Deferred Non-Blocking LOW Observations**: `CF-04`, `CF-05`, `CF-06`, `CF-07` (Phase 4C-F), plus prior `CE-05a`–`CE-05d`, `CE-06a`–`CE-06b`, `CD-05`, `CB-10`–`CB-12`, and `CC-08`–`CC-09`.
+- **Verification Snapshot (`88697c4`)**:
+  - Backend tests: **`186 passed, 1 warning in 44.93s`** (`1` pre-existing deferred `CB-11` Starlette deprecation warning).
+  - Static checks: **Ruff passed** (`exit 0`) · **strict mypy passed** (`138` source files, `exit 0`).
+  - Database & infrastructure invariants: **`58` application tables**, Alembic **`20261224_0006`**, `168` demo products / `178` variants / `20` exact model numbers / `51` baseline `source_provenance` rows, **`0` transient rows**, `6/6` Docker services healthy/up, Redis `PING=True` (`0` residual keys), Celery `OK pong`, **`0/11` providers enabled**, clean working tree.
+  - Main branch: untouched at **`50bcea1f9835241dc68892ef28e39f25b1f2af65`** (no merge performed; Phase 4D not started).
+  - Disposable-DB Benchmark (`insighted_perf_tmp`, dropped post-run — **synthetic/single-host caveat `CF-04`**): `200` products, `1,000` variants, `10,000` offers, `50,100` `price_history` rows (`EXPLAIN ANALYZE` `0.437 ms`, `Bitmap Index Scan`), `10,000` active alerts swept in `11.494s` (`870.0 alerts/sec`, `0` failures), Redis compare cache `3.35x` speedup (`4.96ms → 1.48ms`).
+  - Risk status: **`R-19` remains HIGH (UNRESOLVED)** production-readiness prerequisite.
+- **Mandatory Product Requirement — Open-World Discovery**: **NOT YET IMPLEMENTED** (Phase 4C supports in-catalogue PostgreSQL discovery only with `0/11` providers enabled). Dedicated **Open-World Discovery Architecture & Planning** milestone must be authorized before implementation.
+- **Full Evidence**: See [`PHASE_4C_F_CLOSURE.md`](PHASE_4C_F_CLOSURE.md) and [`PHASE_4C_F_ACCEPTANCE_REPORT.md`](PHASE_4C_F_ACCEPTANCE_REPORT.md).

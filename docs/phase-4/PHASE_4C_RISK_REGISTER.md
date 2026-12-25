@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Risk Register
 
-**Document Status**: Active Risk Register (4C-A–E Accepted; 4C-F Awaiting Independent Read-Only Audit) — **`R-19` Retained Strictly as HIGH**  
+**Document Status**: Active Risk Register (4C-A–F Accepted & Closed @ `88697c4`, PASS) — **`R-19` Retained Strictly as HIGH**  
 **Date**: `2026-12-25`
 
 ---
@@ -21,3 +21,5 @@
 | **R4C-10** | Spoofed `community_verified` reports skew rankings or fire fake alerts | Medium | High | **High** | Verified-student-only + `10/day` limit + no outbound URL fetch + `> 45%` anomaly flag + strictly excluded from price alerts & official history stats | Admin conflict resolution + retraction row |
 | **R4C-11** | `academic_resources.product_id` often `NULL` in demo seed, making Semester Planner look incomplete | High | Low | **Low** | Honest 4-bucket partition (`items_unlinked_to_catalog` separated from `items_unpriced` & `items_priced`); never counts missing as ₹0 | Surface exact unlinked count + warning |
 | **R-19** | Redis rate-limiter outage leaves non-HA deployment degraded/unavailable | Medium | High | **HIGH (UNRESOLVED)** | Retained **HIGH**; fail-closed `503` on writes/admin/staging/prod; compare cache falls back to Postgres | Production requires: (1) Redis Sentinel/managed HA, (2) outage alerting, (3) bounded non-auth fallback, (4) edge/WAF limits |
+
+*Closure Note (`2026-12-25`, Phase 4C-F @ `88697c4`)*: `R-19` remains strictly **HIGH (UNRESOLVED)** and blocks production readiness. Additionally, the mandatory **Open-World Discovery** product requirement (out-of-catalogue discovery via authorized external sources, Indian laptop `₹2L+` coverage, and an out-of-catalogue benchmark) remains **NOT YET IMPLEMENTED** and requires a dedicated authorized architecture and planning milestone before implementation.

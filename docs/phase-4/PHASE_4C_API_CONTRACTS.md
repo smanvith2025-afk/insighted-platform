@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C API Contracts (`/api/v1`)
 
-**Document Status**: Synced Against Live OpenAPI Schema (`47` Phase 4A–E routes; 4C-F Awaiting Independent Read-Only Audit)  
+**Document Status**: Synced Against Live OpenAPI Schema (`47` Phase 4A–E routes; 4C-F Accepted & Closed @ `88697c4`, PASS)  
 **Date**: `2026-12-25`  
 **Conventions**: FastAPI + Pydantic v2 (`extra="forbid"`), `{"data": ..., "meta": ...}` envelope, RFC 7807 errors, UUIDv7 IDs, ISO 8601 UTC timestamps, **`Authorization: Bearer <JWT>`** matching live Phase 3/4A/4B backend (`get_current_user`, `require_roles("platform_admin")`).
 

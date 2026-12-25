@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Test Plan
 
-**Document Status**: Executed & Verified (`186` tests across Phases 2–4C-F; Awaiting Independent Read-Only 4C-F Audit)  
+**Document Status**: Accepted & Closed (`88697c4`, PASS; `186` tests passed across Phases 2–4C-F)  
 **Date**: `2026-12-25`  
 **Constraint**: 100% offline deterministic execution (zero live provider calls, zero enabled providers).
 
@@ -33,7 +33,7 @@
 | `T4C-21` | `4C-E` | Watchlist & alert CRUD: caps (`100` / `25`), duplicate `409`, owner-only IDOR returns `404`, `drop_pct_threshold` without baseline returns `400`, `channel_email` defaults `false`. |
 | `T4C-22` | `4C-E` | `evaluate_price_alerts`: fires on eligible `live` & `cached + recent_24h`; suppresses `community_verified`, `aging_7d`, `stale_gt_7d`, `anomaly_flagged`, `unavailable`, wrong condition; enforces `cooldown_hours` & unchanged-price dedup; concurrent `SKIP LOCKED` produces **1** notification. |
 | `T4C-23` | `4C-E` | DPDP erasure (`erase_profile_dpdp`): deletes user's rows in `student_watchlists`, `price_alerts`, `notifications`, `budgets`, `shopping_lists` while leaving shared `offers`, `price_history`, `product_variants`, `source_provenance` intact. |
-| `T4C-24` | `4C-F` | End-to-end Workflows A–F + 11 cross-module financial invariants (`test_phase4c_integration.py`) + defensive security & 12 failure-recovery modes (`test_phase4c_security_reliability.py`) + `EXPLAIN (ANALYZE, BUFFERS)` on `50,100` synthetic `price_history` rows in disposable DB `insighted_perf_tmp` (`0.437 ms`, `Bitmap Index Scan on ix_price_history_variant_observed`, zero Seq Scan) + `R-19` retained **HIGH** + full `ruff` / `mypy --strict` / `pytest`. |
+| `T4C-24` | `4C-F` | End-to-end Workflows A–F + 11 cross-module financial invariants (`test_phase4c_integration.py`) + defensive security & 12 failure-recovery modes (`test_phase4c_security_reliability.py`) — including `CF-01`–`CF-03` resolutions at `88697c4` (real PG `OperationalError` + Celery retry/exhaustion, Workflow E stale-FX/cap/drop-%/wrap-around assertions, continuous `MouserAdapter` ingestion pipeline & independent expired/anomaly exclusions) + `EXPLAIN (ANALYZE, BUFFERS)` on `50,100` synthetic `price_history` rows in disposable DB `insighted_perf_tmp` (`0.437 ms`, `Bitmap Index Scan on ix_price_history_variant_observed`, zero Seq Scan; synthetic single-host caveat `CF-04`, single-process restart caveat `CF-05`) + `R-19` retained **HIGH** + full `ruff` / `mypy --strict` / `pytest` (`186 passed`). |
 
 ---
 
