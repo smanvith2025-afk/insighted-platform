@@ -1,7 +1,7 @@
 # InsightEd — Phase 4C API Contracts (`/api/v1`)
 
-**Document Status**: Planning Only — Zero Routes Implemented  
-**Date**: `2026-12-24`  
+**Document Status**: Synced Against Live OpenAPI Schema (`47` Phase 4A–E routes; 4C-F Awaiting Independent Read-Only Audit)  
+**Date**: `2026-12-25`  
 **Conventions**: FastAPI + Pydantic v2 (`extra="forbid"`), `{"data": ..., "meta": ...}` envelope, RFC 7807 errors, UUIDv7 IDs, ISO 8601 UTC timestamps, **`Authorization: Bearer <JWT>`** matching live Phase 3/4A/4B backend (`get_current_user`, `require_roles("platform_admin")`).
 
 ---
@@ -65,12 +65,12 @@
 - **Response (`200`)**: `{ emi_mode: "zero_interest"|"standard_reducing_balance", item_price_inr, down_payment_inr, financed_principal_inr, annual_rate_pct, tenure_months, monthly_emi_inr, total_interest_inr, processing_fee_inr, fee_gst_inr, total_fees_with_gst_inr, total_payable_inr, effective_cost_vs_cash_inr, effective_annualized_cost_pct, schedule_preview: MonthRow[], disclaimer }`.
 - **Errors**: `422` (`down_payment_inr >= item_price_inr` or out-of-range), `429`. **Rate Limit**: `60 req/min` per IP.
 
-### 2.2 `GET / PUT /api/v1/budget/semester/{semester_number}`
+### 2.2 `GET /api/v1/budget/semesters` & `GET / PUT / DELETE /api/v1/budget/semester/{semester_number}`
 - **Auth**: Required (`Bearer JWT`, owner-only).
 - **Path**: `semester_number` (`1..10`).
 - **PUT Request**: `{ total_cap_inr: Decimal (>= 0), category_allocations?: dict[str, Decimal] }`.
-- **Response (`200`)**: `{ semester_number, total_cap_inr, currency: "INR", category_allocations }`.
-- **Errors**: `401`, `404` unknown semester, `422`, `429`, `503` (fail-closed on write). **Rate Limit**: `30 write req/min` per user.
+- **Response (`200` / `204` on DELETE)**: `{ semester_number, total_cap_inr, currency: "INR", category_allocations }`.
+- **Errors**: `401`, `404` unknown semester, `422` (including `category_allocations` sum overflow per `CD-01`), `429`, `503` (fail-closed on write). **Rate Limit**: `60 write req/min` per IP (`fail_closed_on_outage=True`).
 
 ### 2.3 `GET /api/v1/budget/shopping-plan`
 - **Auth**: Required (`Bearer JWT`, owner-only).
@@ -86,11 +86,12 @@
 - **GET Query**: `under_target_only` (bool), `sort` (`created_at_desc|delta_asc`), `page` (`>= 1`), `page_size` (`1..50`, default `20`).
 - **Errors**: `401`, `404`, `409` duplicate or cap reached, `422`, `429`, `503` (fail-closed on write). **Rate Limit**: `60 read / 30 write req/min`.
 
-### 2.5 `GET / POST / PATCH / DELETE /api/v1/price-alerts` & `/price-alerts/{alert_id}`
+### 2.5 `GET / POST /api/v1/price-alerts` & `PATCH / DELETE /api/v1/price-alerts/{alert_id}`
+*(Note: No single-resource `GET /api/v1/price-alerts/{alert_id}` route exists; clients list/filter via `GET /api/v1/price-alerts` with `is_active`, `variant_id`, `page`, `page_size` `1..50`.)*
 - **Auth**: Required (`Bearer JWT`, owner-only; IDOR returns `404`).
-- **Limits**: Max `25` active alerts/student (`409` when exceeded).
+- **Limits**: Max **`25` active** and **`100` total** alerts/student (`409` when exceeded, enforced under `price_alert_cap` advisory lock per `CE-03`).
 - **POST Body**: `{ variant_id: UUID, item_condition: "new"|"refurbished"|"used" (default "new"), target_price_inr?: Decimal (>0), drop_pct_threshold?: Decimal (1..90), cooldown_hours: int (6..168, default 24), channel_in_app: bool (default true), channel_email: bool (default false), is_active: bool (default true) }`. *(At least one threshold required; `baseline_price_inr` snapshotted from current eligible offer if `drop_pct_threshold` set, else returns `400` if no baseline price exists.)*
-- **Errors**: `400` missing threshold or missing baseline price, `401`, `404`, `409` cap reached, `422`, `429`, `503` (fail-closed on write). **Rate Limit**: `30 write req/min`.
+- **Errors**: `400` missing threshold or missing baseline price, `401`, `404`, `409` cap reached, `422`, `429`, `503` (fail-closed on write). **Rate Limit**: `60 write req/min` per IP (`fail_closed_on_outage=True`).
 
 ### 2.6 `GET /api/v1/notifications`, `POST /{notification_id}/read`, `POST /read-all`
 - **Auth**: Required (`Bearer JWT`, owner-only; IDOR returns `404`).
@@ -114,3 +115,14 @@
 - **POST Body**: `{ base_currency: CHAR(3), quote_currency: "INR", rate: Decimal (>0), source_name: str, source_url?: https URL, observed_at: datetime, expires_at: datetime, is_verified: bool }`.
 - **Purpose**: Explicit manual/authorized FX snapshot entry while external FX APIs remain disabled. Writes `audit_logs` and invalidates `cache:fx:{base_currency}:INR`.
 - **Rate Limit**: `60 read / 20 write req/min` (fail-closed).
+
+### 3.3 `POST /api/v1/admin/pricing/price-history/{history_id}/correct` & `/retract`
+- **Auth**: `platform_admin` (`Bearer JWT`).
+- **Purpose**: Append immutable `correction` or `retraction` rows linked via `supersedes_history_id` (serialized by `FOR UPDATE` + advisory lock; original row untouched; cycle/depth & identity boundaries enforced). Writes `audit_logs`.
+- **Rate Limit**: Fail-closed admin write limiter.
+
+### 3.4 Phase 4C-F API Contract Audit Notes (Deferred Untouched)
+- `GET /api/v1/budget/shopping-plan` returns HTTP `400` on negative `budget_cap_inr` (tracked under deferred LOW `CD-05`).
+- Authenticated budget routes `Cache-Control: private, no-store` header consistency remains under deferred LOW `CD-05`.
+- `pricing/router.py` references deprecated `status.HTTP_422_UNPROCESSABLE_ENTITY` (sole pytest deprecation warning, deferred LOW `CB-11`).
+- `GET /api/v1/variants/{variant_id}/compare` explicitly retains `price_state="community_verified"` / `source_type="community_verified"` labels (`freshness_provenance=0.60` per accepted `PHASE_4C_COMPARISON_ALGORITHM.md`); `history`, `planner`, and `price_alerts` strictly isolate/exclude community observations.

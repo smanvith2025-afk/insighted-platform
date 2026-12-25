@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Implementation Plan & Checkpoints
 
-**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Accepted (`cc281f1`, PASS) · Phase 4C-F Authorized  
+**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Accepted (`cc281f1`, PASS) · Phase 4C-F Implemented & Verified (Awaiting Independent Read-Only Audit)  
 **Date**: `2026-12-25`  
 **Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
 **Current Migration Head**: `20261224_0006` (`58` application tables; `0/11` providers enabled)  
@@ -194,3 +194,11 @@ flowchart LR
   - Database & infrastructure invariants: **`58` application tables**, Alembic revision **`20261224_0006`**, all **`6`** Docker services healthy/up, Redis & Celery operational, **`0/11` providers enabled**, clean working tree.
   - Main branch: untouched at **`50bcea1f9835241dc68892ef28e39f25b1f2af65`** (no merge performed).
   - Risk status: **`R-19` remains HIGH** production-readiness prerequisite.
+
+### Phase 4C-F — Implemented & Verified (Awaiting Independent Read-Only Audit)
+- **Status**: **NOT self-accepted** — awaiting fresh independent read-only acceptance audit.
+- **Test Commits**: `2bb805c` (`backend/tests/test_phase4c_integration.py` — Workflows A–F + 11 cross-module financial invariants) · `aebf662` (`backend/tests/test_phase4c_security_reliability.py` — defensive security integration + 12 controlled failure-recovery modes).
+- **Zero Production Code Changes / Zero Migrations**: `58` application tables @ `20261224_0006`; `0/11` providers enabled; `main` untouched @ `50bcea1`.
+- **Disposable-DB Benchmark (`insighted_perf_tmp`, dropped post-run)**: `200` products, `1,000` variants, `10,000` offers, `50,100` `price_history` rows (`EXPLAIN ANALYZE` `0.437 ms`, `Bitmap Index Scan`), `10,000` active alerts swept in `11.494s` (`870 alerts/sec`, `0` failures), Redis compare cache `3.35x` speedup (`4.96ms → 1.48ms`).
+- **Retained Deferred Findings**: `CE-05a`–`CE-05d`, `CE-06a`–`CE-06b`, `CD-05`, `CB-10`–`CB-12`, `CC-08`–`CC-09`, and **`R-19` (HIGH — production-readiness prerequisite)**.
+- **Full Evidence**: See [`PHASE_4C_F_ACCEPTANCE_REPORT.md`](PHASE_4C_F_ACCEPTANCE_REPORT.md).

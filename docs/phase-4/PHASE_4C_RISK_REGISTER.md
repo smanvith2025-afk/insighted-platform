@@ -1,7 +1,7 @@
 # InsightEd — Phase 4C Risk Register
 
-**Document Status**: Planning Only — **`R-19` Retained Strictly as HIGH**  
-**Date**: `2026-12-24`
+**Document Status**: Active Risk Register (4C-A–E Accepted; 4C-F Awaiting Independent Read-Only Audit) — **`R-19` Retained Strictly as HIGH**  
+**Date**: `2026-12-25`
 
 ---
 

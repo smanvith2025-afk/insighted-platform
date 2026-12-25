@@ -1,7 +1,7 @@
 # InsightEd — Phase 4C Architecture
 
-**Document Status**: Planning Only — Zero Code / Zero Container Changes  
-**Date**: `2026-12-24`  
+**Document Status**: Implemented & Verified (Phase 4C-A–E Accepted; 4C-F Awaiting Independent Read-Only Audit)  
+**Date**: `2026-12-25`  
 **Style**: Modular monolith (strict logical module boundaries; zero new microservices or Docker containers)
 
 ---
@@ -19,7 +19,7 @@ flowchart TB
     S10["S10: budget\n(emi, planner, watchlist)"]
     S12["S12: notifications\n(price_alerts, inbox,\nevaluate_price_alerts)"]
     S13["S13: analytics_explainability\n(audit_logs)"]
-    PG[("PostgreSQL 16\n(57 tables @ 0005)")]
+    PG[("PostgreSQL 16\n(58 tables @ 0006)")]
     RD[("Redis 7\n(Compare Cache, Rate Limit,\nCelery Broker, Locks)")]
     CW["Celery Worker & Beat\n(pricing_sync + celery queues)"]
 
