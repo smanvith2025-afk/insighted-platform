@@ -26,8 +26,12 @@ from app.modules.pricing.providers.partner_csv import MAX_PARTNER_FEED_BYTES
 from app.modules.pricing.schemas import (
     CommunityOfferReportRequest,
     FxRateSnapshotCreateRequest,
+    HistoryRangeLiteral,
+    ItemConditionLiteral,
     OfferConditionFilterLiteral,
     OfferSortLiteral,
+    PriceHistoryCorrectionRequest,
+    PriceHistoryRetractionRequest,
     ProviderConfigUpdateRequest,
     ProviderTierLiteral,
     SyncStatusLiteral,
@@ -39,10 +43,11 @@ DESCRIPTOR = ModuleDescriptor(
     name="Seller & Price Intelligence",
     package="pricing",
     target_phase=4,
-    status="checkpoint_4c_b",
+    status="checkpoint_4c_c",
     summary=(
         "SafeHttpClient SSRF guard, provider adapter framework, FX snapshot service, "
         "Decimal-only offer normalizer, four-winner comparison engine with Redis cache, "
+        "append-only price history with immutable corrections/retractions and trend analytics, "
         "community reports, expiry sweep, and admin APIs."
     ),
 )
@@ -291,6 +296,45 @@ async def compare_variant_offers(
     return _envelope(comparison.model_dump(mode="json"), request, {"cache_status": cache_status})
 
 
+@variant_offers_router.get(
+    "/{variant_id}/price-history",
+    summary="Retrieve append-only price history, gap flags, and trend stats for an exact variant",
+    dependencies=[Depends(rate_limit_ip("variant_price_history", 60, 60))],
+)
+async def get_variant_price_history(
+    variant_id: uuid.UUID,
+    request: Request,
+    range_key: HistoryRangeLiteral = Query(default="90d", alias="range"),
+    condition: ItemConditionLiteral = Query(default="new"),
+    seller_id: uuid.UUID | None = Query(default=None),
+    source_type: str | None = Query(default=None, max_length=64),
+    start_date: datetime | None = Query(default=None),
+    end_date: datetime | None = Query(default=None),
+    include_superseded: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=500, ge=1, le=500),
+    _optional_user: User | None = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    history_resp, total_points = await service.get_variant_price_history(
+        db,
+        variant_id,
+        range_key=range_key,
+        condition=condition,
+        seller_id=seller_id,
+        source_type=source_type,
+        start_date=start_date,
+        end_date=end_date,
+        include_superseded=include_superseded,
+        page=page,
+        page_size=page_size,
+    )
+    meta: dict[str, Any] = _page_meta(page, page_size, total_points)
+    meta["total_series_points"] = total_points
+    meta["variant_id"] = str(variant_id)
+    return _envelope(history_resp.model_dump(mode="json"), request, meta)
+
+
 offers_router = APIRouter(
     prefix="/offers",
     tags=["S4: offers"],
@@ -363,6 +407,52 @@ async def create_fx_rate(
     created = await service.admin_create_fx_rate(
         db,
         admin_user=admin_user,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(created.model_dump(mode="json"), request)
+
+
+@admin_pricing_router.post(
+    "/price-history/{history_id}/correct",
+    status_code=status.HTTP_201_CREATED,
+    summary="Append an immutable correction superseding a historical observation (platform_admin only)",
+    dependencies=[Depends(rate_limit_ip("admin_history_correct", 20, 60, fail_closed_on_outage=True))],
+)
+async def correct_price_history(
+    history_id: uuid.UUID,
+    payload: PriceHistoryCorrectionRequest,
+    request: Request,
+    admin_user: User = Depends(require_roles("platform_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    created = await service.admin_correct_price_history(
+        db,
+        admin_user=admin_user,
+        history_id=history_id,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(created.model_dump(mode="json"), request)
+
+
+@admin_pricing_router.post(
+    "/price-history/{history_id}/retract",
+    status_code=status.HTTP_201_CREATED,
+    summary="Append an immutable retraction superseding a historical observation (platform_admin only)",
+    dependencies=[Depends(rate_limit_ip("admin_history_retract", 20, 60, fail_closed_on_outage=True))],
+)
+async def retract_price_history(
+    history_id: uuid.UUID,
+    payload: PriceHistoryRetractionRequest,
+    request: Request,
+    admin_user: User = Depends(require_roles("platform_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    created = await service.admin_retract_price_history(
+        db,
+        admin_user=admin_user,
+        history_id=history_id,
         payload=payload,
         client_ip=extract_client_ip(request),
     )

@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.discovery.models import Product, ProductVariant
-from app.modules.pricing.models import Offer, ProviderConfig, ProviderSyncRun, Seller
+from app.modules.pricing.models import Offer, PriceHistory, ProviderConfig, ProviderSyncRun, Seller
 from app.modules.specifications.models import SourceProvenance
 
 
@@ -224,3 +224,68 @@ async def lock_expired_active_offers(
         .with_for_update(skip_locked=True)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def get_price_history_by_id(
+    db: AsyncSession,
+    history_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> PriceHistory | None:
+    """Fetch a single price_history row by primary key."""
+    stmt = select(PriceHistory).where(PriceHistory.id == history_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def list_price_history_for_variant(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    *,
+    condition: str = "new",
+    seller_id: uuid.UUID | None = None,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+) -> list[tuple[PriceHistory, str]]:
+    """Fetch price_history rows joined with source_provenance.source_type for one variant."""
+    stmt = (
+        select(PriceHistory, SourceProvenance.source_type)
+        .join(SourceProvenance, PriceHistory.provenance_id == SourceProvenance.id)
+        .where(
+            PriceHistory.variant_id == variant_id,
+            PriceHistory.item_condition == condition,
+        )
+    )
+    if seller_id is not None:
+        stmt = stmt.where(PriceHistory.seller_id == seller_id)
+    if start_at is not None:
+        stmt = stmt.where(PriceHistory.observed_at >= start_at)
+    if end_at is not None:
+        stmt = stmt.where(PriceHistory.observed_at <= end_at)
+    stmt = stmt.order_by(PriceHistory.observed_at.asc(), PriceHistory.id.asc())
+    rows = (await db.execute(stmt)).all()
+    return [(r[0], str(r[1])) for r in rows]
+
+
+async def list_superseding_history_edges(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    *,
+    condition: str = "new",
+) -> list[tuple[uuid.UUID, uuid.UUID, str]]:
+    """Fetch ALL (supersedes_history_id, id, record_kind) lineage edges across window boundaries."""
+    stmt = (
+        select(
+            PriceHistory.supersedes_history_id,
+            PriceHistory.id,
+            PriceHistory.record_kind,
+        )
+        .where(
+            PriceHistory.variant_id == variant_id,
+            PriceHistory.item_condition == condition,
+            PriceHistory.supersedes_history_id.is_not(None),
+        )
+    )
+    rows = (await db.execute(stmt)).all()
+    return [(r[0], r[1], str(r[2])) for r in rows if r[0] is not None]

@@ -37,6 +37,7 @@ from app.modules.pricing.fx import (
     normalize_currency_code,
     quantize_inr,
 )
+from app.modules.pricing.history import record_price_observation_from_offer
 from app.modules.pricing.models import (
     FxRateSnapshot,
     Offer,
@@ -148,6 +149,8 @@ class UpsertOfferResult:
     anomaly_flagged: bool
     conflict_log_ids: tuple[uuid.UUID, ...]
     ignored_stale: bool = False
+    history_recorded: bool = False
+    history_id: uuid.UUID | None = None
 
 
 class OfferNormalizationError(ValueError):
@@ -692,9 +695,22 @@ async def normalize_and_upsert_offer(
         await db.flush()
         conflict_ids = [c.id for c in pending_conflicts]
 
+    # 10. Append eligible observation to immutable price_history in the same transaction (Phase 4C-C).
+    exp_dt = offer.expires_at
+    if exp_dt is not None and exp_dt.tzinfo is None:
+        exp_dt = exp_dt.replace(tzinfo=UTC)
+    is_offer_expired = exp_dt is not None and exp_dt <= ref_now
+    hist_result = await record_price_observation_from_offer(
+        db,
+        offer,
+        is_expired=is_offer_expired,
+    )
+
     return UpsertOfferResult(
         offer=offer,
         created=created,
         anomaly_flagged=offer.anomaly_flagged,
         conflict_log_ids=tuple(conflict_ids),
+        history_recorded=hist_result.recorded,
+        history_id=hist_result.history_id,
     )

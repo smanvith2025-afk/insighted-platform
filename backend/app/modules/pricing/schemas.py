@@ -288,3 +288,87 @@ class ComparisonResponseDTO(BaseModel):
     excluded_anomaly_offers: list[OfferDTO] = Field(default_factory=list)
     weights_used: dict[str, Decimal]
     notices: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-C: Immutable Price History, Corrections, Retractions & Trends
+# ---------------------------------------------------------------------------
+
+HistoryRangeLiteral = Literal["30d", "90d", "180d", "all"]
+HistoryRecordKindLiteral = Literal["observation", "correction", "retraction"]
+HistoryEffectiveStatusLiteral = Literal["active", "corrected", "retracted", "retraction"]
+TrendDirectionLiteral = Literal["falling", "rising", "stable"]
+
+
+class PricePointDTO(BaseModel):
+    id: uuid.UUID
+    observed_at: datetime
+    record_kind: HistoryRecordKindLiteral
+    effective_status: HistoryEffectiveStatusLiteral
+    supersedes_history_id: uuid.UUID | None = None
+    superseded_by_id: uuid.UUID | None = None
+    amount_inr: Decimal
+    mrp_inr: Decimal | None = None
+    native_amount: Decimal | None = None
+    native_currency: str | None = None
+    fx_rate_to_inr: Decimal | None = None
+    fx_observed_at: datetime | None = None
+    shipping_charge_inr: Decimal | None = None
+    other_charges_inr: Decimal
+    tax_status: TaxStatusLiteral
+    availability: str
+    price_state: str
+    freshness_tier: str
+    source_type: str
+    seller_id: uuid.UUID
+    provenance_id: uuid.UUID
+    normalization_version: str
+    gap_after: bool = False
+
+
+class PriceHistorySummaryDTO(BaseModel):
+    observation_count: int
+    distinct_days: int
+    first_observed_at: datetime | None = None
+    last_observed_at: datetime | None = None
+    min_observed_inr: Decimal | None = None
+    max_observed_inr: Decimal | None = None
+    median_observed_inr: Decimal | None = None
+    trend_direction: TrendDirectionLiteral | None = None
+    price_percentile: int | None = None
+    insufficient_data_reason: str | None = None
+
+
+class PriceHistoryResponseDTO(BaseModel):
+    variant_id: uuid.UUID
+    range: HistoryRangeLiteral
+    condition: ItemConditionLiteral
+    series: list[PricePointDTO]
+    summary: PriceHistorySummaryDTO
+    has_sufficient_data: bool
+    downsampled: bool
+    gap_notice: str | None = None
+    notices: list[str] = Field(default_factory=list)
+
+
+class PriceHistoryCorrectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount_inr: Decimal = Field(ge=0, le=Decimal("9999999999.99"))
+    reason: str = Field(min_length=3, max_length=500)
+    shipping_charge_inr: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"))
+    other_charges_inr: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"))
+    mrp_inr: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"))
+    tax_status: TaxStatusLiteral | None = None
+    availability: str | None = Field(default=None, min_length=1, max_length=32)
+    observed_at: datetime | None = None
+    native_amount: Decimal | None = Field(default=None, ge=0, le=Decimal("9999999999.99"))
+    native_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    fx_rate_to_inr: Decimal | None = Field(default=None, gt=0, le=Decimal("999999.999999"))
+    fx_observed_at: datetime | None = None
+
+
+class PriceHistoryRetractionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=3, max_length=500)

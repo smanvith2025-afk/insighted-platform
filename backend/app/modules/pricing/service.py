@@ -41,6 +41,7 @@ from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.discovery.identity import sanitize_text
 from app.modules.pricing import fx as fx_service
+from app.modules.pricing import history as history_service
 from app.modules.pricing import repository as repo
 from app.modules.pricing.comparison import (
     CachedOfferSnapshot,
@@ -94,12 +95,19 @@ from app.modules.pricing.schemas import (
     ComparisonResponseDTO,
     FxRateSnapshotCreateRequest,
     FxRateSnapshotDTO,
+    HistoryRangeLiteral,
+    HistoryRecordKindLiteral,
     ItemConditionLiteral,
     OfferDTO,
     OfferFxSnapshotDTO,
     OfferSellerDTO,
     PartnerImportResponseDTO,
     PartnerRowErrorDTO,
+    PriceHistoryCorrectionRequest,
+    PriceHistoryResponseDTO,
+    PriceHistoryRetractionRequest,
+    PriceHistorySummaryDTO,
+    PricePointDTO,
     ProviderConfigAdminDTO,
     ProviderConfigUpdateRequest,
     ProviderSyncRunDTO,
@@ -1897,3 +1905,309 @@ async def sweep_expired_offers_drain(
         "batches_processed": batches_processed,
         "truncated": truncated,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-C: Immutable Price History, Corrections, Retractions & Trends
+# ---------------------------------------------------------------------------
+
+_HISTORY_RANGE_DAYS: dict[HistoryRangeLiteral, int | None] = {
+    "30d": 30,
+    "90d": 90,
+    "180d": 180,
+    "all": None,
+}
+
+
+def _to_record_kind(raw: str) -> HistoryRecordKindLiteral:
+    if raw == "correction":
+        return "correction"
+    if raw == "retraction":
+        return "retraction"
+    return "observation"
+
+
+def _computed_point_to_dto(pt: history_service.ComputedPricePoint) -> PricePointDTO:
+    return PricePointDTO(
+        id=pt.id,
+        observed_at=pt.observed_at,
+        record_kind=_to_record_kind(pt.record_kind),
+        effective_status=pt.effective_status,
+        supersedes_history_id=pt.supersedes_history_id,
+        superseded_by_id=pt.superseded_by_id,
+        amount_inr=pt.amount_inr,
+        mrp_inr=pt.mrp_inr,
+        native_amount=pt.native_amount,
+        native_currency=pt.native_currency,
+        fx_rate_to_inr=pt.fx_rate_to_inr,
+        fx_observed_at=pt.fx_observed_at,
+        shipping_charge_inr=pt.shipping_charge_inr,
+        other_charges_inr=pt.other_charges_inr,
+        tax_status=_to_tax_status(pt.tax_status),
+        availability=pt.availability,
+        price_state=pt.price_state,
+        freshness_tier=pt.freshness_tier,
+        source_type=pt.source_type,
+        seller_id=pt.seller_id,
+        provenance_id=pt.provenance_id,
+        normalization_version=pt.normalization_version,
+        gap_after=pt.gap_after,
+    )
+
+
+async def get_variant_price_history(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    *,
+    range_key: HistoryRangeLiteral = "90d",
+    condition: ItemConditionLiteral = "new",
+    seller_id: uuid.UUID | None = None,
+    source_type: str | None = None,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    include_superseded: bool = False,
+    page: int = 1,
+    page_size: int = 500,
+    now: datetime | None = None,
+) -> tuple[PriceHistoryResponseDTO, int]:
+    """Return immutable price history, honest gap flags, and trend stats for an exact variant."""
+    variant = await repo.get_active_variant_with_product(db, variant_id)
+    if variant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product variant not found.",
+        )
+
+    ref_now = now if now is not None else datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+
+    eff_start = start_date
+    if eff_start is not None and eff_start.tzinfo is None:
+        eff_start = eff_start.replace(tzinfo=UTC)
+    eff_end = end_date
+    if eff_end is not None and eff_end.tzinfo is None:
+        eff_end = eff_end.replace(tzinfo=UTC)
+
+    if eff_start is not None and eff_end is not None and eff_start > eff_end:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="start_date cannot be after end_date.",
+        )
+
+    if eff_start is None:
+        days = _HISTORY_RANGE_DAYS.get(range_key)
+        if days is not None:
+            eff_start = ref_now - timedelta(days=days)
+
+    rows = await repo.list_price_history_for_variant(
+        db,
+        variant_id,
+        condition=condition,
+        seller_id=seller_id,
+        start_at=eff_start,
+        end_at=eff_end,
+    )
+    # Always fetch ALL lineage edges across window boundaries so out-of-window corrections apply.
+    edges = await repo.list_superseding_history_edges(db, variant_id, condition=condition)
+
+    clean_source_type = source_type.strip() if source_type and source_type.strip() else None
+    analytics = history_service.compute_price_history_analytics(
+        rows,
+        edges,
+        source_type_filter=clean_source_type,
+        include_superseded=include_superseded,
+        page=page,
+        page_size=page_size,
+    )
+
+    resp = PriceHistoryResponseDTO(
+        variant_id=variant_id,
+        range=range_key,
+        condition=condition,
+        series=[_computed_point_to_dto(pt) for pt in analytics.series],
+        summary=PriceHistorySummaryDTO(
+            observation_count=analytics.summary.observation_count,
+            distinct_days=analytics.summary.distinct_days,
+            first_observed_at=analytics.summary.first_observed_at,
+            last_observed_at=analytics.summary.last_observed_at,
+            min_observed_inr=analytics.summary.min_observed_inr,
+            max_observed_inr=analytics.summary.max_observed_inr,
+            median_observed_inr=analytics.summary.median_observed_inr,
+            trend_direction=analytics.summary.trend_direction,
+            price_percentile=analytics.summary.price_percentile,
+            insufficient_data_reason=analytics.summary.insufficient_data_reason,
+        ),
+        has_sufficient_data=analytics.has_sufficient_data,
+        downsampled=analytics.downsampled,
+        gap_notice=analytics.gap_notice,
+        notices=analytics.notices,
+    )
+    return resp, analytics.total_series_points
+
+
+async def admin_correct_price_history(
+    db: AsyncSession,
+    *,
+    admin_user: User,
+    history_id: uuid.UUID,
+    payload: PriceHistoryCorrectionRequest,
+    client_ip: str | None = None,
+) -> PricePointDTO:
+    """Append an immutable correction row superseding a historical observation (platform_admin)."""
+    await enforce_rate_limit(
+        scope="admin_history_correct_user",
+        identifier=str(admin_user.id),
+        limit=20,
+        window_seconds=60,
+        fail_closed_on_outage=True,
+    )
+    preserve_shipping = "shipping_charge_inr" not in payload.model_fields_set
+    preserve_mrp = "mrp_inr" not in payload.model_fields_set
+    try:
+        created = await history_service.append_history_correction(
+            db,
+            target_history_id=history_id,
+            actor_user_id=admin_user.id,
+            amount_inr=payload.amount_inr,
+            reason=payload.reason,
+            shipping_charge_inr=payload.shipping_charge_inr,
+            preserve_shipping=preserve_shipping,
+            other_charges_inr=payload.other_charges_inr,
+            mrp_inr=payload.mrp_inr,
+            preserve_mrp=preserve_mrp,
+            tax_status=payload.tax_status,
+            availability=payload.availability,
+            observed_at=payload.observed_at,
+            native_amount=payload.native_amount,
+            native_currency=payload.native_currency,
+            fx_rate_to_inr=payload.fx_rate_to_inr,
+            fx_observed_at=payload.fx_observed_at,
+            client_ip=client_ip,
+        )
+        prov_src = (
+            await db.execute(
+                select(SourceProvenance.source_type).where(SourceProvenance.id == created.provenance_id)
+            )
+        ).scalar_one_or_none()
+        await db.commit()
+    except history_service.PriceHistoryNotFoundError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except history_service.PriceHistoryConflictError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (
+        history_service.PriceHistoryCycleError,
+        history_service.PriceHistoryValidationError,
+    ) as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return PricePointDTO(
+        id=created.id,
+        observed_at=created.observed_at,
+        record_kind=_to_record_kind(created.record_kind),
+        effective_status="active",
+        supersedes_history_id=created.supersedes_history_id,
+        superseded_by_id=None,
+        amount_inr=fx_service.quantize_inr(created.amount),
+        mrp_inr=fx_service.quantize_inr(created.mrp) if created.mrp is not None else None,
+        native_amount=(
+            fx_service.quantize_inr(created.native_amount) if created.native_amount is not None else None
+        ),
+        native_currency=created.native_currency,
+        fx_rate_to_inr=created.fx_rate_to_inr,
+        fx_observed_at=created.fx_observed_at,
+        shipping_charge_inr=(
+            fx_service.quantize_inr(created.shipping_charge)
+            if created.shipping_charge is not None
+            else None
+        ),
+        other_charges_inr=fx_service.quantize_inr(created.other_charges),
+        tax_status=_to_tax_status(created.tax_status),
+        availability=created.availability,
+        price_state=created.price_state,
+        freshness_tier=created.freshness_tier,
+        source_type=str(prov_src or "manual_admin"),
+        seller_id=created.seller_id,
+        provenance_id=created.provenance_id,
+        normalization_version=created.normalization_version,
+        gap_after=False,
+    )
+
+
+async def admin_retract_price_history(
+    db: AsyncSession,
+    *,
+    admin_user: User,
+    history_id: uuid.UUID,
+    payload: PriceHistoryRetractionRequest,
+    client_ip: str | None = None,
+) -> PricePointDTO:
+    """Append an immutable retraction marker superseding a historical observation (platform_admin)."""
+    await enforce_rate_limit(
+        scope="admin_history_retract_user",
+        identifier=str(admin_user.id),
+        limit=20,
+        window_seconds=60,
+        fail_closed_on_outage=True,
+    )
+    try:
+        created = await history_service.append_history_retraction(
+            db,
+            target_history_id=history_id,
+            actor_user_id=admin_user.id,
+            reason=payload.reason,
+            client_ip=client_ip,
+        )
+        prov_src = (
+            await db.execute(
+                select(SourceProvenance.source_type).where(SourceProvenance.id == created.provenance_id)
+            )
+        ).scalar_one_or_none()
+        await db.commit()
+    except history_service.PriceHistoryNotFoundError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except history_service.PriceHistoryConflictError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (
+        history_service.PriceHistoryCycleError,
+        history_service.PriceHistoryValidationError,
+    ) as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return PricePointDTO(
+        id=created.id,
+        observed_at=created.observed_at,
+        record_kind=_to_record_kind(created.record_kind),
+        effective_status="retraction",
+        supersedes_history_id=created.supersedes_history_id,
+        superseded_by_id=None,
+        amount_inr=fx_service.quantize_inr(created.amount),
+        mrp_inr=fx_service.quantize_inr(created.mrp) if created.mrp is not None else None,
+        native_amount=(
+            fx_service.quantize_inr(created.native_amount) if created.native_amount is not None else None
+        ),
+        native_currency=created.native_currency,
+        fx_rate_to_inr=created.fx_rate_to_inr,
+        fx_observed_at=created.fx_observed_at,
+        shipping_charge_inr=(
+            fx_service.quantize_inr(created.shipping_charge)
+            if created.shipping_charge is not None
+            else None
+        ),
+        other_charges_inr=fx_service.quantize_inr(created.other_charges),
+        tax_status=_to_tax_status(created.tax_status),
+        availability=created.availability,
+        price_state=created.price_state,
+        freshness_tier=created.freshness_tier,
+        source_type=str(prov_src or "manual_admin"),
+        seller_id=created.seller_id,
+        provenance_id=created.provenance_id,
+        normalization_version=created.normalization_version,
+        gap_after=False,
+    )
