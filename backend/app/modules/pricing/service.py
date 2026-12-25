@@ -1989,16 +1989,18 @@ async def get_variant_price_history(
     if eff_end is not None and eff_end.tzinfo is None:
         eff_end = eff_end.replace(tzinfo=UTC)
 
+    # CC-04: Anchor default range window to end_date (when supplied) before validating bounds.
+    if eff_start is None:
+        days = _HISTORY_RANGE_DAYS.get(range_key)
+        if days is not None:
+            anchor = eff_end if eff_end is not None else ref_now
+            eff_start = anchor - timedelta(days=days)
+
     if eff_start is not None and eff_end is not None and eff_start > eff_end:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="start_date cannot be after end_date.",
         )
-
-    if eff_start is None:
-        days = _HISTORY_RANGE_DAYS.get(range_key)
-        if days is not None:
-            eff_start = ref_now - timedelta(days=days)
 
     rows = await repo.list_price_history_for_variant(
         db,
@@ -2083,6 +2085,7 @@ async def admin_correct_price_history(
             native_currency=payload.native_currency,
             fx_rate_to_inr=payload.fx_rate_to_inr,
             fx_observed_at=payload.fx_observed_at,
+            clear_fx=payload.clear_fx,
             client_ip=client_ip,
         )
         prov_src = (

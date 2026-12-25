@@ -366,6 +366,7 @@ class PriceHistoryCorrectionRequest(BaseModel):
     native_currency: str | None = Field(default=None, min_length=3, max_length=3)
     fx_rate_to_inr: Decimal | None = Field(default=None, gt=0, le=Decimal("999999.999999"))
     fx_observed_at: datetime | None = None
+    clear_fx: bool = False
 
 
 class PriceHistoryRetractionRequest(BaseModel):

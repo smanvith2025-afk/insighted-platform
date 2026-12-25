@@ -214,6 +214,13 @@ def _validate_currency(code: str, field_name: str) -> str:
         raise PriceHistoryValidationError(f"Invalid {field_name}: {exc}") from exc
 
 
+def _is_community_bucket(source_type: str | None, price_state: str) -> bool:
+    """Determine source isolation bucket from authoritative provenance when available."""
+    if source_type is not None:
+        return source_type == "community_verified"
+    return price_state == "community_verified"
+
+
 def compute_observation_dedup_hash(
     *,
     variant_id: uuid.UUID,
@@ -225,27 +232,52 @@ def compute_observation_dedup_hash(
     item_condition: str,
     tax_status: str,
     observed_at: datetime,
+    other_charges: Decimal = Decimal("0.00"),
+    mrp: Decimal | None = None,
+    native_amount: Decimal | None = None,
+    native_currency: str | None = None,
+    fx_rate_to_inr: Decimal | None = None,
+    prior_history_id: uuid.UUID | None = None,
     record_kind: str = "observation",
     supersedes_history_id: uuid.UUID | None = None,
 ) -> str:
-    """Compute deterministic SHA-256 deduplication hash per minute bucket (UTC)."""
+    """Compute deterministic SHA-256 dedup hash over all 9 tracked fields per UTC minute bucket."""
     amount_q = _validate_inr_amount(amount, "amount", allow_zero=True)
+    native_amt_q = _validate_optional_inr(native_amount, "native_amount", allow_zero=True)
+    native_ccy_norm = (
+        _validate_currency(native_currency, "native_currency") if native_currency is not None else None
+    )
+    fx_rate_q = _validate_optional_fx_rate(fx_rate_to_inr)
     ship_q = _validate_optional_inr(shipping_charge, "shipping_charge", allow_zero=True)
+    other_q = _validate_inr_amount(other_charges, "other_charges", allow_zero=True)
+    mrp_q = _validate_optional_inr(mrp, "mrp", allow_zero=True)
+
+    native_amt_str = "NULL" if native_amt_q is None else str(native_amt_q)
+    native_ccy_str = "NULL" if native_ccy_norm is None else native_ccy_norm
+    fx_rate_str = "NULL" if fx_rate_q is None else str(fx_rate_q)
     ship_str = "NULL" if ship_q is None else str(ship_q)
+    mrp_str = "NULL" if mrp_q is None else str(mrp_q)
+    prior_tag = "NONE" if prior_history_id is None else str(prior_history_id)
     observed_minute = _ensure_utc(observed_at).strftime("%Y-%m-%dT%H:%M")
+
     base = (
-        f"{variant_id}|{seller_id}|{provenance_id}|{amount_q}|{ship_str}|"
-        f"{availability}|{item_condition}|{tax_status}|{observed_minute}"
+        f"{variant_id}|{seller_id}|{provenance_id}|{amount_q}|{native_amt_str}|"
+        f"{native_ccy_str}|{fx_rate_str}|{ship_str}|{other_q}|{mrp_str}|"
+        f"{availability}|{item_condition}|{tax_status}|{observed_minute}|{prior_tag}"
     )
     payload = f"{record_kind}|{supersedes_history_id}|{base}" if record_kind != "observation" else base
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _observations_match(existing: PriceHistory, incoming: _ValidatedObs) -> bool:
-    """Return True if all tracked price/availability/tax fields match identically."""
+    """Return True if all 9 tracked price/FX/availability/tax fields match identically."""
+    existing_ccy = existing.native_currency.strip().upper() if existing.native_currency else None
+    incoming_ccy = incoming.native_currency.strip().upper() if incoming.native_currency else None
     return (
         existing.amount == incoming.amount
         and existing.native_amount == incoming.native_amount
+        and existing_ccy == incoming_ccy
+        and existing.fx_rate_to_inr == incoming.fx_rate_to_inr
         and existing.shipping_charge == incoming.shipping_charge
         and existing.other_charges == incoming.other_charges
         and existing.mrp == incoming.mrp
@@ -329,12 +361,19 @@ async def _get_latest_effective_observation(
     variant_id: uuid.UUID,
     seller_id: uuid.UUID,
     item_condition: str,
+    is_community: bool,
 ) -> PriceHistory | None:
-    """Return latest non-superseded, non-retraction row for (variant, seller, condition)."""
+    """Return latest non-superseded, non-retraction row for (variant, seller, condition, bucket)."""
     child = aliased(PriceHistory)
     is_superseded = exists(select(1).where(child.supersedes_history_id == PriceHistory.id))
+    source_filter = (
+        SourceProvenance.source_type == "community_verified"
+        if is_community
+        else SourceProvenance.source_type != "community_verified"
+    )
     stmt = (
         select(PriceHistory)
+        .join(SourceProvenance, PriceHistory.provenance_id == SourceProvenance.id)
         .where(
             and_(
                 PriceHistory.variant_id == variant_id,
@@ -342,6 +381,7 @@ async def _get_latest_effective_observation(
                 PriceHistory.item_condition == item_condition,
                 PriceHistory.record_kind != "retraction",
                 ~is_superseded,
+                source_filter,
             )
         )
         .order_by(PriceHistory.observed_at.desc(), PriceHistory.id.desc())
@@ -364,13 +404,23 @@ async def record_price_observation(
 
     validated = _validate_observation_input(payload)
 
-    # Serialize concurrent observation writers per (variant, seller, condition).
+    # CC-01: Partition locks and heartbeat lookup by authoritative source bucket.
+    prov_source_type = (
+        await db.execute(
+            select(SourceProvenance.source_type).where(SourceProvenance.id == payload.provenance_id)
+        )
+    ).scalar_one_or_none()
+    is_community = _is_community_bucket(prov_source_type, validated.price_state)
+    bucket = "community" if is_community else "official"
+
+    # Serialize concurrent observation writers per (variant, seller, condition, bucket).
     await pricing_repo.acquire_advisory_xact_lock(
         db,
         "price_history_obs",
         str(payload.variant_id),
         str(payload.seller_id),
         validated.item_condition,
+        bucket,
     )
 
     last = await _get_latest_effective_observation(
@@ -378,6 +428,7 @@ async def record_price_observation(
         variant_id=payload.variant_id,
         seller_id=payload.seller_id,
         item_condition=validated.item_condition,
+        is_community=is_community,
     )
 
     if last is None:
@@ -393,16 +444,28 @@ async def record_price_observation(
             reason="unchanged_within_heartbeat",
         )
 
+    # CC-02: Tag forward transitions with prior_history_id so A->B->A in the same minute is preserved,
+    # while out-of-order retries (observed_at < last.observed_at) remain deduplicated by PostgreSQL.
+    prior_for_hash = (
+        last.id if (last is not None and validated.observed_at >= _ensure_utc(last.observed_at)) else None
+    )
+
     dedup_hash = compute_observation_dedup_hash(
         variant_id=payload.variant_id,
         seller_id=payload.seller_id,
         provenance_id=payload.provenance_id,
         amount=validated.amount,
         shipping_charge=validated.shipping_charge,
+        other_charges=validated.other_charges,
+        mrp=validated.mrp,
+        native_amount=validated.native_amount,
+        native_currency=validated.native_currency,
+        fx_rate_to_inr=validated.fx_rate_to_inr,
         availability=validated.availability,
         item_condition=validated.item_condition,
         tax_status=validated.tax_status,
         observed_at=validated.observed_at,
+        prior_history_id=prior_for_hash,
         record_kind="observation",
     )
 
@@ -594,6 +657,7 @@ async def append_history_correction(
     native_currency: str | None = None,
     fx_rate_to_inr: Decimal | None = None,
     fx_observed_at: datetime | None = None,
+    clear_fx: bool = False,
     client_ip: str | None = None,
 ) -> PriceHistory:
     """Append an immutable `record_kind='correction'` row superseding `target_history_id`."""
@@ -632,26 +696,95 @@ async def append_history_correction(
         raise PriceHistoryValidationError("availability must be between 1 and 32 characters.")
     corr_obs_at = _ensure_utc(target.observed_at if observed_at is None else observed_at)
 
-    corr_native_amt = (
-        target.native_amount
-        if native_amount is None
-        else _validate_inr_amount(native_amount, "native_amount", allow_zero=True)
-    )
-    corr_native_ccy = (
-        target.native_currency
-        if native_currency is None
-        else _validate_currency(native_currency, "native_currency")
-    )
-    corr_fx_rate = (
-        target.fx_rate_to_inr
-        if fx_rate_to_inr is None
-        else _validate_optional_fx_rate(fx_rate_to_inr)
-    )
-    corr_fx_obs = (
-        target.fx_observed_at
-        if fx_observed_at is None
-        else _ensure_utc(fx_observed_at)
-    )
+    # CC-03: Enforce strict FX metadata coherence BEFORE creating any SourceProvenance row.
+    target_ccy = target.native_currency.strip().upper() if target.native_currency else None
+    corr_native_amt: Decimal | None
+    corr_native_ccy: str | None
+    corr_fx_rate: Decimal | None
+    corr_fx_obs: datetime | None
+
+    if clear_fx:
+        if native_amount is not None or fx_rate_to_inr is not None or fx_observed_at is not None:
+            raise PriceHistoryValidationError(
+                "Cannot supply native_amount, fx_rate_to_inr, or fx_observed_at when clear_fx=True."
+            )
+        if native_currency is not None and _validate_currency(native_currency, "native_currency") != "INR":
+            raise PriceHistoryValidationError(
+                "Cannot supply a non-INR native_currency when clear_fx=True."
+            )
+        corr_native_amt = None
+        corr_native_ccy = None
+        corr_fx_rate = None
+        corr_fx_obs = None
+    else:
+        eff_native_ccy = (
+            target_ccy if native_currency is None else _validate_currency(native_currency, "native_currency")
+        )
+        if eff_native_ccy == "INR":
+            if fx_rate_to_inr is not None or fx_observed_at is not None:
+                raise PriceHistoryValidationError(
+                    "INR corrections cannot carry fx_rate_to_inr or fx_observed_at."
+                )
+            corr_native_ccy = "INR"
+            corr_fx_rate = None
+            corr_fx_obs = None
+            if native_amount is not None:
+                checked_native = _validate_inr_amount(native_amount, "native_amount", allow_zero=True)
+                if checked_native != corr_amount:
+                    raise PriceHistoryValidationError(
+                        "For INR corrections, native_amount must equal amount_inr."
+                    )
+                corr_native_amt = checked_native
+            else:
+                corr_native_amt = corr_amount
+        elif eff_native_ccy is not None:
+            if (
+                (corr_amount != target.amount or eff_native_ccy != target_ccy)
+                and native_amount is None
+                and fx_rate_to_inr is None
+            ):
+                raise PriceHistoryValidationError(
+                    "Updating amount_inr or native_currency on a non-INR observation requires explicit "
+                    "coherent native_amount/fx_rate_to_inr, or switching to native_currency='INR' / "
+                    "clear_fx=True."
+                )
+            corr_native_ccy = eff_native_ccy
+            corr_native_amt = (
+                target.native_amount
+                if native_amount is None
+                else _validate_inr_amount(native_amount, "native_amount", allow_zero=True)
+            )
+            corr_fx_rate = (
+                target.fx_rate_to_inr
+                if fx_rate_to_inr is None
+                else _validate_optional_fx_rate(fx_rate_to_inr)
+            )
+            corr_fx_obs = (
+                target.fx_observed_at if fx_observed_at is None else _ensure_utc(fx_observed_at)
+            )
+            if corr_native_amt is None or corr_fx_rate is None:
+                raise PriceHistoryValidationError(
+                    "Non-INR corrections require both native_amount and fx_rate_to_inr."
+                )
+            try:
+                expected_inr = quantize_inr(corr_native_amt * corr_fx_rate)
+            except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
+                raise PriceHistoryValidationError(f"FX conversion overflow or error: {exc}") from exc
+            if expected_inr != corr_amount:
+                raise PriceHistoryValidationError(
+                    f"Contradictory FX values: {corr_native_amt} {corr_native_ccy} * {corr_fx_rate} "
+                    f"= {expected_inr} INR != amount_inr ({corr_amount} INR)."
+                )
+        else:
+            if native_amount is not None or fx_rate_to_inr is not None or fx_observed_at is not None:
+                raise PriceHistoryValidationError(
+                    "native_currency is required when specifying native_amount, fx_rate_to_inr, "
+                    "or fx_observed_at."
+                )
+            corr_native_amt = None
+            corr_native_ccy = None
+            corr_fx_rate = None
+            corr_fx_obs = None
 
     now = datetime.now(UTC)
     prov = SourceProvenance(
@@ -671,6 +804,11 @@ async def append_history_correction(
         provenance_id=prov.id,
         amount=corr_amount,
         shipping_charge=corr_ship,
+        other_charges=corr_other,
+        mrp=corr_mrp,
+        native_amount=corr_native_amt,
+        native_currency=corr_native_ccy,
+        fx_rate_to_inr=corr_fx_rate,
         availability=corr_avail,
         item_condition=target.item_condition,
         tax_status=corr_tax,
@@ -781,6 +919,11 @@ async def append_history_retraction(
         provenance_id=prov.id,
         amount=target.amount,
         shipping_charge=target.shipping_charge,
+        other_charges=target.other_charges,
+        mrp=target.mrp,
+        native_amount=target.native_amount,
+        native_currency=target.native_currency,
+        fx_rate_to_inr=target.fx_rate_to_inr,
         availability=target.availability,
         item_condition=target.item_condition,
         tax_status=target.tax_status,
