@@ -14,9 +14,9 @@
 | Open-World | Real-Time Discovery + Browser Worker | Complete | 100% | 27 discovery sources, live Open Icecat verified, WL-01–WL-05 fixed, 4 consecutive live Chromium tasks verified |
 | Phase 4D | Student & Admin Frontend (7 routes) | Complete | 100% | `/discover`, `/products/[slug]`, `/compare`, `/watchlist`, `/budget`, `/admin/providers`, `/admin/data-quality` |
 | Phase 4E | Cross-Module E2E & Docs Sync | Complete | 100% | `test_phase4e_e2e_journeys.py` green |
-| Phase 5 | S5 Review Intelligence (ML + SHAP) | In Progress | 40% | Core APIs + verified student experiences + heuristic audit live; ML training & TreeSHAP next |
-| Phase 6 | S6/S7 Compatibility Solver | Planned Next | 10% | Models exist; deterministic rule solver + UI pending |
-| Phase 7 | S8/S9 Grounded AI Companion | Planned Next | 15% | S8 unified recommendations + LLM factory ready; SSE chat + BOM pending |
+| Phase 5 | S5 Review Intelligence (ML + SHAP) | Complete | 100% | Real Salminen et al. 2022 (CC BY 4.0) 40,405 deduped rows, Platt-calibrated LightGBM (`lgbm-salminen-v1-calibrated`), exact native C++ TreeSHAP (`1.33e-14` max additivity error), heuristic fallback, durability & brand reliability, UI |
+| Phase 6 | S6/S7 Compatibility Solver | Complete | 100% | Deterministic 10-profile software & electrical logic-voltage/current compatibility solver, explicit CUDA allowlist, 4-state verdict, `/compatibility` UI |
+| Phase 7 | S8/S9 Grounded AI Companion | Substantially Complete | 85% | Grounded chat, SSE streaming, numeric grounding verifier, prompt-injection sanitization, Prompt-to-BOM + auto-added safety accessories + CSV export, `/assistant` UI; live Gemini/Ollama API keys optional |
 | Phase 8 | Student Ecosystem | Scaffolded | 5% | Models exist; marketplace/rentals/lab booking pending |
 | Phases 9–10 | QA, Load, A11y & Deploy | Partial | 10% | CI + Docker Compose ready; Playwright E2E + prod deploy pending |
 

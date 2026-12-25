@@ -1,0 +1,108 @@
+{
+  "model_version": "lgbm-salminen-v1-calibrated",
+  "trained_at": "2026-12-25T17:47:08.873073+00:00",
+  "dataset": {
+    "name": "Salminen et al. (2022) Fake Reviews Dataset",
+    "license": "CC BY 4.0",
+    "source_url": "https://raw.githubusercontent.com/SayamAlt/Fake-Reviews-Detection/main/fake%20reviews%20dataset.csv",
+    "sha256": "ea03422988824bc917b5f7217e3867e27b597c647d5261adfae73cd7a85e1e1a",
+    "citation": "Salminen, J., Kandpal, C., Kamel, A. M., Jung, S., & Jansen, B. J. (2022). Creating and detecting fake reviews of online products. Journal of Retailing and Consumer Services, 64, 102771.",
+    "total_deduplicated_rows": 40405,
+    "duplicates_removed": 27,
+    "skipped_invalid": 0,
+    "label_positive": "CG (computer-generated / suspicious)",
+    "label_negative": "OR (original human review)",
+    "class_balance_positive_ratio": 0.49969
+  },
+  "split": {
+    "strategy": "stratified_70_15_15_post_dedup",
+    "random_state": 42,
+    "train_rows": 28283,
+    "val_rows": 6061,
+    "test_rows": 6061
+  },
+  "feature_names": [
+    "char_count",
+    "word_count",
+    "avg_word_len",
+    "sentence_count",
+    "avg_sentence_len_words",
+    "unique_word_ratio",
+    "stopword_ratio",
+    "digit_ratio",
+    "uppercase_ratio",
+    "exclamation_count",
+    "question_count",
+    "punctuation_density",
+    "first_person_ratio",
+    "superlative_hype_count",
+    "technical_specificity_count",
+    "contrast_caveat_count",
+    "max_repeated_bigram_freq",
+    "rating_normalized"
+  ],
+  "unavailable_signals": [
+    "reviewer_account_age_and_velocity",
+    "temporal_review_burst_cluster",
+    "cross_product_reviewer_similarity_graph",
+    "platform_cryptographic_purchase_verification",
+    "incentivized_refund_or_coupon_metadata"
+  ],
+  "calibration": {
+    "method": "platt_sigmoid_on_val_logits",
+    "platt_a": 1.02709912,
+    "platt_b": -0.03909904
+  },
+  "thresholds": {
+    "suspicious_min_prob": 0.65,
+    "likely_genuine_max_prob": 0.35,
+    "min_word_count": 8
+  },
+  "held_out_metrics": {
+    "logistic_regression": {
+      "precision": 0.81109,
+      "recall": 0.821,
+      "f1": 0.81602,
+      "pr_auc": 0.90097,
+      "roc_auc": 0.90048,
+      "brier_score": 0.12798,
+      "ece_10bin": 0.00806,
+      "fpr": 0.1909,
+      "fnr": 0.179
+    },
+    "random_forest": {
+      "precision": 0.85115,
+      "recall": 0.87814,
+      "f1": 0.86443,
+      "pr_auc": 0.93847,
+      "roc_auc": 0.93986,
+      "brier_score": 0.10058,
+      "ece_10bin": 0.04707,
+      "fpr": 0.15331,
+      "fnr": 0.12186
+    },
+    "lightgbm_uncalibrated": {
+      "precision": 0.86095,
+      "recall": 0.8854,
+      "f1": 0.87301,
+      "pr_auc": 0.94838,
+      "roc_auc": 0.9489,
+      "brier_score": 0.09017,
+      "ece_10bin": 0.00723,
+      "fpr": 0.14276,
+      "fnr": 0.1146
+    },
+    "lightgbm_calibrated": {
+      "precision": 0.863,
+      "recall": 0.8821,
+      "f1": 0.87245,
+      "pr_auc": 0.94838,
+      "roc_auc": 0.9489,
+      "brier_score": 0.09018,
+      "ece_10bin": 0.00706,
+      "fpr": 0.1398,
+      "fnr": 0.1179
+    },
+    "treeshap_max_additivity_error": 1.3322676295501878e-14
+  }
+}

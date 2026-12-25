@@ -859,13 +859,17 @@ export interface AuthenticityDriver {
   feature: string;
   impact: "positive" | "negative" | "neutral";
   detail: string;
+  shap_value?: number | null;
 }
 
 export interface ReviewAuthenticityAudit {
   label: "likely_genuine" | "suspicious" | "insufficient_evidence";
   confidence: string;
+  suspicious_probability?: number | null;
   model_version: string;
+  explanation_method?: "treeshap" | "heuristic";
   drivers: AuthenticityDriver[];
+  unavailable_signals?: string[];
   disclaimer: string;
   assessed_at: string;
 }

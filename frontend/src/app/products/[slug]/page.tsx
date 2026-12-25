@@ -751,9 +751,23 @@ export default function ProductDetailPage() {
                 </div>
                 <ul className="list-disc space-y-0.5 pl-5 text-[11px] text-[#98a4b8]">
                   {auditResult.drivers.map((d, i) => (
-                    <li key={i}>{d.detail}</li>
+                    <li key={i}>
+                      {d.detail}
+                      {typeof d.shap_value === "number" && (
+                        <span className="ml-1 font-mono text-[10px] text-[#38bdf8]">
+                          (SHAP: {d.shap_value > 0 ? "+" : ""}
+                          {d.shap_value.toFixed(3)})
+                        </span>
+                      )}
+                    </li>
                   ))}
                 </ul>
+                {auditResult.unavailable_signals && auditResult.unavailable_signals.length > 0 && (
+                  <p className="text-[10px] text-amber-300/90">
+                    Unavailable single-text signals:{" "}
+                    {auditResult.unavailable_signals.map((s) => s.replace(/_/g, " ")).join(", ")}.
+                  </p>
+                )}
                 <p className="text-[10px] text-[#98a4b8]">{auditResult.disclaimer}</p>
               </div>
             )}

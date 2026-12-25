@@ -1,4 +1,4 @@
-"""S5 Pydantic v2 DTO schemas for Review Intelligence & Authenticity Auditing."""
+"""S5 Pydantic v2 DTO schemas for Review Intelligence, ML Authenticity & TreeSHAP."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ class AuthenticityDriverDTO(BaseModel):
     feature: str
     impact: Literal["positive", "negative", "neutral"]
     detail: str
+    shap_value: float | None = None
 
 
 class ReviewAuthenticityAuditRequest(BaseModel):
@@ -31,8 +32,11 @@ class ReviewAuthenticityAuditRequest(BaseModel):
 class ReviewAuthenticityAuditDTO(BaseModel):
     label: AuthenticityLabelLiteral
     confidence: Decimal
+    suspicious_probability: float | None = None
     model_version: str
+    explanation_method: Literal["treeshap", "heuristic"] = "heuristic"
     drivers: list[AuthenticityDriverDTO]
+    unavailable_signals: list[str] = Field(default_factory=list)
     disclaimer: str
     assessed_at: datetime
 
@@ -92,7 +96,10 @@ class VariantReviewsSummaryDTO(BaseModel):
     review_count: int
     student_experience_count: int
     endorsement_counts: dict[str, int]
+    authenticity_distribution: dict[str, int]
+    source_coverage: dict[str, int]
     failure_reports_count: int
+    common_failure_components: dict[str, int]
     average_months_owned: Decimal | None
     reviews: list[ReviewItemDTO]
     student_experiences: list[StudentExperienceDTO]

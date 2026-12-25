@@ -174,7 +174,11 @@ async def test_phase4e_complete_student_and_admin_journey(client: AsyncClient) -
             json={"body": "Used 6 months in lab for MATLAB and SolidWorks; good battery, loud fan."},
         )
         assert audit.status_code == 200
-        assert "heuristic" in audit.json()["data"]["disclaimer"].lower()
+        assert audit.json()["data"]["model_version"] in {
+            "lgbm-salminen-v1-calibrated",
+            "heuristic-v1-transparent",
+        }
+        assert "advisory" in audit.json()["data"]["disclaimer"].lower()
 
         exp = await client.post(
             f"/api/v1/reviews/variants/{v_priced_id}/experiences",

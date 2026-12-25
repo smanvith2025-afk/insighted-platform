@@ -1,11 +1,16 @@
-"""S5 Review Intelligence core service (zero fabricated reviews; explainable heuristic audit)."""
+"""S5 Review Intelligence service with calibrated LightGBM + exact TreeSHAP & heuristic fallback."""
 
 from __future__ import annotations
 
+import json
+import math
 import re
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -15,6 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.auth_profiles.models import StudentProfile, User
 from app.modules.discovery.identity import sanitize_text
 from app.modules.discovery.models import Product, ProductVariant
+from app.modules.reviews.features import (
+    FEATURE_DESCRIPTIONS,
+    FEATURE_NAMES,
+    UNAVAILABLE_SINGLE_TEXT_SIGNALS,
+    extract_review_features,
+)
 from app.modules.reviews.models import (
     BrandReliabilityStat,
     Review,
@@ -33,6 +44,8 @@ from app.modules.reviews.schemas import (
     VariantReviewsSummaryDTO,
 )
 
+_ARTIFACT_PATH = Path(__file__).resolve().parent / "artifacts" / "review_auth_lgbm_v1.json"
+
 _HYPE_PHRASES = (
     "best product ever",
     "must buy",
@@ -48,46 +61,53 @@ _HYPE_PHRASES = (
 )
 
 _SPECIFIC_TECHNICAL_TERMS = (
-    "battery",
-    "thermal",
-    "fan",
-    "hinge",
-    "screen",
-    "display",
-    "keyboard",
-    "port",
-    "charger",
-    "usb",
-    "hdmi",
-    "ram",
-    "ssd",
-    "bios",
-    "driver",
-    "linux",
-    "ubuntu",
-    "matlab",
-    "cad",
-    "solidworks",
-    "voltage",
-    "accuracy",
-    "calibration",
-    "probe",
-    "warranty",
-    "service center",
-    "months",
-    "weeks",
-    "semester",
-    "lab",
+    "battery", "thermal", "fan", "hinge", "screen", "display", "keyboard", "port",
+    "charger", "usb", "hdmi", "ram", "ssd", "bios", "driver", "linux", "ubuntu",
+    "matlab", "cad", "solidworks", "voltage", "accuracy", "calibration", "probe",
+    "warranty", "service center", "months", "weeks", "semester", "lab",
 )
 
-_AUDIT_DISCLAIMER = (
-    "Heuristic advisory signal only (not a trained LightGBM/SHAP model and not definitive proof "
+_ML_DISCLAIMER = (
+    "Advisory probabilistic signal from calibrated LightGBM trained on Salminen et al. (2022, CC BY 4.0) "
+    "with exact TreeSHAP explanations. Does NOT prove a review is fake; always compare independent sources."
+)
+
+_HEURISTIC_DISCLAIMER = (
+    "Heuristic advisory signal only (fallback when ML artifact unavailable; not definitive proof "
     "of review authenticity). Always weigh multiple independent sources."
 )
 
 
+def _logit(p: float) -> float:
+    eps = 1e-6
+    clipped = max(eps, min(1.0 - eps, p))
+    return math.log(clipped / (1.0 - clipped))
+
+
+def _sigmoid(z: float) -> float:
+    return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
+
+
+@lru_cache(maxsize=1)
+def _load_lgbm_bundle() -> tuple[Any, dict[str, Any]] | None:
+    if not _ARTIFACT_PATH.exists():
+        return None
+    try:
+        import lightgbm as lgb
+
+        meta = json.loads(_ARTIFACT_PATH.read_text(encoding="utf-8"))
+        booster = lgb.Booster(model_str=meta["lgbm_model_str"])
+        return booster, meta
+    except Exception:
+        return None
+
+
+def clear_model_cache() -> None:
+    _load_lgbm_bundle.cache_clear()
+
+
 def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> ReviewAuthenticityAuditDTO:
-    """Deterministic, transparent heuristic audit of user-pasted review text."""
+    """Deterministic transparent fallback audit of user-pasted review text."""
     text = f"{payload.title or ''} {payload.body}".strip()
     lowered = text.lower()
     words = re.findall(r"[a-zA-Z0-9]+", lowered)
@@ -106,17 +126,17 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
             label="insufficient_evidence",
             confidence=Decimal("0.300"),
             model_version="heuristic-v1-transparent",
+            explanation_method="heuristic",
             drivers=drivers,
-            disclaimer=_AUDIT_DISCLAIMER,
+            unavailable_signals=list(UNAVAILABLE_SINGLE_TEXT_SIGNALS),
+            disclaimer=_HEURISTIC_DISCLAIMER,
             assessed_at=datetime.now(UTC),
         )
 
     score = Decimal("0.500")
-
     specific_hits = [term for term in _SPECIFIC_TECHNICAL_TERMS if term in lowered]
     if specific_hits:
-        boost = min(Decimal("0.220"), Decimal("0.045") * len(specific_hits))
-        score += boost
+        score += min(Decimal("0.220"), Decimal("0.045") * len(specific_hits))
         drivers.append(
             AuthenticityDriverDTO(
                 feature="technical_specificity",
@@ -127,8 +147,7 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
 
     hype_hits = [p for p in _HYPE_PHRASES if p in lowered]
     if hype_hits:
-        penalty = min(Decimal("0.300"), Decimal("0.110") * len(hype_hits))
-        score -= penalty
+        score -= min(Decimal("0.300"), Decimal("0.110") * len(hype_hits))
         drivers.append(
             AuthenticityDriverDTO(
                 feature="generic_promotional_phrases",
@@ -137,7 +156,6 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
             )
         )
 
-    # Balanced sentiment (both praise and caveat markers) correlates with genuine experience
     has_caveat = bool(re.search(r"\b(but|however|although|except|con|downside|issue|minor|weak)\b", lowered))
     if has_caveat:
         score += Decimal("0.100")
@@ -149,31 +167,6 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
             )
         )
 
-    # Excessive exclamation marks or shouting uppercase ratio
-    excl_count = text.count("!")
-    if excl_count >= 4:
-        score -= Decimal("0.120")
-        drivers.append(
-            AuthenticityDriverDTO(
-                feature="excessive_exclamation",
-                impact="negative",
-                detail=f"Uses {excl_count} exclamation marks, common in promotional reviews.",
-            )
-        )
-
-    alpha_chars = [c for c in text if c.isalpha()]
-    if alpha_chars:
-        upper_ratio = sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars)
-        if upper_ratio > 0.35:
-            score -= Decimal("0.100")
-            drivers.append(
-                AuthenticityDriverDTO(
-                    feature="excessive_uppercase",
-                    impact="negative",
-                    detail=f"Uppercase ratio is {round(upper_ratio * 100)}%, suggesting shouting/spam style.",
-                )
-            )
-
     if payload.verified_purchase:
         score += Decimal("0.120")
         drivers.append(
@@ -184,28 +177,7 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
             )
         )
 
-    if word_count >= 35:
-        score += Decimal("0.070")
-        drivers.append(
-            AuthenticityDriverDTO(
-                feature="detail_depth",
-                impact="positive",
-                detail=f"Contains {word_count} words of descriptive context.",
-            )
-        )
-
-    if payload.rating == 5 and hype_hits and not specific_hits:
-        score -= Decimal("0.100")
-        drivers.append(
-            AuthenticityDriverDTO(
-                feature="five_star_without_specifics",
-                impact="negative",
-                detail="5-star rating paired with generic praise and zero technical details.",
-            )
-        )
-
     score = max(Decimal("0.050"), min(Decimal("0.950"), score)).quantize(Decimal("0.001"))
-
     if score >= Decimal("0.620"):
         label = "likely_genuine"
         confidence = score
@@ -220,17 +192,93 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
         label=label,  # type: ignore[arg-type]
         confidence=confidence,
         model_version="heuristic-v1-transparent",
+        explanation_method="heuristic",
         drivers=drivers,
-        disclaimer=_AUDIT_DISCLAIMER,
+        unavailable_signals=list(UNAVAILABLE_SINGLE_TEXT_SIGNALS),
+        disclaimer=_HEURISTIC_DISCLAIMER,
         assessed_at=datetime.now(UTC),
     )
+
+
+def audit_review_text_ml_or_fallback(payload: ReviewAuthenticityAuditRequest) -> ReviewAuthenticityAuditDTO:
+    """Run calibrated LightGBM + exact TreeSHAP attribution, falling back to heuristic if absent."""
+    text = f"{payload.title or ''} {payload.body}".strip()
+    words = re.findall(r"[a-zA-Z0-9]+", text)
+    if len(words) < 8:
+        return audit_review_text_heuristic(payload)
+
+    bundle = _load_lgbm_bundle()
+    if bundle is None:
+        return audit_review_text_heuristic(payload)
+
+    try:
+        import numpy as np
+
+        booster, meta = bundle
+        feat_vals = extract_review_features(text, rating=payload.rating)
+        x = np.asarray([feat_vals], dtype=np.float64)
+
+        raw_prob = float(booster.predict(x)[0])
+        cal = meta["calibration"]
+        cal_prob = _sigmoid(float(cal["platt_a"]) * _logit(raw_prob) + float(cal["platt_b"]))
+        cal_prob = max(0.001, min(0.999, cal_prob))
+
+        contrib = booster.predict(x, pred_contrib=True)[0]
+        feat_names = list(meta.get("feature_names") or FEATURE_NAMES)
+        feat_contribs = [
+            (feat_names[i], float(contrib[i]), feat_vals[i])
+            for i in range(min(len(feat_names), len(contrib) - 1))
+        ]
+        feat_contribs.sort(key=lambda t: abs(t[1]), reverse=True)
+
+        drivers: list[AuthenticityDriverDTO] = []
+        for fname, shap_val, raw_v in feat_contribs[:6]:
+            # Positive SHAP increases P(suspicious / CG), so impact is "negative" for trust
+            impact: str = "negative" if shap_val > 0.01 else "positive" if shap_val < -0.01 else "neutral"
+            direction = "increases suspiciousness" if shap_val > 0 else "supports authenticity"
+            desc = FEATURE_DESCRIPTIONS.get(fname, fname)
+            drivers.append(
+                AuthenticityDriverDTO(
+                    feature=fname,
+                    impact=impact,  # type: ignore[arg-type]
+                    detail=f"{desc} (value={raw_v:g}) {direction}.",
+                    shap_value=round(shap_val, 4),
+                )
+            )
+
+        thr = meta.get("thresholds", {})
+        susp_min = float(thr.get("suspicious_min_prob", 0.65))
+        gen_max = float(thr.get("likely_genuine_max_prob", 0.35))
+        if cal_prob >= susp_min:
+            label = "suspicious"
+            confidence = Decimal(f"{cal_prob:.3f}")
+        elif cal_prob <= gen_max:
+            label = "likely_genuine"
+            confidence = Decimal(f"{(1.0 - cal_prob):.3f}")
+        else:
+            label = "insufficient_evidence"
+            confidence = Decimal(f"{max(cal_prob, 1.0 - cal_prob):.3f}")
+
+        return ReviewAuthenticityAuditDTO(
+            label=label,  # type: ignore[arg-type]
+            confidence=confidence,
+            suspicious_probability=round(cal_prob, 4),
+            model_version=str(meta.get("model_version", "lgbm-salminen-v1-calibrated")),
+            explanation_method="treeshap",
+            drivers=drivers,
+            unavailable_signals=list(meta.get("unavailable_signals") or UNAVAILABLE_SINGLE_TEXT_SIGNALS),
+            disclaimer=_ML_DISCLAIMER,
+            assessed_at=datetime.now(UTC),
+        )
+    except Exception:
+        return audit_review_text_heuristic(payload)
 
 
 async def get_variant_reviews_summary(
     db: AsyncSession,
     variant_id: uuid.UUID,
 ) -> VariantReviewsSummaryDTO:
-    """Retrieve stored reviews, authenticity assessments, student experiences, and reliability stats."""
+    """Retrieve stored reviews, authenticity distributions, durability patterns & brand reliability."""
     variant = await db.get(ProductVariant, variant_id)
     if variant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product variant not found.")
@@ -250,22 +298,35 @@ async def get_variant_reviews_summary(
         )
     ).all()
 
-    reviews = [
-        ReviewItemDTO(
-            id=r.id,
-            source_type=src.source_type,
-            base_trust_weight=src.base_trust_weight,
-            rating=r.rating,
-            title=r.title,
-            body=r.body,
-            verified_purchase=r.verified_purchase,
-            reviewed_at=r.reviewed_at,
-            assessment_label=assess.label if assess is not None else None,  # type: ignore[arg-type]
-            assessment_confidence=assess.confidence if assess is not None else None,
-            assessment_disclaimer=assess.disclaimer if assess is not None else None,
+    auth_dist: dict[str, int] = {
+        "likely_genuine": 0,
+        "suspicious": 0,
+        "insufficient_evidence": 0,
+        "unassessed": 0,
+    }
+    source_cov: dict[str, int] = {}
+    reviews: list[ReviewItemDTO] = []
+    for r, src, assess in review_rows:
+        source_cov[src.source_type] = source_cov.get(src.source_type, 0) + 1
+        if assess is not None:
+            auth_dist[assess.label] = auth_dist.get(assess.label, 0) + 1
+        else:
+            auth_dist["unassessed"] += 1
+        reviews.append(
+            ReviewItemDTO(
+                id=r.id,
+                source_type=src.source_type,
+                base_trust_weight=src.base_trust_weight,
+                rating=r.rating,
+                title=r.title,
+                body=r.body,
+                verified_purchase=r.verified_purchase,
+                reviewed_at=r.reviewed_at,
+                assessment_label=assess.label if assess is not None else None,  # type: ignore[arg-type]
+                assessment_confidence=assess.confidence if assess is not None else None,
+                assessment_disclaimer=assess.disclaimer if assess is not None else None,
+            )
         )
-        for r, src, assess in review_rows
-    ]
 
     exp_rows = (
         (
@@ -281,6 +342,7 @@ async def get_variant_reviews_summary(
     )
 
     endorsement_counts: dict[str, int] = {"recommended": 0, "conditional": 0, "avoid": 0}
+    failure_counter: Counter[str] = Counter()
     failure_count = 0
     total_months = 0
     experiences: list[StudentExperienceDTO] = []
@@ -288,6 +350,8 @@ async def get_variant_reviews_summary(
         endorsement_counts[e.endorsement_type] = endorsement_counts.get(e.endorsement_type, 0) + 1
         if e.failure_occurred:
             failure_count += 1
+            if e.failure_component:
+                failure_counter[e.failure_component.strip().lower()] += 1
         total_months += e.months_owned
         experiences.append(
             StudentExperienceDTO(
@@ -336,7 +400,10 @@ async def get_variant_reviews_summary(
         review_count=len(reviews),
         student_experience_count=len(experiences),
         endorsement_counts=endorsement_counts,
+        authenticity_distribution=auth_dist,
+        source_coverage=source_cov,
         failure_reports_count=failure_count,
+        common_failure_components=dict(failure_counter.most_common(5)),
         average_months_owned=avg_months,
         reviews=reviews,
         student_experiences=experiences,

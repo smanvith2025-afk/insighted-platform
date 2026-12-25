@@ -25,8 +25,11 @@ DESCRIPTOR = ModuleDescriptor(
     name="Review Intelligence",
     package="reviews",
     target_phase=5,
-    status="implemented_core",
-    summary="Compliant reviews, verified student durability experiences, and transparent authenticity auditing.",
+    status="implemented",
+    summary=(
+        "Compliant reviews, verified student durability experiences, "
+        "and calibrated LightGBM + TreeSHAP auditing."
+    ),
 )
 
 router = build_module_router(DESCRIPTOR, prefix="/reviews")
@@ -81,12 +84,12 @@ async def create_student_experience(
 
 @router.post(
     "/audit-text",
-    summary="Run transparent heuristic authenticity audit on user-pasted review text",
+    summary="Run calibrated LightGBM + exact TreeSHAP authenticity audit (with transparent heuristic fallback)",
     dependencies=[Depends(rate_limit_ip("reviews_audit_text", 30, 60))],
 )
 async def audit_review_text(
     payload: ReviewAuthenticityAuditRequest,
     request: Request,
 ) -> dict[str, Any]:
-    audit = service.audit_review_text_heuristic(payload)
+    audit = service.audit_review_text_ml_or_fallback(payload)
     return _envelope(audit.model_dump(mode="json"), request)

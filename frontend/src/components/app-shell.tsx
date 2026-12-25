@@ -49,6 +49,12 @@ export function AppShell() {
             <Link href="/compare" className={navLinkClass("/compare")}>
               Compare
             </Link>
+            <Link href="/compatibility" className={navLinkClass("/compatibility")}>
+              Compatibility
+            </Link>
+            <Link href="/assistant" className={navLinkClass("/assistant")}>
+              Assistant
+            </Link>
             <Link href="/budget" className={navLinkClass("/budget")}>
               Budget &amp; EMI
             </Link>
