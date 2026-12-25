@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Implementation Plan & Checkpoints
 
-**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Authorized  
+**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Accepted (`cc281f1`, PASS) · Phase 4C-F Authorized  
 **Date**: `2026-12-25`  
 **Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
 **Current Migration Head**: `20261224_0006` (`58` application tables; `0/11` providers enabled)  
@@ -180,3 +180,17 @@ flowchart LR
   - Database & infrastructure invariants: **`58` application tables**, Alembic revision **`20261224_0006`**, all `6` Docker services running/healthy, **`0/11` providers enabled**, clean working tree.
   - Main branch: untouched at **`50bcea1`** (no merge performed).
   - Risk status: **`R-19` remains HIGH** production-readiness risk.
+
+### Phase 4C-E — Accepted (`PASS`)
+- **Formal Verdict**: **PHASE 4C-E: ACCEPTED**
+- **Exact Accepted HEAD**: `cc281f192e205b80f769ef0660a27eb6a2722de8` (remediation commits `11ff6ff`, `b6cf268`, `ee9d5bb`, `cc281f1`; initial implementation `9e3ff75`, `9084d3d`, `e19b1d4`, `022cfa2`)
+- **Independent Audit Verdict**: **PASS**
+- **Resolved Findings**: `CE-01` through `CE-04` independently verified **RESOLVED** (shared `is_fx_fresh_for_offer()` in watchlists & alerts, strict lower-price novelty across sellers, `25` active / `100` total alert caps under advisory lock + alert list filtering/pagination, wrap-around Redis cursor with in-process outage fallback & per-alert savepoint isolation).
+- **Finding Counts**: `0` CRITICAL · `0` HIGH · `0` MEDIUM · deferred LOW observations retained untouched.
+- **Retained Deferred Non-Blocking LOW Observations**: `CE-05a`–`CE-05d`, `CE-06a`–`CE-06b`, `CD-05`, `CB-10`–`CB-12`, and `CC-08`–`CC-09`.
+- **Verification Snapshot**:
+  - Backend tests: **`175 passed`** (`1` pre-existing deferred `CB-11` Starlette deprecation warning).
+  - Static checks: **Ruff passed** · **strict mypy passed** (`138` source files).
+  - Database & infrastructure invariants: **`58` application tables**, Alembic revision **`20261224_0006`**, all **`6`** Docker services healthy/up, Redis & Celery operational, **`0/11` providers enabled**, clean working tree.
+  - Main branch: untouched at **`50bcea1f9835241dc68892ef28e39f25b1f2af65`** (no merge performed).
+  - Risk status: **`R-19` remains HIGH** production-readiness prerequisite.
