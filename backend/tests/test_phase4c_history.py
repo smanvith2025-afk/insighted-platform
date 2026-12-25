@@ -581,7 +581,13 @@ async def test_dedup_hash_uniqueness_and_retry_idempotency() -> None:
             # Retry via record_price_observation is idempotent (no duplicate row)
             retry = await record_price_observation(
                 session,
-                _make_obs(fx, amount=Decimal("500.00"), shipping_charge=None, observed_at=t0_same_min),
+                _make_obs(
+                    fx,
+                    amount=Decimal("500.00"),
+                    mrp=None,
+                    shipping_charge=None,
+                    observed_at=t0_same_min,
+                ),
             )
             assert retry.recorded is False
             await session.commit()
@@ -1334,3 +1340,651 @@ async def test_expired_anomalous_and_inactive_product_handling(client: AsyncClie
         await _cleanup_fixture(fx)
         await _cleanup_fixture(fx_inactive)
         await _cleanup_fixture(fx_deleted)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-C Remediation Regression Tests: CC-01 through CC-07
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cc01_source_bucket_isolation_and_concurrency(client: AsyncClient) -> None:
+    fx = await _create_base_fixture(source_type="official_api")
+    comm_prov = await _add_provenance(source_type="community_verified")
+    fx2 = await _create_base_fixture(source_type="official_api")
+    comm_prov2 = await _add_provenance(source_type="community_verified")
+    fx3 = await _create_base_fixture(source_type="official_api")
+    comm_prov3 = await _add_provenance(source_type="community_verified")
+    t0 = datetime.now(UTC) - timedelta(days=1)
+    try:
+        # 1. Community -> Official within 5m records both; default API returns official row
+        async with async_session_factory() as session:
+            r_comm = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    amount=Decimal("1000.00"),
+                    observed_at=t0,
+                    provenance_id=comm_prov,
+                    price_state="community_verified",
+                ),
+            )
+            r_off = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    amount=Decimal("1000.00"),
+                    observed_at=t0 + timedelta(minutes=5),
+                    provenance_id=fx["prov_id"],
+                    price_state="live",
+                ),
+            )
+            assert r_comm.recorded is True and r_comm.reason == "first_observation"
+            assert r_off.recorded is True and r_off.reason == "first_observation"
+
+            # Same-bucket heartbeat obeys <6h skip and >=6h record
+            r_off_skip = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    amount=Decimal("1000.00"),
+                    observed_at=t0 + timedelta(hours=2),
+                    provenance_id=fx["prov_id"],
+                    price_state="live",
+                ),
+            )
+            r_off_hb = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    amount=Decimal("1000.00"),
+                    observed_at=t0 + timedelta(hours=6, minutes=5),
+                    provenance_id=fx["prov_id"],
+                    price_state="live",
+                ),
+            )
+            assert r_off_skip.recorded is False and r_off_skip.reason == "unchanged_within_heartbeat"
+            assert r_off_hb.recorded is True and r_off_hb.reason == "heartbeat_6h"
+            await session.commit()
+
+        resp = await client.get(f"/api/v1/variants/{fx['var_id']}/price-history?range=all")
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["summary"]["observation_count"] == 2
+        assert all(pt["source_type"] == "official_api" for pt in data["series"])
+        assert any("Community-verified" in n for n in data["notices"])
+
+        # 2. Official -> Community within 5m records both
+        async with async_session_factory() as session:
+            ro = await record_price_observation(
+                session,
+                _make_obs(
+                    fx2,
+                    amount=Decimal("2000.00"),
+                    observed_at=t0,
+                    provenance_id=fx2["prov_id"],
+                    price_state="live",
+                ),
+            )
+            rc = await record_price_observation(
+                session,
+                _make_obs(
+                    fx2,
+                    amount=Decimal("2000.00"),
+                    observed_at=t0 + timedelta(minutes=5),
+                    provenance_id=comm_prov2,
+                    price_state="community_verified",
+                ),
+            )
+            assert ro.recorded is True and rc.recorded is True
+            await session.commit()
+
+        # 3. Concurrent community + official ingestion never suppresses either
+        async def _write_bucket(is_comm: bool) -> bool:
+            async with async_session_factory() as session:
+                res = await record_price_observation(
+                    session,
+                    _make_obs(
+                        fx3,
+                        amount=Decimal("3000.00"),
+                        observed_at=t0,
+                        provenance_id=comm_prov3 if is_comm else fx3["prov_id"],
+                        price_state="community_verified" if is_comm else "live",
+                    ),
+                )
+                await session.commit()
+                return res.recorded
+
+        concurrent = await asyncio.gather(_write_bucket(True), _write_bucket(False))
+        assert concurrent == [True, True]
+    finally:
+        await _cleanup_fixture(fx, extra_prov_ids=[comm_prov])
+        await _cleanup_fixture(fx2, extra_prov_ids=[comm_prov2])
+        await _cleanup_fixture(fx3, extra_prov_ids=[comm_prov3])
+
+
+@pytest.mark.asyncio
+async def test_cc02_complete_dedup_hash_and_forward_revert() -> None:
+    fx = await _create_base_fixture()
+    t0 = datetime(2026, 12, 20, 10, 5, 10, tzinfo=UTC)
+    try:
+        # Equivalent Decimals & currency casing normalize identically
+        h_a = compute_observation_dedup_hash(
+            variant_id=fx["var_id"],
+            seller_id=fx["seller_id"],
+            provenance_id=fx["prov_id"],
+            amount=Decimal("100.0"),
+            native_amount=Decimal("1.0"),
+            native_currency="usd",
+            fx_rate_to_inr=Decimal("100.0000"),
+            shipping_charge=Decimal("0"),
+            other_charges=Decimal("0.0"),
+            mrp=Decimal("120.004"),
+            availability="in_stock",
+            item_condition="new",
+            tax_status="included",
+            observed_at=t0,
+        )
+        h_b = compute_observation_dedup_hash(
+            variant_id=fx["var_id"],
+            seller_id=fx["seller_id"],
+            provenance_id=fx["prov_id"],
+            amount=Decimal("100.004"),
+            native_amount=Decimal("1.00"),
+            native_currency="USD",
+            fx_rate_to_inr=Decimal("100.000000"),
+            shipping_charge=Decimal("0.00"),
+            other_charges=Decimal("0.00"),
+            mrp=Decimal("120.00"),
+            availability="in_stock",
+            item_condition="new",
+            tax_status="included",
+            observed_at=t0 + timedelta(seconds=30),
+        )
+        assert h_a == h_b
+
+        async with async_session_factory() as session:
+            base_obs = dict(
+                amount=Decimal("1000.00"),
+                mrp=Decimal("1200.00"),
+                other_charges=Decimal("0.00"),
+                native_amount=Decimal("10.00"),
+                native_currency="USD",
+                fx_rate_to_inr=Decimal("100.000000"),
+                shipping_charge=Decimal("50.00"),
+            )
+            # Initial row (A)
+            r0 = await record_price_observation(session, _make_obs(fx, observed_at=t0, **base_obs))
+            assert r0.recorded is True
+
+            # Unchanged same-minute retry deduplicated
+            r_dup = await record_price_observation(
+                session, _make_obs(fx, observed_at=t0 + timedelta(seconds=2), **base_obs)
+            )
+            assert r_dup.recorded is False
+
+            # Same-minute MRP change
+            r_mrp = await record_price_observation(
+                session,
+                _make_obs(fx, observed_at=t0 + timedelta(seconds=5), **{**base_obs, "mrp": Decimal("1500.00")}),
+            )
+            assert r_mrp.recorded is True and r_mrp.reason == "field_changed"
+
+            # Same-minute other_charges change
+            r_oth = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    observed_at=t0 + timedelta(seconds=10),
+                    **{**base_obs, "mrp": Decimal("1500.00"), "other_charges": Decimal("40.00")},
+                ),
+            )
+            assert r_oth.recorded is True and r_oth.reason == "field_changed"
+
+            # Same-minute native_amount change
+            r_na = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    observed_at=t0 + timedelta(seconds=15),
+                    **{
+                        **base_obs,
+                        "mrp": Decimal("1500.00"),
+                        "other_charges": Decimal("40.00"),
+                        "native_amount": Decimal("12.00"),
+                    },
+                ),
+            )
+            assert r_na.recorded is True and r_na.reason == "field_changed"
+
+            # Same-minute native_currency change
+            r_nc = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    observed_at=t0 + timedelta(seconds=20),
+                    **{
+                        **base_obs,
+                        "mrp": Decimal("1500.00"),
+                        "other_charges": Decimal("40.00"),
+                        "native_amount": Decimal("12.00"),
+                        "native_currency": "EUR",
+                    },
+                ),
+            )
+            assert r_nc.recorded is True and r_nc.reason == "field_changed"
+
+            # Same-minute fx_rate_to_inr change
+            r_fx = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    observed_at=t0 + timedelta(seconds=25),
+                    **{
+                        **base_obs,
+                        "mrp": Decimal("1500.00"),
+                        "other_charges": Decimal("40.00"),
+                        "native_amount": Decimal("12.00"),
+                        "native_currency": "EUR",
+                        "fx_rate_to_inr": Decimal("92.500000"),
+                    },
+                ),
+            )
+            assert r_fx.recorded is True and r_fx.reason == "field_changed"
+
+            # Forward same-minute revert back to A is preserved (prior_history_id differs)
+            r_rev = await record_price_observation(
+                session,
+                _make_obs(fx, observed_at=t0 + timedelta(seconds=30), **base_obs),
+            )
+            assert r_rev.recorded is True and r_rev.reason == "field_changed"
+
+            # Out-of-order retry of original A (observed_at <= t0) is deduplicated by PostgreSQL
+            r_ooo = await record_price_observation(
+                session,
+                _make_obs(fx, observed_at=t0, **base_obs),
+            )
+            assert r_ooo.recorded is False and r_ooo.reason == "unchanged_within_heartbeat"
+            await session.commit()
+
+            # Explicitly force out-of-order A against a different latest state (B) to hit DB dedup
+            r_b = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    observed_at=t0 + timedelta(seconds=35),
+                    **{**base_obs, "amount": Decimal("1111.00")},
+                ),
+            )
+            assert r_b.recorded is True
+            r_ooo_db = await record_price_observation(
+                session,
+                _make_obs(fx, observed_at=t0, **base_obs),
+            )
+            assert r_ooo_db.recorded is False and r_ooo_db.reason == "duplicate_hash"
+            await session.commit()
+
+            cnt = int(
+                (
+                    await session.execute(
+                        select(func.count(PriceHistory.id)).where(PriceHistory.variant_id == fx["var_id"])
+                    )
+                ).scalar_one()
+            )
+            assert cnt == 8
+    finally:
+        await _cleanup_fixture(fx)
+
+
+@pytest.mark.asyncio
+async def test_cc03_fx_coherence_and_rollback_in_corrections(client: AsyncClient) -> None:
+    fx = await _create_base_fixture()
+    admin_id, admin_tok = await _mk_user(client, "adm-cc03", role="platform_admin")
+    headers = {"Authorization": f"Bearer {admin_tok}"}
+    t0 = datetime.now(UTC) - timedelta(days=5)
+    try:
+        async with async_session_factory() as session:
+            obs_ids: list[uuid.UUID] = []
+            for idx in range(5):
+                r = await record_price_observation(
+                    session,
+                    _make_obs(
+                        fx,
+                        amount=Decimal("845.00"),
+                        native_amount=Decimal("10.00"),
+                        native_currency="USD",
+                        fx_rate_to_inr=Decimal("84.500000"),
+                        fx_observed_at=t0,
+                        observed_at=t0 + timedelta(hours=idx * 7),
+                    ),
+                )
+                assert r.history_id is not None
+                obs_ids.append(r.history_id)
+            obs_inr = await record_price_observation(
+                session,
+                _make_obs(
+                    fx,
+                    amount=Decimal("500.00"),
+                    native_amount=Decimal("500.00"),
+                    native_currency="INR",
+                    observed_at=t0 + timedelta(days=2),
+                ),
+            )
+            assert obs_inr.history_id is not None
+            await session.commit()
+
+        # Capture counts before invalid requests to prove zero orphan writes
+        async with async_session_factory() as session:
+            prov_before = int((await session.execute(select(func.count(SourceProvenance.id)))).scalar_one())
+            hist_before = int((await session.execute(select(func.count(PriceHistory.id)))).scalar_one())
+            audit_before = int(
+                (
+                    await session.execute(
+                        select(func.count(AuditLog.id)).where(AuditLog.actor_user_id == admin_id)
+                    )
+                ).scalar_one()
+            )
+
+        # 3a. INR correction with explicit contradictory FX field -> 400
+        assert (
+            await client.post(
+                f"/api/v1/admin/pricing/price-history/{obs_inr.history_id}/correct",
+                headers=headers,
+                json={
+                    "amount_inr": "500.00",
+                    "native_currency": "INR",
+                    "fx_rate_to_inr": "84.500000",
+                    "reason": "Contradictory FX on INR",
+                },
+            )
+        ).status_code == 400
+
+        # 3b. INR correction with mismatched native_amount -> 400
+        assert (
+            await client.post(
+                f"/api/v1/admin/pricing/price-history/{obs_inr.history_id}/correct",
+                headers=headers,
+                json={
+                    "amount_inr": "500.00",
+                    "native_currency": "INR",
+                    "native_amount": "450.00",
+                    "reason": "Mismatched native amount",
+                },
+            )
+        ).status_code == 400
+
+        # 3c. Non-INR amount change without FX update -> 400
+        assert (
+            await client.post(
+                f"/api/v1/admin/pricing/price-history/{obs_ids[0]}/correct",
+                headers=headers,
+                json={"amount_inr": "900.00", "reason": "Missing FX update"},
+            )
+        ).status_code == 400
+
+        # Verify ZERO orphan rows created by failed 400 corrections
+        async with async_session_factory() as session:
+            assert (
+                int((await session.execute(select(func.count(SourceProvenance.id)))).scalar_one())
+                == prov_before
+            )
+            assert (
+                int((await session.execute(select(func.count(PriceHistory.id)))).scalar_one())
+                == hist_before
+            )
+            assert (
+                int(
+                    (
+                        await session.execute(
+                            select(func.count(AuditLog.id)).where(AuditLog.actor_user_id == admin_id)
+                        )
+                    ).scalar_one()
+                )
+                == audit_before
+            )
+
+        # 1. Foreign currency -> INR correction clears fx_rate/fx_observed_at & syncs native_amount
+        r_to_inr = await client.post(
+            f"/api/v1/admin/pricing/price-history/{obs_ids[0]}/correct",
+            headers=headers,
+            json={"amount_inr": "900.00", "native_currency": "INR", "reason": "Corrected to local INR"},
+        )
+        assert r_to_inr.status_code == 201, r_to_inr.text
+        d_inr = r_to_inr.json()["data"]
+        assert d_inr["native_currency"] == "INR"
+        assert d_inr["native_amount"] == "900.00"
+        assert d_inr["fx_rate_to_inr"] is None
+        assert d_inr["fx_observed_at"] is None
+
+        # 2. INR correction with omitted native_amount keeps native_amount == amount_inr
+        r_inr_omit = await client.post(
+            f"/api/v1/admin/pricing/price-history/{obs_inr.history_id}/correct",
+            headers=headers,
+            json={"amount_inr": "520.00", "reason": "Minor INR adjustment"},
+        )
+        assert r_inr_omit.status_code == 201, r_inr_omit.text
+        assert r_inr_omit.json()["data"]["native_amount"] == "520.00"
+
+        # 5. Valid non-INR correction with coherent updated FX evidence
+        r_fx_ok = await client.post(
+            f"/api/v1/admin/pricing/price-history/{obs_ids[1]}/correct",
+            headers=headers,
+            json={
+                "amount_inr": "1020.00",
+                "native_amount": "12.00",
+                "fx_rate_to_inr": "85.000000",
+                "reason": "Coherent USD update",
+            },
+        )
+        assert r_fx_ok.status_code == 201, r_fx_ok.text
+        assert r_fx_ok.json()["data"]["native_amount"] == "12.00"
+        assert Decimal(r_fx_ok.json()["data"]["fx_rate_to_inr"]) == Decimal("85.000000")
+
+        # 6. Partial update that does not alter amount/currency preserves FX metadata
+        r_partial = await client.post(
+            f"/api/v1/admin/pricing/price-history/{obs_ids[2]}/correct",
+            headers=headers,
+            json={"amount_inr": "845.00", "shipping_charge_inr": "25.00", "reason": "Shipping fix only"},
+        )
+        assert r_partial.status_code == 201, r_partial.text
+        assert r_partial.json()["data"]["native_currency"] == "USD"
+        assert r_partial.json()["data"]["shipping_charge_inr"] == "25.00"
+
+        # 7. clear_fx=True clears all FX provenance fields
+        r_clr = await client.post(
+            f"/api/v1/admin/pricing/price-history/{obs_ids[3]}/correct",
+            headers=headers,
+            json={"amount_inr": "880.00", "clear_fx": True, "reason": "Clear invalid FX metadata"},
+        )
+        assert r_clr.status_code == 201, r_clr.text
+        d_clr = r_clr.json()["data"]
+        assert d_clr["native_currency"] is None and d_clr["native_amount"] is None
+        assert d_clr["fx_rate_to_inr"] is None and d_clr["fx_observed_at"] is None
+    finally:
+        await _cleanup_fixture(fx, user_ids=[admin_id])
+
+
+@pytest.mark.asyncio
+async def test_cc04_history_date_range_anchoring(client: AsyncClient) -> None:
+    fx = await _create_base_fixture()
+    now = datetime.now(UTC)
+    try:
+        async with async_session_factory() as session:
+            for days_ago, amt in [(5, "100.00"), (70, "200.00"), (120, "300.00"), (200, "400.00")]:
+                await record_price_observation(
+                    session,
+                    _make_obs(fx, amount=Decimal(amt), observed_at=now - timedelta(days=days_ago)),
+                )
+            await session.commit()
+
+        url = f"/api/v1/variants/{fx['var_id']}/price-history"
+        # 1. range=30d without end_date -> only 5d-old point
+        r1 = await client.get(url, params={"range": "30d"})
+        assert r1.status_code == 200
+        assert [p["amount_inr"] for p in r1.json()["data"]["series"]] == ["100.00"]
+
+        # 2. range=30d with end_date=60d ago -> anchored [90d, 60d] -> 70d-old point
+        past_end = (now - timedelta(days=60)).isoformat()
+        r2 = await client.get(url, params={"range": "30d", "end_date": past_end})
+        assert r2.status_code == 200
+        assert [p["amount_inr"] for p in r2.json()["data"]["series"]] == ["200.00"]
+
+        # 3. range=90d with past end_date=60d ago -> anchored [150d, 60d] -> 120d & 70d points
+        r3 = await client.get(url, params={"range": "90d", "end_date": past_end})
+        assert r3.status_code == 200
+        assert [p["amount_inr"] for p in r3.json()["data"]["series"]] == ["300.00", "200.00"]
+
+        # 4. Explicit start_date & end_date
+        r4 = await client.get(
+            url,
+            params={
+                "start_date": (now - timedelta(days=130)).isoformat(),
+                "end_date": (now - timedelta(days=110)).isoformat(),
+            },
+        )
+        assert r4.status_code == 200
+        assert [p["amount_inr"] for p in r4.json()["data"]["series"]] == ["300.00"]
+
+        # 5. Inverted explicit range -> 400
+        r5 = await client.get(
+            url,
+            params={
+                "start_date": (now - timedelta(days=10)).isoformat(),
+                "end_date": (now - timedelta(days=20)).isoformat(),
+            },
+        )
+        assert r5.status_code == 400
+
+        # 6. range=all with and without end_date
+        r6_all = await client.get(url, params={"range": "all"})
+        assert [p["amount_inr"] for p in r6_all.json()["data"]["series"]] == [
+            "400.00",
+            "300.00",
+            "200.00",
+            "100.00",
+        ]
+        r6_end = await client.get(url, params={"range": "all", "end_date": past_end})
+        assert [p["amount_inr"] for p in r6_end.json()["data"]["series"]] == ["400.00", "300.00", "200.00"]
+    finally:
+        await _cleanup_fixture(fx)
+
+
+@pytest.mark.asyncio
+async def test_cc05_cc06_cc07_provenance_lineage_and_downsampling() -> None:
+    fx = await _create_base_fixture()
+    other_seller = await _add_seller("Lineage Other")
+    t0 = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    try:
+        # CC-05: admin_curated is valid; manual_admin is rejected by DB CHECK constraint
+        async with async_session_factory() as session:
+            async with session.begin_nested() as sp:
+                session.add(
+                    SourceProvenance(
+                        id=new_uuid7(),
+                        source_type="admin_curated",
+                        provider_name="cc05_test",
+                        fetched_at=t0,
+                    )
+                )
+                await session.flush()
+                await sp.rollback()
+            with pytest.raises(IntegrityError):
+                async with session.begin_nested():
+                    session.add(
+                        SourceProvenance(
+                            id=new_uuid7(),
+                            source_type="manual_admin",
+                            provider_name="cc05_bad",
+                            fetched_at=t0,
+                        )
+                    )
+                    await session.flush()
+
+            # CC-06: validate_lineage_chain rejects cross-seller / cross-condition ancestors
+            r_root = await record_price_observation(
+                session, _make_obs(fx, amount=Decimal("1000.00"), observed_at=t0)
+            )
+            assert r_root.history_id is not None
+            await session.flush()
+
+            for bad_kwargs in (
+                {"seller_id": other_seller},
+                {"item_condition": "used"},
+            ):
+                async with session.begin_nested() as sp:
+                    child_id = new_uuid7()
+                    session.add(
+                        PriceHistory(
+                            id=child_id,
+                            variant_id=fx["var_id"],
+                            seller_id=bad_kwargs.get("seller_id", fx["seller_id"]),
+                            provenance_id=fx["prov_id"],
+                            amount=Decimal("900.00"),
+                            other_charges=Decimal("0.00"),
+                            currency="INR",
+                            availability="in_stock",
+                            price_state="live",
+                            freshness_tier="live_lt_15m",
+                            product_url="https://store.example.com/item",
+                            observed_at=t0,
+                            item_condition=bad_kwargs.get("item_condition", "new"),
+                            tax_status="included",
+                            record_kind="correction",
+                            supersedes_history_id=r_root.history_id,
+                        )
+                    )
+                    await session.flush()
+                    with pytest.raises(PriceHistoryValidationError):
+                        await validate_lineage_chain(session, child_id)
+                    await sp.rollback()
+            await session.rollback()
+
+        # CC-07: symmetric UUID tie-breaking for min and max in _downsample_daily_min_max
+        from app.modules.pricing.history import ComputedPricePoint, _downsample_daily_min_max
+
+        low_id = uuid.UUID("00000000-0000-7000-8000-000000000001")
+        high_id = uuid.UUID("00000000-0000-7000-8000-000000000009")
+
+        def _pt(uid: uuid.UUID, amt: str) -> ComputedPricePoint:
+            return ComputedPricePoint(
+                id=uid,
+                observed_at=t0,
+                record_kind="observation",
+                effective_status="active",
+                supersedes_history_id=None,
+                superseded_by_id=None,
+                amount_inr=Decimal(amt),
+                mrp_inr=None,
+                native_amount=None,
+                native_currency=None,
+                fx_rate_to_inr=None,
+                fx_observed_at=None,
+                shipping_charge_inr=None,
+                other_charges_inr=Decimal("0.00"),
+                tax_status="included",
+                availability="in_stock",
+                price_state="live",
+                freshness_tier="live_lt_15m",
+                source_type="official_api",
+                seller_id=fx["seller_id"],
+                provenance_id=fx["prov_id"],
+                normalization_version=HISTORY_NORMALIZATION_VERSION,
+            )
+
+        # Input order intentionally reversed to prove tie-break ignores input ordering
+        kept = _downsample_daily_min_max([_pt(high_id, "100.00"), _pt(low_id, "100.00")])
+        assert len(kept) == 1 and kept[0].id == low_id
+        kept_pair = _downsample_daily_min_max(
+            [
+                _pt(high_id, "50.00"),
+                _pt(low_id, "50.00"),
+                _pt(uuid.UUID("00000000-0000-7000-8000-00000000000f"), "200.00"),
+                _pt(uuid.UUID("00000000-0000-7000-8000-000000000002"), "200.00"),
+            ]
+        )
+        assert [p.id for p in kept_pair] == [
+            low_id,
+            uuid.UUID("00000000-0000-7000-8000-000000000002"),
+        ]
+    finally:
+        await _cleanup_fixture(fx, extra_seller_ids=[other_seller])
