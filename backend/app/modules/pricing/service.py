@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -12,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 import structlog
 from fastapi import HTTPException, status
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +41,11 @@ from app.modules.auth_profiles.models import User
 from app.modules.discovery.identity import sanitize_text
 from app.modules.pricing import fx as fx_service
 from app.modules.pricing import repository as repo
+from app.modules.pricing.comparison import (
+    CachedOfferSnapshot,
+    compute_next_freshness_transition_at,
+    evaluate_variant_comparison,
+)
 from app.modules.pricing.ingestion import ingest_provider_item
 from app.modules.pricing.models import (
     FxRateSnapshot,
@@ -52,6 +61,7 @@ from app.modules.pricing.normalizer import (
     PRICE_JUMP_ANOMALY_THRESHOLD,
     NormalizedOfferInput,
     OfferNormalizationError,
+    UpsertOfferResult,
     compute_cost_breakdown,
     compute_discount,
     compute_effective_price_state,
@@ -80,6 +90,7 @@ from app.modules.pricing.resilience import (
 from app.modules.pricing.schemas import (
     CommunityOfferReportRequest,
     CommunityOfferReportResponseDTO,
+    ComparisonResponseDTO,
     FxRateSnapshotCreateRequest,
     FxRateSnapshotDTO,
     ItemConditionLiteral,
@@ -850,20 +861,287 @@ def _to_item_condition(raw: str | None) -> ItemConditionLiteral:
     return "new"
 
 
+COMPARE_CACHE_TTL_LIVE_SECONDS = 60
+COMPARE_CACHE_TTL_CACHED_SECONDS = 300
+COMPARE_STAMPEDE_LOCK_TTL_SECONDS = 3
+
+
+def _compare_cache_key(
+    variant_id: uuid.UUID,
+    *,
+    budget_cap_inr: Decimal | None,
+    include_stale: bool,
+    allow_unconfirmed_shipping: bool,
+) -> tuple[str, str]:
+    canonical = json.dumps(
+        {
+            "budget_cap_inr": str(budget_cap_inr) if budget_cap_inr is not None else None,
+            "include_stale": bool(include_stale),
+            "allow_unconfirmed_shipping": bool(allow_unconfirmed_shipping),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    params_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    return f"cache:compare:{variant_id}:{params_hash}", params_hash
+
+
 async def invalidate_variant_pricing_caches(variant_ids: set[uuid.UUID]) -> None:
-    """Best-effort Redis cache invalidation for affected variant offer/compare/history keys."""
+    """Best-effort Redis invalidation for base and parameterized offer/compare keys."""
     if not variant_ids:
         return
     try:
         redis = get_redis()
-        keys: list[str] = []
+        keys: set[str] = set()
         for vid in variant_ids:
-            keys.append(f"cache:offers:{vid}")
-            keys.append(f"cache:compare:{vid}")
+            keys.add(f"cache:offers:{vid}")
+            keys.add(f"cache:compare:{vid}")
+            async for k in redis.scan_iter(match=f"cache:compare:{vid}:*"):
+                keys.add(str(k))
+            async for k in redis.scan_iter(match=f"cache:offers:{vid}:*"):
+                keys.add(str(k))
         if keys:
-            await redis.delete(*keys)
+            key_list = list(keys)
+            for idx in range(0, len(key_list), 200):
+                await redis.delete(*key_list[idx : idx + 200])
     except Exception as exc:  # pragma: no cover - best effort cache invalidation
         logger.warning("pricing_cache_invalidate_failed", error=type(exc).__name__)
+
+
+async def upsert_normalized_offer(
+    db: AsyncSession,
+    payload: NormalizedOfferInput,
+    *,
+    now: datetime | None = None,
+) -> UpsertOfferResult:
+    """Commit a normalized offer upsert and invalidate variant pricing caches post-commit."""
+    try:
+        result = await normalize_and_upsert_offer(db, payload, now=now)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    await invalidate_variant_pricing_caches({result.offer.variant_id})
+    return result
+
+
+def _determine_compare_ttl(comparison: ComparisonResponseDTO) -> int:
+    has_live = any(
+        o.price_state == "live" or o.freshness_tier == "live_lt_15m"
+        for o in comparison.active_new_offers
+    )
+    return COMPARE_CACHE_TTL_LIVE_SECONDS if has_live else COMPARE_CACHE_TTL_CACHED_SECONDS
+
+
+async def compare_variant_offers(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    *,
+    budget_cap_inr: Decimal | None = None,
+    include_stale: bool = False,
+    allow_unconfirmed_shipping: bool = False,
+    now: datetime | None = None,
+) -> tuple[ComparisonResponseDTO, str]:
+    """Compute deterministic four-winner comparison with Redis cache and freshness re-evaluation."""
+    budget_q: Decimal | None = None
+    if budget_cap_inr is not None:
+        try:
+            checked_budget = fx_service.ensure_finite_decimal(
+                budget_cap_inr,
+                "budget_cap_inr",
+                allow_zero=False,
+                max_value=fx_service.MAX_INR_AMOUNT,
+            )
+            budget_q = fx_service.quantize_inr(checked_budget)
+        except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid budget_cap_inr: {exc}",
+            ) from exc
+
+    # Always verify active, non-soft-deleted product before serving even cached entries.
+    variant = await repo.get_active_variant_with_product(db, variant_id)
+    if variant is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product variant not found.",
+        )
+
+    ref_now = now if now is not None else datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+
+    cache_key, params_hash = _compare_cache_key(
+        variant_id,
+        budget_cap_inr=budget_q,
+        include_stale=include_stale,
+        allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+    )
+    lock_key = f"lock:compare:{variant_id}:{params_hash}"
+
+    redis_available = True
+    redis = None
+    try:
+        redis = get_redis()
+        cached_raw = await redis.get(cache_key)
+    except RedisError as exc:
+        redis_available = False
+        cached_raw = None
+        logger.warning(
+            "pricing_cache_unavailable",
+            variant_id=str(variant_id),
+            operation="get",
+            error=type(exc).__name__,
+        )
+
+    if cached_raw:
+        try:
+            envelope = json.loads(cached_raw)
+            transition_raw = envelope.get("next_freshness_transition_at")
+            transition_dt = datetime.fromisoformat(transition_raw) if transition_raw else None
+            if transition_dt is not None and transition_dt.tzinfo is None:
+                transition_dt = transition_dt.replace(tzinfo=UTC)
+            if transition_dt is None or ref_now < transition_dt:
+                return ComparisonResponseDTO.model_validate(envelope["comparison"]), "hit"
+
+            # Freshness or expiry boundary crossed after cache write -> recompute from cached snapshots.
+            cached_snaps = [
+                CachedOfferSnapshot.model_validate(item) for item in envelope.get("snapshots", [])
+            ]
+            recomputed = evaluate_variant_comparison(
+                variant_id,
+                cached_snaps,
+                budget_cap_inr=budget_q,
+                include_stale=include_stale,
+                allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+                now=ref_now,
+            )
+            next_transition = compute_next_freshness_transition_at(cached_snaps, ref_now)
+            ttl = _determine_compare_ttl(recomputed)
+            if redis is not None and redis_available:
+                try:
+                    await redis.set(
+                        cache_key,
+                        json.dumps(
+                            {
+                                "comparison": recomputed.model_dump(mode="json"),
+                                "snapshots": [s.model_dump(mode="json") for s in cached_snaps],
+                                "next_freshness_transition_at": (
+                                    next_transition.isoformat() if next_transition else None
+                                ),
+                            }
+                        ),
+                        ex=ttl,
+                    )
+                except RedisError as exc:
+                    logger.warning(
+                        "pricing_cache_unavailable",
+                        variant_id=str(variant_id),
+                        operation="refresh",
+                        error=type(exc).__name__,
+                    )
+            return recomputed, "hit"
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.warning(
+                "pricing_cache_corrupt",
+                variant_id=str(variant_id),
+                error=type(exc).__name__,
+            )
+
+    lock_acquired = False
+    if redis is not None and redis_available:
+        try:
+            lock_acquired = bool(
+                await redis.set(lock_key, "1", nx=True, ex=COMPARE_STAMPEDE_LOCK_TTL_SECONDS)
+            )
+        except RedisError:
+            redis_available = False
+
+    try:
+        joined_rows = await repo.list_offers_for_variant_joined(
+            db,
+            variant_id,
+            condition="all",
+            include_unavailable=False,
+        )
+        snapshots = [
+            CachedOfferSnapshot(
+                id=offer.id,
+                variant_id=offer.variant_id,
+                seller_id=seller.id,
+                seller_name=seller.name,
+                seller_type=seller.seller_type,
+                seller_domain=seller.domain,
+                reliability_score=seller.reliability_score,
+                reliability_evidence_basis=seller.reliability_evidence_basis,
+                return_policy_days=seller.return_policy_days,
+                current_price=offer.current_price,
+                mrp=offer.mrp,
+                shipping_charge=offer.shipping_charge,
+                platform_fee=offer.platform_fee,
+                other_charges=offer.other_charges,
+                native_price=offer.native_price,
+                native_currency=offer.native_currency,
+                fx_rate_to_inr=offer.fx_rate_to_inr,
+                fx_source=offer.fx_source,
+                fx_observed_at=offer.fx_observed_at,
+                tax_status=offer.tax_status,
+                item_condition=offer.item_condition,
+                availability=offer.availability,
+                stock_quantity=offer.stock_quantity,
+                is_active=offer.is_active,
+                anomaly_flagged=offer.anomaly_flagged,
+                seller_url=offer.seller_url,
+                confirmation_count=offer.confirmation_count,
+                last_verified_at=offer.last_verified_at,
+                expires_at=offer.expires_at,
+                source_type=prov.source_type,
+                provider_live_ttl_minutes=(
+                    provider_cfg.live_ttl_minutes if provider_cfg is not None else None
+                ),
+            )
+            for offer, seller, prov, provider_cfg in joined_rows
+        ]
+        comparison = evaluate_variant_comparison(
+            variant_id,
+            snapshots,
+            budget_cap_inr=budget_q,
+            include_stale=include_stale,
+            allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+            now=ref_now,
+        )
+        ttl = _determine_compare_ttl(comparison)
+        next_transition = compute_next_freshness_transition_at(snapshots, ref_now)
+
+        if redis is not None and redis_available:
+            try:
+                await redis.set(
+                    cache_key,
+                    json.dumps(
+                        {
+                            "comparison": comparison.model_dump(mode="json"),
+                            "snapshots": [s.model_dump(mode="json") for s in snapshots],
+                            "next_freshness_transition_at": (
+                                next_transition.isoformat() if next_transition else None
+                            ),
+                        }
+                    ),
+                    ex=ttl,
+                )
+            except RedisError as exc:
+                redis_available = False
+                logger.warning(
+                    "pricing_cache_unavailable",
+                    variant_id=str(variant_id),
+                    operation="set",
+                    error=type(exc).__name__,
+                )
+
+        return comparison, ("miss" if redis_available else "bypass")
+    finally:
+        if lock_acquired and redis is not None:
+            with contextlib.suppress(RedisError):
+                await redis.delete(lock_key)
 
 
 async def list_variant_offers(

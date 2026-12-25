@@ -221,3 +221,67 @@ class FxRateSnapshotDTO(BaseModel):
     is_verified: bool
     created_by_id: uuid.UUID | None
     created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Phase 4C-B: Deterministic Four-Winner Comparison & Ranking
+# ---------------------------------------------------------------------------
+
+WinnerCategoryLiteral = Literal["cheapest", "best_value", "most_reliable", "within_budget"]
+
+
+class WinnerExplanationDTO(BaseModel):
+    winner_category: WinnerCategoryLiteral
+    offer_id: uuid.UUID
+    seller_id: uuid.UUID
+    seller_name: str
+    comparable_total_inr: Decimal | None
+    base_known_cost_inr: Decimal
+    tax_status: TaxStatusLiteral
+    shipping_unknown: bool
+    evidence_used: list[str]
+    included_criteria: list[str]
+    missing_criteria: list[str]
+    evidence_coverage_pct: int
+    effective_weights: dict[str, Decimal]
+    component_scores: dict[str, Decimal]
+    score_int: int | None
+    reliability_score: Decimal | None
+    reliability_evidence_basis: str | None
+    budget_cap_inr: Decimal | None = None
+    budget_headroom_inr: Decimal | None = None
+    tie_broken: bool = False
+    tie_break_criterion: str | None = None
+    limitations: list[str] = Field(default_factory=list)
+    summary: str
+
+
+class ComparisonWinnerDTO(BaseModel):
+    offer: OfferDTO
+    score_int: int | None = None
+    evidence_coverage_pct: int
+    effective_weights: dict[str, Decimal] = Field(default_factory=dict)
+    component_scores: dict[str, Decimal] = Field(default_factory=dict)
+    included_criteria: list[str] = Field(default_factory=list)
+    missing_criteria: list[str] = Field(default_factory=list)
+    ineligible_reason: str | None = None
+    explanation: WinnerExplanationDTO
+
+
+class ComparisonWinnersDTO(BaseModel):
+    cheapest: ComparisonWinnerDTO | None = None
+    best_value: ComparisonWinnerDTO | None = None
+    most_reliable: ComparisonWinnerDTO | None = None
+    within_budget: ComparisonWinnerDTO | None = None
+
+
+class ComparisonResponseDTO(BaseModel):
+    variant_id: uuid.UUID
+    winners: ComparisonWinnersDTO
+    lowest_base_price_unconfirmed_shipping: OfferDTO | None = None
+    ineligible_reasons: dict[str, str] = Field(default_factory=dict)
+    active_new_offers: list[OfferDTO] = Field(default_factory=list)
+    refurbished_and_used: list[OfferDTO] = Field(default_factory=list)
+    stale_offers: list[OfferDTO] = Field(default_factory=list)
+    weights_used: dict[str, Decimal]
+    notices: list[str] = Field(default_factory=list)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
@@ -12,7 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.rate_limit import rate_limit_ip
-from app.core.security import extract_client_ip, require_roles, require_verified_student
+from app.core.security import (
+    extract_client_ip,
+    get_optional_current_user,
+    require_roles,
+    require_verified_student,
+)
 from app.modules._base import ModuleDescriptor, build_module_router
 from app.modules.auth_profiles.models import User
 from app.modules.pricing import service
@@ -33,10 +39,11 @@ DESCRIPTOR = ModuleDescriptor(
     name="Seller & Price Intelligence",
     package="pricing",
     target_phase=4,
-    status="checkpoint_4c_a",
+    status="checkpoint_4c_b",
     summary=(
         "SafeHttpClient SSRF guard, provider adapter framework, FX snapshot service, "
-        "Decimal-only offer normalizer, community reports, expiry sweep, and admin APIs."
+        "Decimal-only offer normalizer, four-winner comparison engine with Redis cache, "
+        "community reports, expiry sweep, and admin APIs."
     ),
 )
 
@@ -258,6 +265,30 @@ async def list_variant_offers(
     meta["variant_id"] = str(variant_id)
     meta["notices"] = notices
     return _envelope([i.model_dump(mode="json") for i in items], request, meta)
+
+
+@variant_offers_router.get(
+    "/{variant_id}/compare",
+    summary="Compare active offers for a single exact variant across four deterministic winners",
+    dependencies=[Depends(rate_limit_ip("variant_compare", 40, 60))],
+)
+async def compare_variant_offers(
+    variant_id: uuid.UUID,
+    request: Request,
+    budget_cap_inr: Decimal | None = Query(default=None),
+    include_stale: bool = Query(default=False),
+    allow_unconfirmed_shipping: bool = Query(default=False),
+    _optional_user: User | None = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    comparison, cache_status = await service.compare_variant_offers(
+        db,
+        variant_id,
+        budget_cap_inr=budget_cap_inr,
+        include_stale=include_stale,
+        allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+    )
+    return _envelope(comparison.model_dump(mode="json"), request, {"cache_status": cache_status})
 
 
 offers_router = APIRouter(
