@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 
+from app.core import redis as redis_mod
 from app.core.config import settings
 from app.modules.discovery.open_world import browser_worker, tasks
 from app.modules.discovery.open_world.browser_worker import (
@@ -54,6 +57,12 @@ class _FakePage:
 
     async def goto(self, url: str, **_kwargs: Any) -> _FakeResponse:
         self._assert_same_loop()
+        if self._browser.controller.on_goto_hook is not None:
+            self._browser.controller.on_goto_hook()
+        if self._browser.controller.raise_on_goto is not None:
+            exc = self._browser.controller.raise_on_goto
+            self._browser.controller.raise_on_goto = None
+            raise exc
         if self._browser.controller.crash_next_goto:
             self._browser.controller.crash_next_goto = False
             self._browser.connected = False
@@ -105,12 +114,19 @@ class _FakeBrowser:
         running = asyncio.get_running_loop()
         if running is not self.owner_loop:
             raise RuntimeError("FakeBrowser used on a different event loop!")
+        if self.controller.fail_next_new_context:
+            self.controller.fail_next_new_context = False
+            raise RuntimeError("Failed to create browser context")
         return _FakeContext(self)
 
     async def close(self) -> None:
         running = asyncio.get_running_loop()
         if running is not self.owner_loop:
             raise RuntimeError("FakeBrowser closed on a different event loop!")
+        if self.controller.hang_browser_close:
+            await asyncio.sleep(30.0)
+        if self.controller.fail_browser_close:
+            raise RuntimeError("browser close boom")
         self.connected = False
         self.closed = True
         self.controller.browser_close_count += 1
@@ -139,6 +155,8 @@ class _FakePlaywrightHandle:
         running = asyncio.get_running_loop()
         if running is not self.owner_loop:
             raise RuntimeError("FakePlaywright stopped on a different event loop!")
+        if self._controller.hang_playwright_stop:
+            await asyncio.sleep(30.0)
         self.stopped = True
         self._controller.stop_count += 1
 
@@ -158,6 +176,12 @@ class _FakePlaywrightController:
     next_html: str = "<html><head><title>OK</title></head><body>product ok</body></html>"
     next_status_code: int = 200
     crash_next_goto: bool = False
+    fail_next_new_context: bool = False
+    raise_on_goto: BaseException | None = None
+    fail_browser_close: bool = False
+    hang_browser_close: bool = False
+    hang_playwright_stop: bool = False
+    on_goto_hook: Callable[[], None] | None = None
     launch_count: int = 0
     pages_opened: int = 0
     browser_close_count: int = 0
@@ -195,6 +219,14 @@ def test_sequential_browser_tasks_reuse_loop_db_pool_and_browser(
     monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
 
     worker_loop = runtime.initialize_worker_process()
+    checkedout_during_render: list[int] = []
+
+    def _capture_checkedout() -> None:
+        if runtime.engine is not None:
+            pool_obj: Any = runtime.engine.pool
+            checkedout_during_render.append(int(pool_obj.checkedout()))
+
+    controller.on_goto_hook = _capture_checkedout
     try:
         # Lazy launch: browser MUST remain stopped right after worker_process_init
         assert pool.bound_loop is None
@@ -218,6 +250,8 @@ def test_sequential_browser_tasks_reuse_loop_db_pool_and_browser(
             assert res["status_code"] == 200
             assert res["html_bytes"] > 0
 
+        # WL-03: DB connection MUST be released before Playwright navigation runs
+        assert checkedout_during_render == [0, 0, 0]
         assert runtime.loop is worker_loop
         assert pool.bound_loop is worker_loop
         assert controller.launch_count == 1
@@ -506,3 +540,295 @@ def test_ssrf_and_source_authorization_controls_intact_through_task(
         assert exc_info.value.classification == "ssrf_blocked"
     finally:
         runtime.shutdown()
+
+
+def test_redis_close_failure_clears_global_and_allows_fresh_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[Any] = []
+
+    class _BadRedis:
+        async def aclose(self) -> None:
+            raise RuntimeError("redis aclose exploded")
+
+    class _GoodRedis:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def ping(self) -> bool:
+            return True
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    def _fake_from_url(_url: str, **_kwargs: Any) -> _GoodRedis:
+        client = _GoodRedis()
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(redis_mod.Redis, "from_url", staticmethod(_fake_from_url))
+    redis_mod._redis_client = _BadRedis()  # type: ignore[assignment]
+
+    with pytest.raises(RuntimeError, match="redis aclose exploded"):
+        asyncio.run(redis_mod.close_redis())
+
+    assert redis_mod._redis_client is None
+
+    async def _use_fresh() -> bool:
+        client = redis_mod.get_redis()
+        try:
+            return bool(await client.ping())
+        finally:
+            await redis_mod.close_redis()
+
+    assert asyncio.run(_use_fresh()) is True
+    assert len(created) == 1
+    assert created[0].closed is True
+    assert redis_mod._redis_client is None
+
+
+def test_shutdown_partial_failure_still_disposes_remaining_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _FakePlaywrightController(fail_browser_close=True)
+    runtime, _pool = _make_runtime_with_fake_browser(controller)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    redis_close_calls = 0
+
+    async def _failing_close_redis() -> None:
+        nonlocal redis_close_calls
+        redis_close_calls += 1
+        raise RuntimeError("redis shutdown failed")
+
+    monkeypatch.setattr(tasks, "close_redis", _failing_close_redis)
+
+    engine_disposed = False
+
+    class _TrackingEngineProxy:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.sync_engine = inner.sync_engine
+
+        async def dispose(self) -> None:
+            nonlocal engine_disposed
+            await self._inner.dispose()
+            engine_disposed = True
+
+    loop = runtime.initialize_worker_process()
+    res = tasks.extract_candidate_browser("https://live.icecat.biz/partial", "open_icecat")
+    assert res["status"] == "succeeded"
+    assert runtime.engine is not None
+    runtime._engine = _TrackingEngineProxy(runtime.engine)  # type: ignore[assignment]
+
+    runtime.shutdown()
+
+    assert redis_close_calls == 1
+    assert engine_disposed is True
+    assert controller.stop_count == 1
+    assert loop.is_closed()
+    assert runtime.loop is None
+    assert runtime.engine is None
+
+
+def test_interleaved_asyncio_run_and_worker_runtime_tasks_same_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.modules.pricing import tasks as pricing_tasks
+
+    controller = _FakePlaywrightController()
+    runtime, pool = _make_runtime_with_fake_browser(controller)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    loop = runtime.initialize_worker_process()
+    try:
+        r1 = tasks.extract_candidate_browser("https://live.icecat.biz/1", "open_icecat")
+        assert r1["status"] == "succeeded"
+
+        # Simulate ordinary asyncio.run()-based task from pricing module in same worker process
+        p1 = pricing_tasks.scheduled_provider_sync_dispatch()
+        assert p1["dispatched"] == 0
+
+        # Worker runtime loop, engine, and browser pool remain healthy on the original loop
+        r2 = tasks.extract_candidate_browser("https://www.wikidata.org/wiki/Q42", "wikidata_catalog")
+        assert r2["status"] == "succeeded"
+        assert runtime.loop is loop
+        assert pool.bound_loop is loop
+        assert controller.launch_count == 1
+
+        # Second interleaved asyncio.run() task also succeeds
+        p2 = pricing_tasks.scheduled_provider_sync_dispatch()
+        assert p2["dispatched"] == 0
+    finally:
+        runtime.shutdown()
+
+    assert loop.is_closed()
+
+
+def test_new_context_failure_resets_browser_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _FakePlaywrightController(fail_next_new_context=True)
+    runtime, pool = _make_runtime_with_fake_browser(controller)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    runtime.initialize_worker_process()
+    try:
+        failed = tasks.extract_candidate_browser("https://live.icecat.biz/ctx-fail", "open_icecat")
+        assert failed["status"] == "browser_error"
+        assert pool._browser is None
+        assert controller.launch_count == 1
+        assert controller.browser_close_count == 1
+
+        recovered = tasks.extract_candidate_browser("https://live.icecat.biz/ctx-ok", "open_icecat")
+        assert recovered["status"] == "succeeded"
+        assert controller.launch_count == 2
+    finally:
+        runtime.shutdown()
+
+
+def test_soft_time_limit_exceeded_resets_browser_and_preserves_worker_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _FakePlaywrightController()
+    runtime, pool = _make_runtime_with_fake_browser(controller)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    loop = runtime.initialize_worker_process()
+    try:
+        controller.raise_on_goto = SoftTimeLimitExceeded()
+        with pytest.raises(SoftTimeLimitExceeded):
+            tasks.extract_candidate_browser("https://live.icecat.biz/slow", "open_icecat")
+
+        # Soft timeout MUST NOT leave a wedged browser instance behind
+        assert pool._browser is None
+        assert controller.browser_close_count == 1
+        assert not loop.is_closed()
+
+        recovered = tasks.extract_candidate_browser("https://live.icecat.biz/after-soft", "open_icecat")
+        assert recovered["status"] == "succeeded"
+        assert controller.launch_count == 2
+    finally:
+        runtime.shutdown()
+
+
+def test_lazy_pid_mismatch_detection_in_ensure_loop_without_init_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _FakePlaywrightController()
+    runtime, pool = _make_runtime_with_fake_browser(controller)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    monkeypatch.setattr(os, "getpid", lambda: 30001)
+    parent_loop = runtime.initialize_worker_process()
+    assert tasks.extract_candidate_browser("https://live.icecat.biz/p", "open_icecat")["status"] == "succeeded"
+    parent_engine = runtime.engine
+    parent_browser = controller.browsers[0]
+
+    # Switch PID WITHOUT calling _on_worker_process_init; ensure_loop() must detect PID mismatch lazily
+    monkeypatch.setattr(os, "getpid", lambda: 30002)
+    try:
+        child_loop = runtime.ensure_loop()
+        assert child_loop is not parent_loop
+        assert not parent_loop.is_closed()
+        assert parent_browser.closed is False
+        assert pool.bound_loop is None
+        assert runtime.engine is None
+
+        c_res = tasks.extract_candidate_browser("https://live.icecat.biz/c", "open_icecat")
+        assert c_res["status"] == "succeeded"
+        assert runtime.engine is not parent_engine
+        assert pool.bound_loop is child_loop
+        runtime.shutdown()
+        assert child_loop.is_closed()
+        assert parent_browser.closed is False
+    finally:
+        if not parent_loop.is_closed():
+            parent_loop.run_until_complete(parent_browser.close())
+            parent_loop.run_until_complete(controller.handles[0].stop())
+            if parent_engine is not None:
+                parent_loop.run_until_complete(parent_engine.dispose())
+            parent_loop.close()
+        asyncio.set_event_loop(None)
+
+
+def test_bounded_teardown_when_browser_close_and_playwright_stop_hang(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _FakePlaywrightController(hang_browser_close=True, hang_playwright_stop=True)
+    pool = BrowserExtractionPool(
+        max_concurrency=1,
+        timeout_seconds=5.0,
+        close_timeout_seconds=0.1,
+        playwright_factory=controller.factory(),
+    )
+    runtime = WorkerEventLoopRuntime(browser_pool_instance=pool, shutdown_timeout_seconds=0.2)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    loop = runtime.initialize_worker_process()
+    res = tasks.extract_candidate_browser("https://live.icecat.biz/hang-close", "open_icecat")
+    assert res["status"] == "succeeded"
+
+    t0 = time.monotonic()
+    runtime.shutdown()
+    elapsed = time.monotonic() - t0
+
+    # Must complete rapidly despite 30s simulated hangs in browser.close() & playwright.stop()
+    assert elapsed < 2.0
+    assert loop.is_closed()
+    assert runtime.engine is None
+    assert pool._browser is None
+    assert pool._playwright is None
+    assert pool.bound_loop is None
+
+
+def test_same_pid_repeated_initialization_closes_previous_loop_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = _FakePlaywrightController()
+    runtime, pool = _make_runtime_with_fake_browser(controller)
+
+    monkeypatch.setattr(settings, "open_world_browser_enabled", True)
+    monkeypatch.setattr(tasks, "worker_runtime", runtime)
+    monkeypatch.setattr(browser_worker, "_default_dns_resolver", _public_resolver)
+
+    first_loop = runtime.initialize_worker_process()
+    assert tasks.extract_candidate_browser("https://live.icecat.biz/first", "open_icecat")["status"] == "succeeded"
+    first_browser = controller.browsers[0]
+
+    # Second initialize_worker_process() in the SAME PID must shut down the first loop cleanly
+    second_loop = runtime.initialize_worker_process()
+    try:
+        assert second_loop is not first_loop
+        assert first_loop.is_closed()
+        assert first_browser.closed is True
+        assert controller.browser_close_count == 1
+        assert controller.stop_count == 1
+        assert pool.bound_loop is None
+
+        second_res = tasks.extract_candidate_browser("https://live.icecat.biz/second", "open_icecat")
+        assert second_res["status"] == "succeeded"
+        assert pool.bound_loop is second_loop
+        assert controller.launch_count == 2
+    finally:
+        runtime.shutdown()
+
+    assert second_loop.is_closed()

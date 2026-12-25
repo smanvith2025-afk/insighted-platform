@@ -13,7 +13,6 @@ Security invariants:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import socket
 import time
@@ -23,6 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import structlog
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.core.config import settings
 from app.core.safe_http import DnsResolver, SafeHttpError, is_public_ip, validate_https_url
@@ -31,6 +31,9 @@ from app.modules.discovery.open_world.extractors import detect_waf_or_captcha
 logger = structlog.get_logger(__name__)
 
 _BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font", "stylesheet"})
+_DEFAULT_PAGE_CLOSE_TIMEOUT_SECONDS = 2.0
+_DEFAULT_CONTEXT_CLOSE_TIMEOUT_SECONDS = 2.0
+_DEFAULT_BROWSER_CLOSE_TIMEOUT_SECONDS = 3.0
 
 
 class BrowserExtractionError(Exception):
@@ -95,11 +98,17 @@ class BrowserExtractionPool:
         max_concurrency: int | None = None,
         timeout_seconds: float | None = None,
         max_page_bytes: int | None = None,
+        close_timeout_seconds: float = _DEFAULT_BROWSER_CLOSE_TIMEOUT_SECONDS,
         playwright_factory: Callable[[], Any] | None = None,
     ) -> None:
         self._max_concurrency = max_concurrency or settings.open_world_browser_max_concurrency
         self._timeout_seconds = timeout_seconds or settings.open_world_browser_timeout_seconds
         self._max_page_bytes = max_page_bytes or settings.open_world_max_page_bytes
+        self._close_timeout_seconds = close_timeout_seconds
+        self._page_close_timeout_seconds = min(_DEFAULT_PAGE_CLOSE_TIMEOUT_SECONDS, close_timeout_seconds)
+        self._context_close_timeout_seconds = min(
+            _DEFAULT_CONTEXT_CLOSE_TIMEOUT_SECONDS, close_timeout_seconds
+        )
         self._playwright_factory = playwright_factory
         self._pid: int = os.getpid()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -159,14 +168,41 @@ class BrowserExtractionPool:
         return running_loop, self._lock, self._semaphore
 
     async def _close_unlocked(self) -> None:
-        if self._browser is not None:
-            with contextlib.suppress(Exception):
-                await self._browser.close()
-            self._browser = None
-        if self._playwright is not None:
-            with contextlib.suppress(Exception):
-                await self._playwright.stop()
-            self._playwright = None
+        browser = self._browser
+        playwright = self._playwright
+        # Clear handles up front so failed/timed-out teardown never leaves pool falsely healthy.
+        self._browser = None
+        self._playwright = None
+        if browser is not None:
+            try:
+                await asyncio.wait_for(browser.close(), timeout=self._close_timeout_seconds)
+            except TimeoutError:
+                logger.warning(
+                    "playwright_browser_close_timeout",
+                    timeout_seconds=self._close_timeout_seconds,
+                    pid=os.getpid(),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "playwright_browser_close_failed",
+                    error_type=type(exc).__name__,
+                    pid=os.getpid(),
+                )
+        if playwright is not None:
+            try:
+                await asyncio.wait_for(playwright.stop(), timeout=self._close_timeout_seconds)
+            except TimeoutError:
+                logger.warning(
+                    "playwright_driver_stop_timeout",
+                    timeout_seconds=self._close_timeout_seconds,
+                    pid=os.getpid(),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "playwright_driver_stop_failed",
+                    error_type=type(exc).__name__,
+                    pid=os.getpid(),
+                )
 
     async def _ensure_browser(
         self,
@@ -239,14 +275,16 @@ class BrowserExtractionPool:
 
         running_loop, lock, semaphore = self._ensure_loop_primitives()
         async with semaphore:
-            browser = await self._ensure_browser(running_loop, lock)
-            context = await browser.new_context(
-                user_agent=settings.discovery_bot_user_agent,
-                java_script_enabled=True,
-                ignore_https_errors=False,
-            )
-            page = None
+            context: Any = None
+            page: Any = None
+            reset_browser = False
             try:
+                browser = await self._ensure_browser(running_loop, lock)
+                context = await browser.new_context(
+                    user_agent=settings.discovery_bot_user_agent,
+                    java_script_enabled=True,
+                    ignore_https_errors=False,
+                )
                 page = await context.new_page()
 
                 async def _route_guard(route: Any) -> None:
@@ -301,23 +339,46 @@ class BrowserExtractionPool:
                     html=html,
                     elapsed_ms=elapsed_ms,
                 )
+            except SoftTimeLimitExceeded:
+                logger.warning("playwright_soft_time_limit_exceeded", url=url, pid=os.getpid())
+                reset_browser = True
+                raise
             except BrowserExtractionError:
                 raise
             except TimeoutError as exc:
+                if not self._is_browser_connected():
+                    reset_browser = True
                 raise BrowserExtractionError("Browser navigation timed out.", classification="timeout") from exc
             except Exception as exc:
                 msg = str(exc)
                 cls = "timeout" if "timeout" in msg.lower() else "browser_error"
-                if not self._is_browser_connected():
-                    async with lock:
-                        await self._close_unlocked()
+                if context is None or not self._is_browser_connected():
+                    reset_browser = True
                 raise BrowserExtractionError(f"Browser error: {type(exc).__name__}", classification=cls) from exc
             finally:
                 if page is not None:
-                    with contextlib.suppress(Exception):
-                        await page.close()
-                with contextlib.suppress(Exception):
-                    await context.close()
+                    try:
+                        await asyncio.wait_for(page.close(), timeout=self._page_close_timeout_seconds)
+                    except (TimeoutError, Exception) as close_exc:
+                        logger.warning(
+                            "playwright_page_close_failed",
+                            error_type=type(close_exc).__name__,
+                            pid=os.getpid(),
+                        )
+                        reset_browser = True
+                if context is not None:
+                    try:
+                        await asyncio.wait_for(context.close(), timeout=self._context_close_timeout_seconds)
+                    except (TimeoutError, Exception) as close_exc:
+                        logger.warning(
+                            "playwright_context_close_failed",
+                            error_type=type(close_exc).__name__,
+                            pid=os.getpid(),
+                        )
+                        reset_browser = True
+                if reset_browser:
+                    async with lock:
+                        await self._close_unlocked()
 
     async def health_check(self) -> dict[str, Any]:
         installed = False

@@ -18,11 +18,12 @@ def get_redis() -> Redis:
 
 
 async def close_redis() -> None:
-    """Close shared async Redis client on shutdown."""
+    """Close shared async Redis client on shutdown, clearing global ref before awaiting close."""
     global _redis_client
-    if _redis_client is not None:
-        await _redis_client.aclose()
-        _redis_client = None
+    client = _redis_client
+    _redis_client = None
+    if client is not None:
+        await client.aclose()
 
 
 def reset_redis_after_fork() -> None:

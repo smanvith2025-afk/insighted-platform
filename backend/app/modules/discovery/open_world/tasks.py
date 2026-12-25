@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 import structlog
+from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import worker_process_init, worker_process_shutdown
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import (
@@ -48,6 +49,7 @@ from app.modules.discovery.open_world.orchestrator import run_discovery_search
 logger = structlog.get_logger(__name__)
 
 _T = TypeVar("_T")
+_DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 3.0
 
 
 def _create_worker_engine() -> AsyncEngine:
@@ -69,9 +71,11 @@ class WorkerEventLoopRuntime:
         *,
         browser_pool_instance: BrowserExtractionPool | None = None,
         engine_factory: Callable[[], AsyncEngine] | None = None,
+        shutdown_timeout_seconds: float = _DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
     ) -> None:
         self._browser_pool = browser_pool_instance or browser_pool
         self._engine_factory = engine_factory or _create_worker_engine
+        self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._loop: asyncio.AbstractEventLoop | None = None
         self._pid: int | None = None
         self._engine: AsyncEngine | None = None
@@ -107,11 +111,17 @@ class WorkerEventLoopRuntime:
 
     def initialize_worker_process(self) -> asyncio.AbstractEventLoop:
         """Initialize clean worker-process-local event loop on Celery `worker_process_init`."""
-        self.reset_after_fork()
+        current_pid = os.getpid()
+        if self._pid == current_pid and (
+            self._loop is not None or self._engine is not None or self._browser_pool.bound_loop is not None
+        ):
+            self.shutdown()
+        else:
+            self.reset_after_fork()
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._loop = loop
-        self._pid = os.getpid()
+        self._pid = current_pid
         logger.info("owd_worker_loop_initialized", pid=self._pid)
         return loop
 
@@ -171,7 +181,10 @@ class WorkerEventLoopRuntime:
                     logger.warning("owd_worker_redis_close_failed", error_type=type(exc).__name__)
                 if self._engine is not None:
                     try:
-                        await self._engine.dispose()
+                        await asyncio.wait_for(
+                            self._engine.dispose(),
+                            timeout=self._shutdown_timeout_seconds,
+                        )
                     except Exception as exc:
                         logger.warning("owd_worker_engine_dispose_failed", error_type=type(exc).__name__)
 
@@ -181,8 +194,27 @@ class WorkerEventLoopRuntime:
                 for task in pending:
                     task.cancel()
                 if pending:
-                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                loop.run_until_complete(loop.shutdown_asyncgens())
+                    with contextlib.suppress(TimeoutError, Exception):
+                        loop.run_until_complete(
+                            asyncio.wait_for(
+                                asyncio.gather(*pending, return_exceptions=True),
+                                timeout=self._shutdown_timeout_seconds,
+                            )
+                        )
+                with contextlib.suppress(TimeoutError, Exception):
+                    loop.run_until_complete(
+                        asyncio.wait_for(
+                            loop.shutdown_asyncgens(),
+                            timeout=self._shutdown_timeout_seconds,
+                        )
+                    )
+                with contextlib.suppress(TimeoutError, Exception):
+                    loop.run_until_complete(
+                        asyncio.wait_for(
+                            loop.shutdown_default_executor(),
+                            timeout=self._shutdown_timeout_seconds,
+                        )
+                    )
             finally:
                 loop.close()
                 asyncio.set_event_loop(None)
@@ -257,29 +289,45 @@ def extract_candidate_browser(url: str, source_key: str) -> dict[str, Any]:
     """Isolated Playwright render task routed to `discovery_browser` queue."""
 
     async def _exec() -> dict[str, Any]:
+        # Release the PostgreSQL connection immediately after reading source metadata
+        # so the DB pool is never held open across a 30-45s browser render.
         session_factory = worker_runtime.get_session_factory()
         async with session_factory() as db:
             src = (
                 await db.execute(select(DiscoverySource).where(DiscoverySource.source_key == source_key))
             ).scalar_one_or_none()
-            if src is None or src.permission_status != "permitted" or not src.allowed_hosts:
-                return {"status": "access_prohibited", "reason": "source_not_permitted"}
-            try:
-                res = await worker_runtime.browser_pool.fetch_rendered_html(
-                    url,
-                    allowed_hosts=tuple(src.allowed_hosts),
-                )
-                return {
-                    "status": "succeeded",
-                    "final_url": res.final_url,
-                    "status_code": res.status_code,
-                    "elapsed_ms": res.elapsed_ms,
-                    "html_bytes": len(res.html.encode("utf-8")),
-                }
-            except BrowserExtractionError as exc:
-                return {"status": exc.classification, "reason": str(exc)}
+            allowed_hosts = (
+                tuple(src.allowed_hosts)
+                if src is not None and src.permission_status == "permitted" and src.allowed_hosts
+                else ()
+            )
+        if not allowed_hosts:
+            return {"status": "access_prohibited", "reason": "source_not_permitted"}
+        try:
+            res = await worker_runtime.browser_pool.fetch_rendered_html(
+                url,
+                allowed_hosts=allowed_hosts,
+            )
+            return {
+                "status": "succeeded",
+                "final_url": res.final_url,
+                "status_code": res.status_code,
+                "elapsed_ms": res.elapsed_ms,
+                "html_bytes": len(res.html.encode("utf-8")),
+            }
+        except BrowserExtractionError as exc:
+            return {"status": exc.classification, "reason": str(exc)}
 
-    return worker_runtime.run(_exec())
+    try:
+        return worker_runtime.run(_exec())
+    except SoftTimeLimitExceeded:
+        logger.warning(
+            "extract_candidate_browser_soft_timeout",
+            url=url,
+            source_key=source_key,
+            pid=os.getpid(),
+        )
+        raise
 
 
 @celery_app.task(name="app.modules.discovery.open_world.tasks.cleanup_expired_discovery_artifacts")
