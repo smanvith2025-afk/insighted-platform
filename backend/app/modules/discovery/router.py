@@ -195,6 +195,20 @@ admin_data_quality_router = APIRouter(
 )
 
 
+@admin_data_quality_router.get(
+    "/summary",
+    summary="Direct measured data-quality, identity, pricing, and review telemetry (platform_admin only)",
+    dependencies=[Depends(rate_limit_ip("admin_dq_summary", 60, 60, fail_closed_on_outage=True))],
+)
+async def get_data_quality_summary(
+    request: Request,
+    _admin_user: User = Depends(require_roles("platform_admin")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    summary = await service.admin_get_data_quality_summary(db)
+    return _envelope(summary.model_dump(mode="json"), request)
+
+
 @admin_data_quality_router.post(
     "/identity/resolve-candidate",
     status_code=status.HTTP_201_CREATED,

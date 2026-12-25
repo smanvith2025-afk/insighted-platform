@@ -226,3 +226,29 @@ class ResolveConflictRequest(BaseModel):
     resolved_status: Literal["confirmed", "dismissed"]
     resolution_note: str | None = Field(default=None, max_length=500)
     clear_offer_anomaly: bool = False
+
+
+class DataQualitySummaryDTO(BaseModel):
+    measured_at: datetime
+    measurement_basis: str
+    products_total: int
+    products_demo_seed: int
+    products_open_world: int
+    variants_total: int
+    variants_demo_seed: int
+    variants_open_world: int
+    variants_with_model_number: int
+    variants_with_mpn_or_isbn: int
+    variants_with_gtin: int
+    specifications_total: int
+    specifications_verified: int
+    specifications_conflicted: int
+    mappings_by_status: dict[str, int]
+    conflicts_by_status: dict[str, int]
+    conflicts_pending_by_type: dict[str, int]
+    active_offers_total: int
+    active_offers_anomaly_flagged: int
+    active_offers_by_price_state: dict[str, int]
+    reviews_total: int
+    review_assessments_by_label: dict[str, int]
+    student_experiences_total: int

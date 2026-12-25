@@ -46,6 +46,9 @@ export function AppShell() {
             <Link href="/discover" className={navLinkClass("/discover")}>
               Discover
             </Link>
+            <Link href="/compare" className={navLinkClass("/compare")}>
+              Compare
+            </Link>
             <Link href="/budget" className={navLinkClass("/budget")}>
               Budget &amp; EMI
             </Link>
@@ -82,6 +85,16 @@ export function AppShell() {
                 <Link href="/admin/verifications" className={navLinkClass("/admin/verifications")}>
                   Verifications
                 </Link>
+                {user?.role === "platform_admin" && (
+                  <>
+                    <Link href="/admin/providers" className={navLinkClass("/admin/providers")}>
+                      Providers
+                    </Link>
+                    <Link href="/admin/data-quality" className={navLinkClass("/admin/data-quality")}>
+                      Data Quality
+                    </Link>
+                  </>
+                )}
               </>
             )}
           </div>

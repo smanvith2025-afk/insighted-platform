@@ -13,16 +13,21 @@ import { PriceHistoryChart } from "@/components/pricing/price-history-chart";
 import { StatusBadge } from "@/components/status-badge";
 import {
   addWatchlistItem,
+  auditReviewText,
   compareVariantOffers,
   createPriceAlert,
   getProductDetail,
   getVariantPriceHistory,
+  getVariantReviews,
   listVariantOffers,
   submitCommunityOfferReport,
+  submitStudentExperience,
   type ComparisonResponse,
   type OfferDTO,
   type PriceHistoryResponse,
   type ProductDetail,
+  type ReviewAuthenticityAudit,
+  type VariantReviewsSummary,
 } from "@/lib/discovery-pricing-api";
 import { formatINR } from "@/lib/format";
 
@@ -52,6 +57,16 @@ export default function ProductDetailPage() {
   const [comparison, setComparison] = useState<ComparisonResponse | null>(null);
   const [historyRange, setHistoryRange] = useState<"30d" | "90d" | "180d" | "all">("90d");
   const [history, setHistory] = useState<PriceHistoryResponse | null>(null);
+  const [reviewsSummary, setReviewsSummary] = useState<VariantReviewsSummary | null>(null);
+
+  const [auditBody, setAuditBody] = useState("");
+  const [auditResult, setAuditResult] = useState<ReviewAuthenticityAudit | null>(null);
+  const [expMonths, setExpMonths] = useState("6");
+  const [expCondition, setExpCondition] = useState("Good working condition");
+  const [expEndorse, setExpEndorse] = useState<"recommended" | "conditional" | "avoid">("recommended");
+  const [expPros, setExpPros] = useState("");
+  const [expCons, setExpCons] = useState("");
+  const [showExpForm, setShowExpForm] = useState(false);
 
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -61,7 +76,7 @@ export default function ProductDetailPage() {
   const [reportSeller, setReportSeller] = useState("");
   const [reportUrl, setReportUrl] = useState("");
   const [reportPrice, setReportPrice] = useState("");
-  const [reportTax, setReportTax] = useState<"inclusive" | "exclusive" | "unknown">("unknown");
+  const [reportTax, setReportTax] = useState<"included" | "excluded" | "unknown">("unknown");
   const [showReportForm, setShowReportForm] = useState(false);
 
   useEffect(() => {
@@ -79,17 +94,19 @@ export default function ProductDetailPage() {
 
   const loadVariantData = useCallback(async () => {
     if (!selectedVariantId) return;
-    const [offersRes, cmpRes, histRes] = await Promise.allSettled([
+    const [offersRes, cmpRes, histRes, revRes] = await Promise.allSettled([
       listVariantOffers(selectedVariantId, includeStale),
       compareVariantOffers(selectedVariantId, {
         budgetCapInr: budgetCapInr.trim() || undefined,
         includeStale,
       }),
       getVariantPriceHistory(selectedVariantId, historyRange),
+      getVariantReviews(selectedVariantId),
     ]);
     if (offersRes.status === "fulfilled") setOffers(offersRes.value.data);
     if (cmpRes.status === "fulfilled") setComparison(cmpRes.value.data);
     if (histRes.status === "fulfilled") setHistory(histRes.value.data);
+    if (revRes.status === "fulfilled") setReviewsSummary(revRes.value.data);
   }, [selectedVariantId, includeStale, budgetCapInr, historyRange]);
 
   useEffect(() => {
@@ -228,11 +245,19 @@ export default function ProductDetailPage() {
         )}
 
         {activeVariant && (
-          <div className="mt-3 flex flex-wrap gap-4 border-t border-[#232b3b] pt-3 font-mono text-[11px] text-[#98a4b8]">
-            <span>Model: {activeVariant.model_number ?? "Unspecified"}</span>
-            <span>MPN/ISBN: {activeVariant.mpn_or_isbn ?? "Unspecified"}</span>
-            <span>Region: {activeVariant.region_code}</span>
-            <span>Fingerprint: {activeVariant.sku_fingerprint.slice(0, 12)}</span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-4 border-t border-[#232b3b] pt-3 font-mono text-[11px] text-[#98a4b8]">
+            <div className="flex flex-wrap gap-4">
+              <span>Model: {activeVariant.model_number ?? "Unspecified"}</span>
+              <span>MPN/ISBN: {activeVariant.mpn_or_isbn ?? "Unspecified"}</span>
+              <span>Region: {activeVariant.region_code}</span>
+              <span>Fingerprint: {activeVariant.sku_fingerprint.slice(0, 12)}</span>
+            </div>
+            <Link
+              href={`/compare?ids=${encodeURIComponent(activeVariant.id)}`}
+              className="font-sans text-xs font-medium text-[#38bdf8] hover:underline"
+            >
+              Compare variant →
+            </Link>
           </div>
         )}
       </section>
@@ -345,8 +370,8 @@ export default function ProductDetailPage() {
                 className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
               >
                 <option value="unknown">Tax unknown</option>
-                <option value="inclusive">Tax inclusive</option>
-                <option value="exclusive">Tax exclusive</option>
+                <option value="included">Tax included</option>
+                <option value="excluded">Tax excluded</option>
               </select>
               <button
                 type="submit"
@@ -560,6 +585,178 @@ export default function ProductDetailPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </section>
+      )}
+
+      {activeVariant && (
+        <section className="space-y-4 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#e6ecf5]">
+                Reviews, Durability &amp; Authenticity Audit
+              </h2>
+              <p className="text-xs text-[#98a4b8]">
+                {reviewsSummary?.trust_notice ??
+                  "Verified student experiences and transparent review-text checks."}
+              </p>
+            </div>
+            {user && (
+              <button
+                type="button"
+                onClick={() => setShowExpForm((s) => !s)}
+                className="rounded-md border border-[#38bdf8]/50 bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[#38bdf8]"
+              >
+                {showExpForm ? "Cancel" : "Share student experience"}
+              </button>
+            )}
+          </div>
+
+          {reviewsSummary && (
+            <div className="flex flex-wrap gap-3 text-xs text-[#98a4b8]">
+              <StatusBadge label={`Reviews: ${reviewsSummary.review_count}`} tone="neutral" />
+              <StatusBadge
+                label={`Student reports: ${reviewsSummary.student_experience_count}`}
+                tone={reviewsSummary.student_experience_count > 0 ? "ok" : "neutral"}
+              />
+              {reviewsSummary.average_months_owned && (
+                <StatusBadge
+                  label={`Avg owned: ${reviewsSummary.average_months_owned} mo`}
+                  tone="neutral"
+                />
+              )}
+            </div>
+          )}
+
+          {showExpForm && user && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setActionMsg(null);
+                setActionErr(null);
+                try {
+                  await submitStudentExperience(activeVariant.id, {
+                    months_owned: Number(expMonths),
+                    condition_now: expCondition,
+                    failure_occurred: false,
+                    endorsement_type: expEndorse,
+                    pros: expPros || null,
+                    cons: expCons || null,
+                  });
+                  setActionMsg("Verified student experience submitted.");
+                  setShowExpForm(false);
+                  setExpPros("");
+                  setExpCons("");
+                  void loadVariantData();
+                } catch (err) {
+                  setActionErr(
+                    err instanceof Error ? err.message : "Could not submit student experience.",
+                  );
+                }
+              }}
+              className="grid gap-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4 sm:grid-cols-3"
+            >
+              <input
+                type="number"
+                min="0"
+                max="120"
+                required
+                value={expMonths}
+                onChange={(e) => setExpMonths(e.target.value)}
+                placeholder="Months owned"
+                className="rounded-md border border-[#232b3b] bg-[#121721] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+              />
+              <input
+                required
+                minLength={2}
+                value={expCondition}
+                onChange={(e) => setExpCondition(e.target.value)}
+                placeholder="Condition now"
+                className="rounded-md border border-[#232b3b] bg-[#121721] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+              />
+              <select
+                value={expEndorse}
+                onChange={(e) => setExpEndorse(e.target.value as typeof expEndorse)}
+                className="rounded-md border border-[#232b3b] bg-[#121721] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+              >
+                <option value="recommended">Recommended</option>
+                <option value="conditional">Conditional</option>
+                <option value="avoid">Avoid</option>
+              </select>
+              <input
+                value={expPros}
+                onChange={(e) => setExpPros(e.target.value)}
+                placeholder="Pros (optional)"
+                className="rounded-md border border-[#232b3b] bg-[#121721] px-2.5 py-1.5 text-xs text-[#e6ecf5] sm:col-span-1"
+              />
+              <input
+                value={expCons}
+                onChange={(e) => setExpCons(e.target.value)}
+                placeholder="Cons / tradeoffs (optional)"
+                className="rounded-md border border-[#232b3b] bg-[#121721] px-2.5 py-1.5 text-xs text-[#e6ecf5] sm:col-span-1"
+              />
+              <button
+                type="submit"
+                className="rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#0b0e14]"
+              >
+                Submit experience
+              </button>
+            </form>
+          )}
+
+          <div className="space-y-2 border-t border-[#232b3b] pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#98a4b8]">
+              Paste-to-Audit Review Checker (Heuristic Advisory)
+            </h3>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <textarea
+                rows={2}
+                value={auditBody}
+                onChange={(e) => setAuditBody(e.target.value)}
+                placeholder="Paste any external review text to check for technical specificity vs hype phrasing…"
+                className="flex-1 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!auditBody.trim()) return;
+                  try {
+                    const res = await auditReviewText({ body: auditBody });
+                    setAuditResult(res.data);
+                  } catch (err) {
+                    setActionErr(err instanceof Error ? err.message : "Review audit failed.");
+                  }
+                }}
+                className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14]"
+              >
+                Audit text
+              </button>
+            </div>
+            {auditResult && (
+              <div className="space-y-2 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge
+                    label={auditResult.label.replace(/_/g, " ")}
+                    tone={
+                      auditResult.label === "likely_genuine"
+                        ? "ok"
+                        : auditResult.label === "suspicious"
+                          ? "error"
+                          : "warn"
+                    }
+                  />
+                  <span className="font-mono text-[11px] text-[#98a4b8]">
+                    Confidence: {auditResult.confidence} · {auditResult.model_version}
+                  </span>
+                </div>
+                <ul className="list-disc space-y-0.5 pl-5 text-[11px] text-[#98a4b8]">
+                  {auditResult.drivers.map((d, i) => (
+                    <li key={i}>{d.detail}</li>
+                  ))}
+                </ul>
+                <p className="text-[10px] text-[#98a4b8]">{auditResult.disclaimer}</p>
+              </div>
+            )}
           </div>
         </section>
       )}

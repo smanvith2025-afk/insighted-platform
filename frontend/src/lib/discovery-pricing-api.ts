@@ -218,7 +218,7 @@ export interface OfferDTO {
   shipping_unknown: boolean;
   platform_fee_inr: string;
   other_charges_inr: string;
-  tax_status: "inclusive" | "exclusive" | "unknown";
+  tax_status: "included" | "excluded" | "unknown";
   base_known_cost_inr: string;
   comparable_total_inr: string | null;
   item_condition: "new" | "refurbished" | "used";
@@ -241,7 +241,7 @@ export interface WinnerExplanation {
   seller_name: string;
   comparable_total_inr: string | null;
   base_known_cost_inr: string;
-  tax_status: "inclusive" | "exclusive" | "unknown";
+  tax_status: "included" | "excluded" | "unknown";
   shipping_unknown: boolean;
   evidence_coverage_pct: number;
   score_int: number | null;
@@ -289,7 +289,7 @@ export interface PricePoint {
   amount_inr: string;
   shipping_charge_inr: string | null;
   other_charges_inr: string;
-  tax_status: "inclusive" | "exclusive" | "unknown";
+  tax_status: "included" | "excluded" | "unknown";
   availability: string;
   price_state: string;
   freshness_tier: string;
@@ -327,9 +327,9 @@ export interface CommunityOfferReportPayload {
   observed_price_inr: string;
   mrp_inr?: string;
   shipping_charge_inr?: string;
-  tax_status: "inclusive" | "exclusive" | "unknown";
+  tax_status: "included" | "excluded" | "unknown";
   item_condition: "new" | "refurbished" | "used";
-  availability: "in_stock" | "limited_stock" | "out_of_stock" | "preorder";
+  availability: "in_stock" | "limited_stock" | "out_of_stock";
   note?: string;
 }
 
@@ -695,5 +695,366 @@ export async function markAllNotificationsRead(): Promise<Envelope<{ marked_read
   return requestJson("/api/v1/notifications/read-all", {
     method: "POST",
     auth: true,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4D Completion: Spec Compare, Admin Providers, Data Quality & S5 Reviews
+// ---------------------------------------------------------------------------
+
+export interface CompareSpecValue {
+  variant_id: string;
+  display_value: string;
+  is_verified: boolean;
+  source_type: string | null;
+}
+
+export interface CompareSpecRow {
+  attr_key: string;
+  label: string;
+  unit: string | null;
+  values: CompareSpecValue[];
+  all_equal: boolean;
+}
+
+export interface CompareSpecsVariantMeta {
+  id: string;
+  product_id: string;
+  product_slug?: string;
+  product_title: string;
+  brand_name: string | null;
+  variant_label: string;
+  model_number: string | null;
+  mpn_or_isbn: string | null;
+  region_code: string;
+  sku_fingerprint: string;
+  is_demo_seed: boolean;
+}
+
+export interface CompareSpecsResponse {
+  variants: CompareSpecsVariantMeta[];
+  attribute_rows: CompareSpecRow[];
+  unverified_warnings: string[];
+}
+
+export interface DiscoverySourceDTO {
+  id?: string;
+  source_key: string;
+  display_name: string;
+  source_category: string;
+  permission_status: string;
+  activation_status: string;
+  allowed_hosts: string[];
+  notes?: string | null;
+}
+
+export interface DiscoveryCoverageDTO {
+  canonical_products_total: number;
+  canonical_products_demo_seed: number;
+  canonical_products_open_world: number;
+  canonical_variants_total: number;
+  canonical_variants_open_world: number;
+  quarantined_candidates: number;
+  sources_by_activation_status: Record<string, number>;
+  open_world_brand_coverage: Record<string, number>;
+  active_offer_price_tiers_inr: Record<string, number>;
+  observability_metrics: Record<string, unknown>;
+}
+
+export interface ProviderConfigAdmin {
+  id: string;
+  provider_key: string;
+  display_name: string;
+  provider_tier: string;
+  source_type: string;
+  is_enabled: boolean;
+  requires_paid_approval: boolean;
+  credentials_env_prefix: string | null;
+  credentials_configured: boolean;
+  base_url: string | null;
+  allowed_hosts: string[];
+  rpm_limit: number | null;
+  rpm_used: number;
+  daily_quota_limit: number | null;
+  daily_quota_cap: number | null;
+  daily_quota_used: number;
+  live_ttl_minutes: number;
+  sync_interval_minutes: number | null;
+  circuit_state: string;
+  circuit_opened_at: string | null;
+  last_success_at: string | null;
+  last_error_at: string | null;
+  last_error_code: string | null;
+  updated_at: string;
+}
+
+export interface ProviderSyncRun {
+  id: string;
+  provider_key: string;
+  trigger_type: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+  requests_made: number;
+  items_fetched: number;
+  items_exact_matched: number;
+  items_quarantined: number;
+  items_rejected: number;
+  offers_updated: number;
+  conflicts_logged: number;
+  error_summary: string | null;
+}
+
+export interface DataQualitySummary {
+  measured_at: string;
+  measurement_basis: string;
+  products_total: number;
+  products_demo_seed: number;
+  products_open_world: number;
+  variants_total: number;
+  variants_demo_seed: number;
+  variants_open_world: number;
+  variants_with_model_number: number;
+  variants_with_mpn_or_isbn: number;
+  variants_with_gtin: number;
+  specifications_total: number;
+  specifications_verified: number;
+  specifications_conflicted: number;
+  mappings_by_status: Record<string, number>;
+  conflicts_by_status: Record<string, number>;
+  conflicts_pending_by_type: Record<string, number>;
+  active_offers_total: number;
+  active_offers_anomaly_flagged: number;
+  active_offers_by_price_state: Record<string, number>;
+  reviews_total: number;
+  review_assessments_by_label: Record<string, number>;
+  student_experiences_total: number;
+}
+
+export interface SellerProductMappingItem {
+  id: string;
+  provider_key: string;
+  seller_name: string;
+  external_item_id: string;
+  match_status: string;
+  match_confidence: string | null;
+  raw_title: string;
+  review_notes: string | null;
+  last_seen_at: string;
+}
+
+export interface OfferConflictItem {
+  id: string;
+  variant_id: string;
+  offer_id: string | null;
+  conflict_type: string;
+  delta_pct: string | null;
+  resolution_rule: string;
+  resolved_status: string;
+  detected_at: string;
+}
+
+export interface AuthenticityDriver {
+  feature: string;
+  impact: "positive" | "negative" | "neutral";
+  detail: string;
+}
+
+export interface ReviewAuthenticityAudit {
+  label: "likely_genuine" | "suspicious" | "insufficient_evidence";
+  confidence: string;
+  model_version: string;
+  drivers: AuthenticityDriver[];
+  disclaimer: string;
+  assessed_at: string;
+}
+
+export interface StudentExperienceItem {
+  id: string;
+  variant_id: string;
+  semester_used: number | null;
+  months_owned: number;
+  condition_now: string;
+  failure_occurred: boolean;
+  failure_component: string | null;
+  endorsement_type: "recommended" | "conditional" | "avoid";
+  pros: string | null;
+  cons: string | null;
+  created_at: string;
+}
+
+export interface ReviewItem {
+  id: string;
+  source_type: string;
+  base_trust_weight: string;
+  rating: number;
+  title: string | null;
+  body: string;
+  verified_purchase: boolean;
+  reviewed_at: string;
+  assessment_label: "likely_genuine" | "suspicious" | "insufficient_evidence" | null;
+  assessment_confidence: string | null;
+  assessment_disclaimer: string | null;
+}
+
+export interface VariantReviewsSummary {
+  variant_id: string;
+  review_count: number;
+  student_experience_count: number;
+  endorsement_counts: Record<string, number>;
+  failure_reports_count: number;
+  average_months_owned: string | null;
+  reviews: ReviewItem[];
+  student_experiences: StudentExperienceItem[];
+  brand_reliability: {
+    brand_id: string;
+    category_id: string;
+    sample_size: number;
+    reliability_band: string;
+    failure_rate_ci: Record<string, unknown>;
+    updated_at: string;
+  } | null;
+  trust_notice: string;
+}
+
+export async function compareVariantSpecs(
+  ids: string[],
+  diffOnly = false,
+): Promise<Envelope<CompareSpecsResponse>> {
+  const qs = new URLSearchParams({ ids: ids.join(","), diff_only: String(diffOnly) });
+  return requestJson(`/api/v1/variants/compare-specs?${qs.toString()}`);
+}
+
+export async function listDiscoverySources(params: {
+  category?: string;
+  activation_status?: string;
+  permission_status?: string;
+} = {}): Promise<Envelope<DiscoverySourceDTO[]>> {
+  const qs = new URLSearchParams({ page_size: "100" });
+  if (params.category) qs.set("category", params.category);
+  if (params.activation_status) qs.set("activation_status", params.activation_status);
+  if (params.permission_status) qs.set("permission_status", params.permission_status);
+  return requestJson(`/api/v1/discovery/sources?${qs.toString()}`);
+}
+
+export async function getDiscoveryCoverage(): Promise<Envelope<DiscoveryCoverageDTO>> {
+  return requestJson("/api/v1/discovery/coverage");
+}
+
+export async function adminListProviders(params: {
+  provider_tier?: string;
+  is_enabled?: boolean;
+} = {}): Promise<Envelope<ProviderConfigAdmin[]>> {
+  const qs = new URLSearchParams();
+  if (params.provider_tier) qs.set("provider_tier", params.provider_tier);
+  if (params.is_enabled !== undefined) qs.set("is_enabled", String(params.is_enabled));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson(`/api/v1/admin/providers${suffix}`, { auth: true });
+}
+
+export async function adminUpdateProvider(
+  providerKey: string,
+  payload: {
+    is_enabled?: boolean;
+    reset_circuit_breaker?: boolean;
+  },
+): Promise<Envelope<ProviderConfigAdmin>> {
+  return requestJson(`/api/v1/admin/providers/${encodeURIComponent(providerKey)}`, {
+    method: "PATCH",
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function adminListSyncRuns(
+  providerKey?: string,
+): Promise<Envelope<ProviderSyncRun[]>> {
+  const qs = new URLSearchParams({ page_size: "25" });
+  if (providerKey) qs.set("provider_key", providerKey);
+  return requestJson(`/api/v1/admin/providers/sync-runs?${qs.toString()}`, { auth: true });
+}
+
+export async function adminGetDataQualitySummary(): Promise<Envelope<DataQualitySummary>> {
+  return requestJson("/api/v1/admin/data-quality/summary", { auth: true });
+}
+
+export async function adminListQuarantine(params: {
+  match_status?: string;
+  provider_key?: string;
+} = {}): Promise<Envelope<SellerProductMappingItem[]>> {
+  const qs = new URLSearchParams({ page_size: "25" });
+  if (params.match_status) qs.set("match_status", params.match_status);
+  if (params.provider_key) qs.set("provider_key", params.provider_key);
+  return requestJson(`/api/v1/admin/data-quality/quarantine?${qs.toString()}`, { auth: true });
+}
+
+export async function adminResolveQuarantine(
+  mappingId: string,
+  payload: { action: "reject"; review_notes?: string },
+): Promise<Envelope<SellerProductMappingItem>> {
+  return requestJson(`/api/v1/admin/data-quality/quarantine/${encodeURIComponent(mappingId)}/resolve`, {
+    method: "POST",
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function adminListConflicts(params: {
+  conflict_type?: string;
+  resolved_status?: string;
+} = {}): Promise<Envelope<OfferConflictItem[]>> {
+  const qs = new URLSearchParams({ page_size: "25" });
+  if (params.conflict_type) qs.set("conflict_type", params.conflict_type);
+  if (params.resolved_status) qs.set("resolved_status", params.resolved_status);
+  return requestJson(`/api/v1/admin/data-quality/conflicts?${qs.toString()}`, { auth: true });
+}
+
+export async function adminResolveConflict(
+  conflictId: string,
+  payload: { resolved_status: "confirmed" | "dismissed"; resolution_note?: string },
+): Promise<Envelope<OfferConflictItem>> {
+  return requestJson(`/api/v1/admin/data-quality/conflicts/${encodeURIComponent(conflictId)}/resolve`, {
+    method: "POST",
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function getVariantReviews(
+  variantId: string,
+): Promise<Envelope<VariantReviewsSummary>> {
+  return requestJson(`/api/v1/reviews/variants/${encodeURIComponent(variantId)}`);
+}
+
+export async function submitStudentExperience(
+  variantId: string,
+  payload: {
+    months_owned: number;
+    condition_now: string;
+    failure_occurred: boolean;
+    failure_component?: string | null;
+    endorsement_type: "recommended" | "conditional" | "avoid";
+    semester_used?: number | null;
+    pros?: string | null;
+    cons?: string | null;
+  },
+): Promise<Envelope<StudentExperienceItem>> {
+  return requestJson(`/api/v1/reviews/variants/${encodeURIComponent(variantId)}/experiences`, {
+    method: "POST",
+    body: payload,
+    auth: true,
+  });
+}
+
+export async function auditReviewText(payload: {
+  title?: string;
+  body: string;
+  rating?: number;
+  verified_purchase?: boolean;
+}): Promise<Envelope<ReviewAuthenticityAudit>> {
+  return requestJson("/api/v1/reviews/audit-text", {
+    method: "POST",
+    body: payload,
   });
 }

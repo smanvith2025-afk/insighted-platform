@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,7 @@ from app.modules.discovery.schemas import (
     CompareSpecRowDTO,
     CompareSpecsResponseDTO,
     CompareSpecValueDTO,
+    DataQualitySummaryDTO,
     OfferConflictLogDTO,
     ParsedFilterEchoDTO,
     ProductDetailDTO,
@@ -1101,4 +1102,160 @@ async def admin_resolve_conflict(
         resolved_by_id=conflict.resolved_by_id,
         resolved_at=conflict.resolved_at,
         detected_at=conflict.detected_at,
+    )
+
+
+async def admin_get_data_quality_summary(db: AsyncSession) -> DataQualitySummaryDTO:
+    """Return directly measured PostgreSQL data-quality, identity, pricing, and review metrics."""
+    from app.modules.discovery.models import Product
+    from app.modules.pricing.models import Offer
+    from app.modules.reviews.models import (
+        Review,
+        ReviewAuthenticityAssessment,
+        StudentExperience,
+    )
+    from app.modules.specifications.models import ProductSpecification
+
+    products_total = int((await db.execute(select(func.count(Product.id)))).scalar_one())
+    products_demo = int(
+        (await db.execute(select(func.count(Product.id)).where(Product.is_demo_seed.is_(True)))).scalar_one()
+    )
+    variants_total = int((await db.execute(select(func.count(ProductVariant.id)))).scalar_one())
+    variants_demo = int(
+        (
+            await db.execute(
+                select(func.count(ProductVariant.id)).where(ProductVariant.is_demo_seed.is_(True))
+            )
+        ).scalar_one()
+    )
+    variants_with_model = int(
+        (
+            await db.execute(
+                select(func.count(ProductVariant.id)).where(ProductVariant.model_number.is_not(None))
+            )
+        ).scalar_one()
+    )
+    variants_with_mpn = int(
+        (
+            await db.execute(
+                select(func.count(ProductVariant.id)).where(ProductVariant.mpn_or_isbn.is_not(None))
+            )
+        ).scalar_one()
+    )
+    variants_with_gtin = int(
+        (
+            await db.execute(
+                select(func.count(ProductVariant.id)).where(ProductVariant.gtin.is_not(None))
+            )
+        ).scalar_one()
+    )
+
+    specs_total = int((await db.execute(select(func.count(ProductSpecification.id)))).scalar_one())
+    specs_verified = int(
+        (
+            await db.execute(
+                select(func.count(ProductSpecification.id)).where(
+                    ProductSpecification.is_verified.is_(True)
+                )
+            )
+        ).scalar_one()
+    )
+    specs_conflicted = int(
+        (
+            await db.execute(
+                select(func.count(ProductSpecification.id)).where(
+                    ProductSpecification.has_spec_conflict.is_(True)
+                )
+            )
+        ).scalar_one()
+    )
+
+    map_rows = (
+        await db.execute(
+            select(SellerProductMapping.match_status, func.count(SellerProductMapping.id)).group_by(
+                SellerProductMapping.match_status
+            )
+        )
+    ).all()
+    mappings_by_status = {str(k): int(v) for k, v in map_rows}
+
+    conflict_rows = (
+        await db.execute(
+            select(OfferConflictLog.resolved_status, func.count(OfferConflictLog.id)).group_by(
+                OfferConflictLog.resolved_status
+            )
+        )
+    ).all()
+    conflicts_by_status = {str(k): int(v) for k, v in conflict_rows}
+
+    pending_type_rows = (
+        await db.execute(
+            select(OfferConflictLog.conflict_type, func.count(OfferConflictLog.id))
+            .where(OfferConflictLog.resolved_status == "pending")
+            .group_by(OfferConflictLog.conflict_type)
+        )
+    ).all()
+    conflicts_pending_by_type = {str(k): int(v) for k, v in pending_type_rows}
+
+    active_offers_total = int(
+        (await db.execute(select(func.count(Offer.id)).where(Offer.is_active.is_(True)))).scalar_one()
+    )
+    active_offers_anomaly = int(
+        (
+            await db.execute(
+                select(func.count(Offer.id)).where(
+                    Offer.is_active.is_(True), Offer.anomaly_flagged.is_(True)
+                )
+            )
+        ).scalar_one()
+    )
+    offer_state_rows = (
+        await db.execute(
+            select(Offer.price_state, func.count(Offer.id))
+            .where(Offer.is_active.is_(True))
+            .group_by(Offer.price_state)
+        )
+    ).all()
+    active_offers_by_price_state = {str(k): int(v) for k, v in offer_state_rows}
+
+    reviews_total = int((await db.execute(select(func.count(Review.id)))).scalar_one())
+    auth_rows = (
+        await db.execute(
+            select(
+                ReviewAuthenticityAssessment.label,
+                func.count(ReviewAuthenticityAssessment.id),
+            ).group_by(ReviewAuthenticityAssessment.label)
+        )
+    ).all()
+    review_assessments_by_label = {str(k): int(v) for k, v in auth_rows}
+
+    experiences_total = int((await db.execute(select(func.count(StudentExperience.id)))).scalar_one())
+
+    return DataQualitySummaryDTO(
+        measured_at=datetime.now(UTC),
+        measurement_basis=(
+            "Direct PostgreSQL aggregate counts measured at request time; no estimated market "
+            "coverage percentages or synthetic quality scores are generated."
+        ),
+        products_total=products_total,
+        products_demo_seed=products_demo,
+        products_open_world=products_total - products_demo,
+        variants_total=variants_total,
+        variants_demo_seed=variants_demo,
+        variants_open_world=variants_total - variants_demo,
+        variants_with_model_number=variants_with_model,
+        variants_with_mpn_or_isbn=variants_with_mpn,
+        variants_with_gtin=variants_with_gtin,
+        specifications_total=specs_total,
+        specifications_verified=specs_verified,
+        specifications_conflicted=specs_conflicted,
+        mappings_by_status=mappings_by_status,
+        conflicts_by_status=conflicts_by_status,
+        conflicts_pending_by_type=conflicts_pending_by_type,
+        active_offers_total=active_offers_total,
+        active_offers_anomaly_flagged=active_offers_anomaly,
+        active_offers_by_price_state=active_offers_by_price_state,
+        reviews_total=reviews_total,
+        review_assessments_by_label=review_assessments_by_label,
+        student_experiences_total=experiences_total,
     )
