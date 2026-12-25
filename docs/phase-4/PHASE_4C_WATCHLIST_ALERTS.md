@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Watchlists, Price Alerts & Notifications
 
-**Document Status**: Implemented (Phase 4C-E) — Awaiting Independent Read-Only Audit  
+**Document Status**: Implemented & Remediated (`CE-01`–`CE-04`) — Awaiting Independent Read-Only Re-Audit  
 **Date**: `2026-12-25`  
 **Implementation**: `backend/app/modules/budget/watchlist.py` (`S10`), `backend/app/modules/notifications/{schemas,price_alerts,repository,service,tasks,router}.py` (`S12`), DPDP 5-table purge in `backend/app/modules/auth_profiles/service.py` (`S1`), Beat task `s12-evaluate-price-alerts-30m` in `backend/app/core/celery_app.py`  
 **Database Migration**: None — reuses `#55 student_watchlists`, `#42 price_alerts`, `#43 notifications`, `#32 budgets`, `#33 shopping_lists` @ `20261224_0006` (`58` application tables)  
@@ -73,3 +73,9 @@ sequenceDiagram
 - **Zero External API Calls**: `evaluate_price_alerts` is 100% pure DB SQL over already-verified `offers`. It consumes **zero** Digi-Key/Mouser/Element14 quota.
 - **Worker Crash / Retries**: `SKIP LOCKED` prevents concurrent worker double-fires. Email failures log a sanitized warning without rolling back the committed in-app notification.
 - **User Opt-In**: `channel_email` defaults to `false`; students must explicitly opt in.
+- **Remediated Guarantees (`CE-01`–`CE-04`)**:
+  - `CE-01`: Watchlist offer enrichment reuses `is_fx_fresh_for_offer()` (`currency == "INR"`, finite positive FX rate, `<= 72h` age, `<= +5m` future skew).
+  - `CE-02`: Subsequent alert triggers require strictly lower `eval_price_inr < last_triggered_price_inr` regardless of seller/`offer_id` changes.
+  - `CE-03`: Per-user alert caps enforce both `25` active and `100` total alerts (active + inactive) under the `price_alert_cap` advisory lock; `GET /api/v1/price-alerts` supports `is_active`, `variant_id`, `page`, and `page_size` (`1..50`).
+  - `CE-04`: `evaluate_all_due_price_alerts()` persists a wrap-around Redis cursor (`cursor:price_alerts:after_id`, TTL `24h`, in-process fallback on Redis outage) and isolates per-alert errors inside `db.begin_nested()` savepoints while propagating DB-wide operational errors for Celery retry.
+- **Deferred LOW Observations (Retained Untouched)**: `CE-05a` (email outbox/idempotency ledger), `CE-05b` (explicit `null` no-op on non-nullable alert PATCH fields), `CE-05c` (same-alert reactivation race at cap `24`), `CE-05d` (same-offer `A → B → A` suppression). `R-19` remains **HIGH**.

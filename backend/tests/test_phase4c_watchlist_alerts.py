@@ -7,13 +7,14 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from celery.exceptions import Retry, SoftTimeLimitExceeded
 from httpx import AsyncClient
 from redis.exceptions import ConnectionError as RedisConnectionError
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, insert, or_, select
 from sqlalchemy.exc import OperationalError
 
 from app.core import rate_limit
@@ -22,17 +23,19 @@ from app.core.config import settings
 from app.core.database import async_session_factory
 from app.core.email import InMemoryEmailProvider, set_email_provider_override
 from app.core.ids import new_uuid7
-from app.core.redis import close_redis
+from app.core.redis import close_redis, get_redis
 from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.budget.models import Budget, ShoppingList, ShoppingListItem, StudentWatchlist
-from app.modules.budget.watchlist import WATCHLIST_MAX_ITEMS
+from app.modules.budget.watchlist import WATCHLIST_MAX_ITEMS, _select_best_watchlist_offer
 from app.modules.discovery.models import Product, ProductCategory, ProductVariant
 from app.modules.notifications import service as notif_service
 from app.modules.notifications.models import Notification, PriceAlert
 from app.modules.notifications.price_alerts import (
     MAX_ACTIVE_ALERTS_PER_USER,
+    MAX_TOTAL_ALERTS_PER_USER,
     evaluate_alert_against_offers,
+    is_fx_fresh_for_offer,
     validate_drop_pct_threshold,
 )
 from app.modules.notifications.tasks import evaluate_price_alerts
@@ -1123,4 +1126,677 @@ async def test_dpdp_erasure_purges_all_5_personal_tables_preserves_shared_data(
                 "purged_shopping_lists": 1,
             }
     finally:
+        await _cleanup_all([uid], fx)
+
+
+# ---------------------------------------------------------------------------
+# 6. Targeted Remediation Regression Tests (CE-01 through CE-04)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_ce01_watchlist_fx_and_currency_validation(client: AsyncClient) -> None:
+    now = datetime.now(UTC)
+
+    def _wl_row(
+        *,
+        currency: str = "INR",
+        price: str = "1000.00",
+        native_currency: str | None = None,
+        fx_rate: Decimal | None = None,
+        fx_obs: datetime | None = None,
+    ) -> Any:
+        off = SimpleNamespace(
+            id=new_uuid7(),
+            variant_id=new_uuid7(),
+            current_price=Decimal(price),
+            shipping_charge=Decimal("0.00"),
+            platform_fee=Decimal("0.00"),
+            other_charges=Decimal("0.00"),
+            currency=currency,
+            native_currency=native_currency,
+            fx_rate_to_inr=fx_rate,
+            fx_observed_at=fx_obs,
+            availability="in_stock",
+            last_verified_at=now - timedelta(minutes=2),
+            expires_at=now + timedelta(days=10),
+            item_condition="new",
+            tax_status="included",
+            is_active=True,
+            anomaly_flagged=False,
+        )
+        return (off, SimpleNamespace(name="Sel"), SimpleNamespace(source_type="official_api"), None)
+
+    # Unit matrix
+    r_inr = _wl_row()
+    r_usd_fresh = _wl_row(
+        native_currency="USD", fx_rate=Decimal("83.500000"), fx_obs=now - timedelta(hours=1)
+    )
+    r_usd_stale = _wl_row(
+        native_currency="USD", fx_rate=Decimal("83.500000"), fx_obs=now - timedelta(hours=73)
+    )
+    r_usd_nofx = _wl_row(native_currency="USD", fx_rate=None, fx_obs=None)
+    r_usd_zero = _wl_row(
+        native_currency="USD", fx_rate=Decimal("0.000000"), fx_obs=now - timedelta(hours=1)
+    )
+    r_usd_neg = _wl_row(
+        native_currency="USD", fx_rate=Decimal("-83.500000"), fx_obs=now - timedelta(hours=1)
+    )
+    r_usd_nan = _wl_row(
+        native_currency="USD", fx_rate=Decimal("NaN"), fx_obs=now - timedelta(hours=1)
+    )
+    r_usd_future = _wl_row(
+        native_currency="USD", fx_rate=Decimal("83.500000"), fx_obs=now + timedelta(minutes=10)
+    )
+    r_non_inr_curr = _wl_row(currency="USD", price="10.00")
+
+    assert is_fx_fresh_for_offer(r_inr[0], now) is True
+    assert is_fx_fresh_for_offer(r_usd_fresh[0], now) is True
+    for bad in (r_usd_stale, r_usd_nofx, r_usd_zero, r_usd_neg, r_usd_nan, r_usd_future, r_non_inr_curr):
+        assert is_fx_fresh_for_offer(bad[0], now) is False
+        assert _select_best_watchlist_offer([bad], ref_now=now) is None
+
+    assert _select_best_watchlist_offer([r_inr], ref_now=now) is not None
+    assert _select_best_watchlist_offer([r_usd_fresh], ref_now=now) is not None
+
+    # HTTP integration: under_target_only excludes stale-FX and non-INR offers
+    uid, tok, _, _ = await _mk_user(client, "ce01-u")
+    hdr = {"Authorization": f"Bearer {tok}"}
+    fx = await _seed_catalog_fixture(num_variants=3)
+    v_valid_usd, v_stale_usd, v_raw_usd = fx["var_ids"]
+    try:
+        async with async_session_factory() as session:
+            o_valid = _mk_offer(
+                variant_id=v_valid_usd,
+                seller_id=fx["seller_id"],
+                provenance_id=fx["prov_off_id"],
+                price="835.00",
+                shipping="0.00",
+                native_currency="USD",
+                fx_rate_to_inr="83.500000",
+                fx_age_hours=2,
+                now=now,
+            )
+            o_stale = _mk_offer(
+                variant_id=v_stale_usd,
+                seller_id=fx["seller_id"],
+                provenance_id=fx["prov_off_id"],
+                price="500.00",
+                shipping="0.00",
+                native_currency="USD",
+                fx_rate_to_inr="83.500000",
+                fx_age_hours=73,
+                now=now,
+            )
+            o_raw_usd = _mk_offer(
+                variant_id=v_raw_usd,
+                seller_id=fx["seller_id"],
+                provenance_id=fx["prov_off_id"],
+                price="10.00",
+                shipping="0.00",
+                now=now,
+            )
+            o_raw_usd.currency = "USD"
+            session.add_all([o_valid, o_stale, o_raw_usd])
+            await session.commit()
+
+        for vid in (v_valid_usd, v_stale_usd, v_raw_usd):
+            r = await client.post(
+                "/api/v1/watchlist",
+                headers=hdr,
+                json={"variant_id": str(vid), "target_budget_inr": "1000.00"},
+            )
+            assert r.status_code == 201, r.text
+
+        r_all = await client.get("/api/v1/watchlist", headers=hdr)
+        by_vid = {item["variant_id"]: item for item in r_all.json()["data"]}
+        assert by_vid[str(v_valid_usd)]["comparable_total_inr"] == "835.00"
+        assert by_vid[str(v_valid_usd)]["target_delta_inr"] == "-165.00"
+        assert by_vid[str(v_stale_usd)]["comparable_total_inr"] is None
+        assert by_vid[str(v_stale_usd)]["target_delta_inr"] is None
+        assert by_vid[str(v_raw_usd)]["comparable_total_inr"] is None
+        assert by_vid[str(v_raw_usd)]["target_delta_inr"] is None
+
+        r_under = await client.get(
+            "/api/v1/watchlist", headers=hdr, params={"under_target_only": "true"}
+        )
+        assert [i["variant_id"] for i in r_under.json()["data"]] == [str(v_valid_usd)]
+    finally:
+        await _cleanup_all([uid], fx)
+
+
+@pytest.mark.asyncio
+async def test_ce02_strict_lower_price_novelty_across_sellers(client: AsyncClient) -> None:
+    now = datetime.now(UTC)
+    vid = new_uuid7()
+    off1_id, off2_id = new_uuid7(), new_uuid7()
+
+    def _row(oid: uuid.UUID, price: str, seller: str, *, minutes_ago: int = 2) -> Any:
+        return (
+            SimpleNamespace(
+                id=oid,
+                variant_id=vid,
+                current_price=Decimal(price),
+                shipping_charge=Decimal("0.00"),
+                platform_fee=Decimal("0.00"),
+                other_charges=Decimal("0.00"),
+                currency="INR",
+                native_currency=None,
+                fx_rate_to_inr=None,
+                fx_observed_at=None,
+                availability="in_stock",
+                last_verified_at=now - timedelta(minutes=minutes_ago),
+                expires_at=now + timedelta(days=10),
+                item_condition="new",
+                tax_status="included",
+                is_active=True,
+                anomaly_flagged=False,
+            ),
+            SimpleNamespace(name=seller),
+            SimpleNamespace(source_type="official_api"),
+            None,
+        )
+
+    # First trigger on target_price alert
+    alert = PriceAlert(
+        id=new_uuid7(),
+        user_id=new_uuid7(),
+        variant_id=vid,
+        item_condition="new",
+        target_price_inr=Decimal("1000.00"),
+        cooldown_hours=6,
+        is_active=True,
+    )
+    d1 = evaluate_alert_against_offers(
+        alert, [_row(off1_id, "800.00", "SellerA")], product_title="Calc", variant_label="V", ref_now=now
+    )
+    assert d1 is not None and d1.candidate.eval_price_inr == Decimal("800.00")
+
+    # Simulate persisted trigger state after cooldown elapsed
+    alert.last_triggered_at = now - timedelta(hours=7)
+    alert.last_triggered_price_inr = Decimal("800.00")
+    alert.last_triggered_offer_id = off1_id
+
+    # Different seller, HIGHER price (950 > 800) -> suppressed!
+    assert (
+        evaluate_alert_against_offers(
+            alert,
+            [_row(off2_id, "950.00", "SellerB")],
+            product_title="Calc",
+            variant_label="V",
+            ref_now=now,
+        )
+        is None
+    )
+    # Different seller, IDENTICAL price (800 == 800) -> suppressed!
+    assert (
+        evaluate_alert_against_offers(
+            alert,
+            [_row(off2_id, "800.00", "SellerB")],
+            product_title="Calc",
+            variant_label="V",
+            ref_now=now,
+        )
+        is None
+    )
+    # Different seller, LOWER price (750 < 800) -> fires!
+    d_lower_alt = evaluate_alert_against_offers(
+        alert,
+        [_row(off2_id, "750.00", "SellerB")],
+        product_title="Calc",
+        variant_label="V",
+        ref_now=now,
+    )
+    assert d_lower_alt is not None and d_lower_alt.candidate.eval_price_inr == Decimal("750.00")
+
+    # Same seller, LOWER price (700 < 750) after cooldown -> fires!
+    alert.last_triggered_price_inr = Decimal("750.00")
+    alert.last_triggered_offer_id = off2_id
+    d_lower_same = evaluate_alert_against_offers(
+        alert,
+        [_row(off2_id, "700.00", "SellerB")],
+        product_title="Calc",
+        variant_label="V",
+        ref_now=now,
+    )
+    assert d_lower_same is not None and d_lower_same.candidate.eval_price_inr == Decimal("700.00")
+
+    # Cooldown NOT elapsed suppresses even lower price
+    alert.last_triggered_at = now - timedelta(hours=2)
+    assert (
+        evaluate_alert_against_offers(
+            alert,
+            [_row(off2_id, "600.00", "SellerB")],
+            product_title="Calc",
+            variant_label="V",
+            ref_now=now,
+        )
+        is None
+    )
+
+    # Identical strict rule for drop_pct_threshold alerts
+    drop_alert = PriceAlert(
+        id=new_uuid7(),
+        user_id=new_uuid7(),
+        variant_id=vid,
+        item_condition="new",
+        drop_pct_threshold=Decimal("10.00"),
+        baseline_price_inr=Decimal("1000.00"),
+        cooldown_hours=6,
+        last_triggered_at=now - timedelta(hours=7),
+        last_triggered_price_inr=Decimal("850.00"),
+        last_triggered_offer_id=off1_id,
+        is_active=True,
+    )
+    assert (
+        evaluate_alert_against_offers(
+            drop_alert,
+            [_row(off2_id, "880.00", "SellerB")],
+            product_title="Calc",
+            variant_label="V",
+            ref_now=now,
+        )
+        is None
+    )
+    assert (
+        evaluate_alert_against_offers(
+            drop_alert,
+            [_row(off2_id, "850.00", "SellerB")],
+            product_title="Calc",
+            variant_label="V",
+            ref_now=now,
+        )
+        is None
+    )
+    d_drop_lower = evaluate_alert_against_offers(
+        drop_alert,
+        [_row(off2_id, "840.00", "SellerB")],
+        product_title="Calc",
+        variant_label="V",
+        ref_now=now,
+    )
+    assert d_drop_lower is not None and d_drop_lower.candidate.eval_price_inr == Decimal("840.00")
+
+    # End-to-end repeated Celery evaluation & concurrent workers produce strictly 1 notification
+    uid, _, _, _ = await _mk_user(client, "ce02-e2e")
+    fx = await _seed_catalog_fixture(num_variants=1)
+    v_db = fx["var_ids"][0]
+    try:
+        async with async_session_factory() as session:
+            o1 = _mk_offer(
+                variant_id=v_db,
+                seller_id=fx["seller_id"],
+                provenance_id=fx["prov_off_id"],
+                price="800.00",
+                shipping="0.00",
+                now=now,
+            )
+            o2 = _mk_offer(
+                variant_id=v_db,
+                seller_id=fx["seller_id"],
+                provenance_id=fx["prov_off_id"],
+                price="900.00",
+                shipping="0.00",
+                now=now,
+            )
+            al = PriceAlert(
+                id=new_uuid7(),
+                user_id=uid,
+                variant_id=v_db,
+                item_condition="new",
+                target_price_inr=Decimal("1000.00"),
+                cooldown_hours=6,
+                channel_in_app=True,
+                channel_email=False,
+                is_active=True,
+            )
+            session.add_all([o1, o2, al])
+            await session.commit()
+
+        async def _run_batch() -> dict[str, Any]:
+            async with async_session_factory() as s:
+                return await notif_service.evaluate_due_price_alerts_batch(s, batch_size=50, now=now)
+
+        w1, w2 = await asyncio.gather(_run_batch(), _run_batch())
+        assert w1["notifications_created"] + w2["notifications_created"] == 1
+
+        # Remove o1 so only higher-priced alternate offer o2 remains after cooldown
+        async with async_session_factory() as session:
+            await session.execute(delete(Offer).where(Offer.id == o1.id))
+            await session.commit()
+        r_after = await notif_service.evaluate_all_due_price_alerts(now=now + timedelta(hours=7))
+        assert r_after["triggered"] == 0
+    finally:
+        await get_redis().delete(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY)
+        notif_service.reset_sweep_cursor_fallback()
+        await _cleanup_all([uid], fx)
+
+
+@pytest.mark.asyncio
+async def test_ce03_total_alert_cap_100_and_paginated_filtered_listing(
+    client: AsyncClient,
+) -> None:
+    uid_a, tok_a, _, _ = await _mk_user(client, "ce03-a")
+    uid_b, tok_b, _, _ = await _mk_user(client, "ce03-b")
+    hdr_a = {"Authorization": f"Bearer {tok_a}"}
+    hdr_b = {"Authorization": f"Bearer {tok_b}"}
+    fx = await _seed_catalog_fixture(num_variants=2)
+    v1, v2 = fx["var_ids"]
+    try:
+        # Pre-seed 24 active + 75 inactive = 99 total alerts for User A
+        inact_ids: list[uuid.UUID] = []
+        async with async_session_factory() as session:
+            rows: list[PriceAlert] = []
+            for idx in range(MAX_ACTIVE_ALERTS_PER_USER - 1):
+                rows.append(
+                    PriceAlert(
+                        id=new_uuid7(),
+                        user_id=uid_a,
+                        variant_id=v1 if idx % 2 == 0 else v2,
+                        target_price_inr=Decimal("1000.00"),
+                        is_active=True,
+                    )
+                )
+            for _ in range(MAX_TOTAL_ALERTS_PER_USER - MAX_ACTIVE_ALERTS_PER_USER):
+                aid = new_uuid7()
+                inact_ids.append(aid)
+                rows.append(
+                    PriceAlert(
+                        id=aid,
+                        user_id=uid_a,
+                        variant_id=v1,
+                        target_price_inr=Decimal("900.00"),
+                        is_active=False,
+                    )
+                )
+            session.add_all(rows)
+            await session.commit()
+
+        # Concurrent reactivation at active boundary 24 -> strictly 1 succeeds, active == 25!
+        async def _reactivate(aid: uuid.UUID) -> int:
+            r = await client.patch(
+                f"/api/v1/price-alerts/{aid}", headers=hdr_a, json={"is_active": True}
+            )
+            return r.status_code
+
+        re_statuses = await asyncio.gather(*[_reactivate(aid) for aid in inact_ids[:4]])
+        assert sorted(re_statuses) == [200, 409, 409, 409]
+
+        # Concurrent inactive creation at total boundary 99 -> strictly 1 succeeds, total == 100!
+        async def _create_inactive() -> int:
+            r = await client.post(
+                "/api/v1/price-alerts",
+                headers=hdr_a,
+                json={
+                    "variant_id": str(v2),
+                    "target_price_inr": "800.00",
+                    "is_active": False,
+                },
+            )
+            return r.status_code
+
+        cr_statuses = await asyncio.gather(*[_create_inactive() for _ in range(4)])
+        assert sorted(cr_statuses) == [201, 409, 409, 409]
+
+        # Further active or inactive creation at 100 total -> 409
+        assert (
+            await client.post(
+                "/api/v1/price-alerts",
+                headers=hdr_a,
+                json={"variant_id": str(v1), "target_price_inr": "700.00", "is_active": False},
+            )
+        ).status_code == 409
+        assert (
+            await client.post(
+                "/api/v1/price-alerts",
+                headers=hdr_a,
+                json={"variant_id": str(v1), "target_price_inr": "700.00", "is_active": True},
+            )
+        ).status_code == 409
+
+        # Pagination boundaries & filters
+        assert (
+            await client.get("/api/v1/price-alerts", headers=hdr_a, params={"page_size": 51})
+        ).status_code == 422
+        assert (
+            await client.get("/api/v1/price-alerts", headers=hdr_a, params={"page": 0})
+        ).status_code == 422
+
+        r_p1 = await client.get(
+            "/api/v1/price-alerts", headers=hdr_a, params={"page": 1, "page_size": 30}
+        )
+        assert r_p1.status_code == 200
+        assert len(r_p1.json()["data"]) == 30
+        assert r_p1.json()["meta"]["total"] == 100
+        assert r_p1.json()["meta"]["total_pages"] == 4
+
+        r_p4 = await client.get(
+            "/api/v1/price-alerts", headers=hdr_a, params={"page": 4, "page_size": 30}
+        )
+        assert len(r_p4.json()["data"]) == 10
+
+        r_active = await client.get(
+            "/api/v1/price-alerts", headers=hdr_a, params={"is_active": "true", "page_size": 50}
+        )
+        assert r_active.json()["meta"]["total"] == MAX_ACTIVE_ALERTS_PER_USER
+        assert len(r_active.json()["data"]) == MAX_ACTIVE_ALERTS_PER_USER
+
+        r_v2 = await client.get(
+            "/api/v1/price-alerts", headers=hdr_a, params={"variant_id": str(v2), "page_size": 50}
+        )
+        assert r_v2.json()["meta"]["total"] == 13  # 12 active even-odd + 1 newly created inactive
+        assert all(i["variant_id"] == str(v2) for i in r_v2.json()["data"])
+
+        # IDOR: User B sees 0 alerts and total == 0
+        r_b = await client.get("/api/v1/price-alerts", headers=hdr_b)
+        assert r_b.status_code == 200 and r_b.json()["data"] == []
+        assert r_b.json()["meta"]["total"] == 0
+    finally:
+        await _cleanup_all([uid_a, uid_b], fx)
+
+
+@pytest.mark.asyncio
+async def test_ce04_resumable_sweep_cursor_and_failure_isolation(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid, _, _, _ = await _mk_user(client, "ce04-u")
+    fx = await _seed_catalog_fixture(num_variants=2)
+    v_trigger, v_idle = fx["var_ids"]
+    now = datetime.now(UTC)
+    redis = get_redis()
+    await redis.delete(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY)
+    notif_service.reset_sweep_cursor_fallback()
+    try:
+        async with async_session_factory() as session:
+            session.add(
+                _mk_offer(
+                    variant_id=v_trigger,
+                    seller_id=fx["seller_id"],
+                    provenance_id=fx["prov_off_id"],
+                    price="500.00",
+                    shipping="0.00",
+                    now=now,
+                )
+            )
+            # 1. >10,000 due alerts: 10,004 idle + 1 trailing triggering alert (#10,005)!
+            #    Wait: UUIDv7 embeds monotonic timestamps, so we insert idle rows first and trigger row last.
+            idle_rows = [
+                {
+                    "id": new_uuid7(),
+                    "user_id": uid,
+                    "variant_id": v_idle,
+                    "target_price_inr": Decimal("100.00"),
+                    "item_condition": "new",
+                    "cooldown_hours": 24,
+                    "channel_in_app": True,
+                    "channel_email": False,
+                    "trigger_count": 0,
+                    "is_active": True,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                for _ in range(10004)
+            ]
+            await session.execute(insert(PriceAlert), idle_rows)
+            tail_alert = PriceAlert(
+                id=new_uuid7(),
+                user_id=uid,
+                variant_id=v_trigger,
+                target_price_inr=Decimal("600.00"),
+                item_condition="new",
+                cooldown_hours=24,
+                channel_in_app=True,
+                channel_email=False,
+                is_active=True,
+            )
+            session.add(tail_alert)
+            await session.commit()
+
+        # Tick 1: default 50 * 200 = 10,000 cap reached, cursor saved in Redis, tail alert NOT yet reached
+        t1 = await notif_service.evaluate_all_due_price_alerts(batch_size=200, max_batches=50, now=now)
+        assert t1["status"] == "batch_cap_reached"
+        assert t1["scanned"] == 10000
+        assert t1["triggered"] == 0
+        assert t1["next_cursor"] is not None
+        assert await redis.get(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY) == t1["next_cursor"]
+
+        # Tick 2: resumes past #10,000, scans final 5 alerts, fires tail_alert (#10,005), clears cursor!
+        t2 = await notif_service.evaluate_all_due_price_alerts(batch_size=200, max_batches=50, now=now)
+        assert t2["status"] == "completed"
+        assert t2["scanned"] == 5
+        assert t2["triggered"] == 1
+        assert t2["notifications_created"] == 1
+        assert t2["next_cursor"] is None
+        assert await redis.get(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY) is None
+
+        # Trim back to 5 alerts for wrap-around, deleted-cursor, Redis-outage, and error-isolation checks
+        async with async_session_factory() as session:
+            await session.execute(delete(PriceAlert).where(PriceAlert.user_id == uid))
+            await session.execute(delete(Notification).where(Notification.user_id == uid))
+            small_alerts = [
+                PriceAlert(
+                    id=new_uuid7(),
+                    user_id=uid,
+                    variant_id=v_trigger,
+                    target_price_inr=Decimal("600.00"),
+                    cooldown_hours=24,
+                    is_active=True,
+                )
+                for _ in range(2)
+            ]
+            # 3 idle + 2 triggering at the tail (with deleted-cursor target test)
+            idle_small = [
+                PriceAlert(
+                    id=new_uuid7(),
+                    user_id=uid,
+                    variant_id=v_idle,
+                    target_price_inr=Decimal("100.00"),
+                    cooldown_hours=24,
+                    is_active=True,
+                )
+                for _ in range(3)
+            ]
+            session.add_all(idle_small + small_alerts)
+            await session.commit()
+
+        # Deleted cursor target beyond the end -> wraps around cleanly to start and completes
+        high_deleted_cursor = uuid.UUID("ffffffff-ffff-7fff-bfff-ffffffffffff")
+        await redis.set(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY, str(high_deleted_cursor))
+        tw = await notif_service.evaluate_all_due_price_alerts(batch_size=10, max_batches=2, now=now)
+        assert tw["status"] == "completed"
+        assert tw["wrapped"] is True
+        assert tw["scanned"] == 5
+        assert tw["triggered"] == 2
+        assert await redis.get(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY) is None
+
+        # Redis outage fallback continues advancing across ticks cleanly without crashing
+        class _DownRedis:
+            async def get(self, *_a: Any, **_kw: Any) -> Any:
+                raise RedisConnectionError("redis down")
+
+            async def set(self, *_a: Any, **_kw: Any) -> Any:
+                raise RedisConnectionError("redis down")
+
+            async def delete(self, *_a: Any, **_kw: Any) -> Any:
+                raise RedisConnectionError("redis down")
+
+        async with async_session_factory() as session:
+            await session.execute(delete(Notification).where(Notification.user_id == uid))
+            await session.execute(delete(PriceAlert).where(PriceAlert.user_id == uid))
+            a_err = PriceAlert(
+                id=new_uuid7(),
+                user_id=uid,
+                variant_id=v_trigger,
+                target_price_inr=Decimal("600.00"),
+                cooldown_hours=24,
+                is_active=True,
+            )
+            a_good = PriceAlert(
+                id=new_uuid7(),
+                user_id=uid,
+                variant_id=v_trigger,
+                target_price_inr=Decimal("600.00"),
+                cooldown_hours=24,
+                is_active=True,
+            )
+            session.add_all([a_err, a_good])
+            await session.commit()
+
+        notif_service.reset_sweep_cursor_fallback()
+        with monkeypatch.context() as mp:
+            mp.setattr(notif_service, "get_redis", lambda: _DownRedis())
+            r_ro = await notif_service.evaluate_all_due_price_alerts(
+                batch_size=1, max_batches=1, now=now
+            )
+            assert r_ro["status"] == "batch_cap_reached" and r_ro["scanned"] == 1
+            r_ro2 = await notif_service.evaluate_all_due_price_alerts(
+                batch_size=1, max_batches=1, now=now
+            )
+            assert r_ro2["status"] == "batch_cap_reached" and r_ro2["scanned"] == 1
+
+        # Reset alerts & test isolated per-alert RuntimeError does NOT block sibling alert
+        async with async_session_factory() as session:
+            await session.execute(delete(Notification).where(Notification.user_id == uid))
+            for aid in (a_err.id, a_good.id):
+                row = await session.get(PriceAlert, aid)
+                assert row is not None
+                row.last_triggered_at = None
+                row.last_triggered_price_inr = None
+                row.last_triggered_offer_id = None
+                row.trigger_count = 0
+            await session.commit()
+
+        real_eval = notif_service.evaluate_alert_against_offers
+
+        def _flaky_eval(alert: PriceAlert, *args: Any, **kwargs: Any) -> Any:
+            if alert.id == a_err.id:
+                raise RuntimeError("isolated bug on one alert")
+            return real_eval(alert, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(notif_service, "evaluate_alert_against_offers", _flaky_eval)
+            async with async_session_factory() as session:
+                iso_res = await notif_service.evaluate_due_price_alerts_batch(
+                    session, batch_size=10, now=now
+                )
+        assert iso_res["scanned"] == 2
+        assert iso_res["failed"] == 1
+        assert iso_res["triggered"] == 1
+        assert iso_res["notifications_created"] == 1
+
+        # Genuine DB-wide OperationalError propagates out (never silently swallowed)
+        def _db_down(*_args: Any, **_kwargs: Any) -> Any:
+            raise OperationalError("SELECT 1", {}, Exception("db down"))
+
+        with monkeypatch.context() as mp:
+            mp.setattr(notif_service, "evaluate_alert_against_offers", _db_down)
+            async with async_session_factory() as session:
+                with pytest.raises(OperationalError):
+                    await notif_service.evaluate_due_price_alerts_batch(
+                        session, batch_size=10, now=now
+                    )
+    finally:
+        await redis.delete(notif_service.PRICE_ALERT_SWEEP_CURSOR_KEY)
+        notif_service.reset_sweep_cursor_fallback()
         await _cleanup_all([uid], fx)
