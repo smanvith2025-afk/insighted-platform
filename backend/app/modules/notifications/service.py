@@ -469,7 +469,10 @@ async def mark_all_notifications_read(
     return ReadAllNotificationsResponseDTO(marked_read=marked)
 
 
-async def _dispatch_alert_emails(pending_emails: list[EmailMessage], alert_ids: list[uuid.UUID]) -> tuple[int, int]:
+async def _dispatch_alert_emails(
+    pending_emails: list[EmailMessage],
+    alert_ids: list[uuid.UUID],
+) -> tuple[int, int]:
     sent = 0
     failed = 0
     if not pending_emails:

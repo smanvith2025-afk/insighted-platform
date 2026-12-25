@@ -67,12 +67,9 @@ def validate_drop_pct_threshold(raw: Decimal) -> Decimal:
             f"drop_pct_threshold must be between {MIN_DROP_PCT} and {MAX_DROP_PCT}."
         )
     try:
-        quantized = checked.quantize(_QUANT_2DP, rounding=ROUND_HALF_UP)
+        return checked.quantize(_QUANT_2DP, rounding=ROUND_HALF_UP)
     except (InvalidOperation, Overflow) as exc:
         raise ValueError(f"Invalid drop_pct_threshold: {exc}") from exc
-    if quantized == Decimal("0.00"):
-        return Decimal("0.00")
-    return quantized
 
 
 @dataclass(frozen=True)
