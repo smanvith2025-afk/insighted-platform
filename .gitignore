@@ -35,3 +35,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Raw ML training datasets (keep out of Git)
+backend/ml/data/
