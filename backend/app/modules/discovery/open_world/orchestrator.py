@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,12 +12,12 @@ from decimal import Decimal
 from typing import Any
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import new_uuid7
 from app.core.redis import get_redis
-from app.modules.discovery.models import Brand, Product, ProductVariant
+from app.modules.discovery.models import Brand, Product, ProductCategory, ProductVariant
 from app.modules.discovery.open_world.identity_and_evidence import resolve_and_verify_candidate
 from app.modules.discovery.open_world.integrator import format_canonical_card, integrate_candidate
 from app.modules.discovery.open_world.models import DiscoveryCandidate, DiscoveryJob, DiscoverySource
@@ -95,15 +96,295 @@ class CoverageAssessment:
         }
 
 
+_DESCRIPTOR_STOP = frozenset(
+    {
+        "show", "me", "find", "give", "best", "good", "great", "nice", "need", "want", "looking",
+        "for", "with", "and", "or", "the", "that", "which", "oriented", "friendly", "under", "below",
+        "above", "over", "budget", "laptop", "laptops", "notebook", "notebooks", "lakh", "lakhs",
+        "lac", "lacs", "rupees", "inr", "india", "indian", "light", "weight", "lightweight",
+        "display", "screen", "programming", "coding", "gaming", "student", "students", "oled",
+        "battery", "life", "long", "quiet", "cool", "powerful", "performance", "video", "editing",
+        "simulations", "simulation", "upgradeable", "upgradable", "portable", "thin", "slim",
+    }
+)
+
+_GAMING_FAMILIES = (
+    "rog", "zephyrus", "strix", "tuf", "legion", "loq", "victus",
+    "omen", "g15", "alienware", "predator", "nitro", "katana", "cyborg", "stealth",
+)
+_LIGHTWEIGHT_FAMILIES = (
+    "air", "slim", "g14", "zenbook", "xps 13", "xps 14", "gram", "swift",
+    "pavilion", "inspiron 14", "probook", "latitude", "thinkpad e14",
+    "thinkpad p14s", "thinkpad x1", "macbook pro 14", "13-inch", "14-inch", '14"',
+)
+_DISPLAY_FAMILIES = (
+    "oled", "macbook", "zephyrus", "zenbook", "proart", "xps",
+    "spectre", "yoga pro", "galaxy book", "p14s",
+)
+_PROGRAMMING_FAMILIES = (
+    "thinkpad", "macbook", "probook", "latitude", "inspiron", "zephyrus",
+    "ideapad", "vivobook", "loq", "p14s", "pavilion",
+)
+_WORKSTATION_FAMILIES = (
+    "workstation", "p14s", "p16", "precision", "zbook", "zephyrus",
+    "macbook pro", "loq", "g15", "legion", "proart",
+)
+
+
+def _fmt_inr(val: Decimal) -> str:
+    """Format an INR amount using Indian digit grouping (e.g., 200000 -> ₹2,00,000)."""
+    n = int(val)
+    sign = "-" if n < 0 else ""
+    s = str(abs(n))
+    if len(s) <= 3:
+        return f"{sign}₹{s}"
+    last3 = s[-3:]
+    rest = s[:-3]
+    groups: list[str] = []
+    while len(rest) > 2:
+        groups.append(rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.append(rest)
+    groups.reverse()
+    return f"{sign}₹{','.join(groups)},{last3}"
+
+
+def _has_term(text: str, terms: tuple[str, ...]) -> bool:
+    return any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text) for t in terms)
+
+
+def _build_budget_resolution(intent: DiscoveryIntent) -> dict[str, Any]:
+    applied_max = intent.budget_max_inr
+    q_max = intent.query_budget_max_inr
+    has_conflict = bool(
+        intent.budget_source == "explicit_input"
+        and q_max is not None
+        and applied_max is not None
+        and q_max != applied_max
+    )
+    if has_conflict and applied_max is not None and q_max is not None:
+        explanation = (
+            f"Using your budget input ({_fmt_inr(applied_max)}) instead of the "
+            f"{_fmt_inr(q_max)} mentioned in your search text."
+        )
+    elif intent.budget_source == "explicit_input" and applied_max is not None:
+        explanation = f"Filtering known prices up to {_fmt_inr(applied_max)}. Unpriced items stay visible."
+    elif intent.budget_source == "query_extracted" and applied_max is not None:
+        explanation = (
+            f"Detected budget cap of {_fmt_inr(applied_max)} from your search. "
+            "Unpriced items stay visible so you do not miss good matches."
+        )
+    else:
+        explanation = "No budget limit applied — showing matches across all price points."
+    return {
+        "applied_max_inr": str(applied_max) if applied_max is not None else None,
+        "applied_min_inr": str(intent.budget_min_inr) if intent.budget_min_inr is not None else None,
+        "query_extracted_max_inr": str(q_max) if q_max is not None else None,
+        "source": intent.budget_source,
+        "conflict": has_conflict,
+        "explanation": explanation,
+    }
+
+
+def _score_and_annotate_card(
+    card: dict[str, Any],
+    intent: DiscoveryIntent,
+    *,
+    is_exact_sku: bool,
+) -> tuple[dict[str, Any], float, float, float]:
+    """Return (annotated_card, relevance_score, perf_score, portability_score)."""
+    title = str(card.get("title") or "")
+    brand = str(card.get("brand") or "")
+    var_label = str(card.get("variant_label") or "")
+    model = str(card.get("model_number") or "")
+    hay = f"{title} {brand} {var_label} {model}".lower()
+    spec_text = " ".join(
+        f"{s.get('attr_key', '')} {s.get('value_text') or s.get('value_numeric') or ''}"
+        for s in (card.get("specifications") or [])
+    ).lower()
+    combined = f"{hay} {spec_text}"
+
+    score = 1.0
+    perf = 1.0
+    port = 1.0
+    reasons: list[str] = []
+    tradeoffs: list[str] = []
+
+    if is_exact_sku:
+        score += 10.0
+        reasons.append("Exact model/SKU match")
+    if intent.brand and brand.lower() == intent.brand.lower():
+        score += 2.0
+        reasons.append(f"Matches brand preference ({brand})")
+    if intent.product_family and intent.product_family in hay:
+        score += 3.5
+        reasons.append(f"Matches {intent.product_family.title()} product line")
+
+    is_gaming_line = _has_term(hay, _GAMING_FAMILIES)
+    is_light_line = _has_term(hay, _LIGHTWEIGHT_FAMILIES)
+    is_display_line = _has_term(hay, _DISPLAY_FAMILIES)
+    is_prog_line = _has_term(hay, _PROGRAMMING_FAMILIES)
+    is_ws_line = _has_term(hay, _WORKSTATION_FAMILIES)
+    has_16gb = "16gb" in combined or "32gb" in combined or "64gb" in combined
+    has_8gb = "8gb" in combined and not has_16gb
+    is_mac = "macbook" in hay or "apple" in brand.lower()
+
+    if is_gaming_line or is_ws_line:
+        perf += 3.0
+    if has_16gb:
+        perf += 1.0
+    if is_light_line:
+        port += 3.0
+    elif is_gaming_line and "g14" not in hay:
+        port -= 1.0
+
+    feats = set(intent.feature_preferences)
+    uses = set(intent.use_cases)
+
+    if "gaming_graphics" in feats or "gaming" in uses:
+        if is_gaming_line or "rtx" in combined or "gpu" in combined:
+            score += 3.0
+            reasons.append("Performance/gaming-oriented laptop line")
+        elif is_mac:
+            score -= 0.4
+            tradeoffs.append("macOS has limited native support for many PC games")
+        else:
+            tradeoffs.append("Not marketed as a dedicated gaming laptop — check GPU specs")
+
+    if "programming" in feats or "coding" in uses:
+        if is_prog_line:
+            score += 2.0
+            reasons.append("Well-suited family for coding & dev multitasking")
+        if has_16gb:
+            score += 1.2
+            reasons.append("16GB+ memory configuration listed")
+        elif has_8gb:
+            score -= 0.5
+            tradeoffs.append("8GB RAM configuration can feel tight for Docker/IDEs")
+
+    if "lightweight" in feats or "ultrabook" in uses:
+        if is_light_line:
+            score += 2.5
+            reasons.append("Compact/portable form factor (13–14\" or slim line)")
+        elif is_gaming_line:
+            tradeoffs.append("Gaming-class chassis is typically heavier than ultrabooks")
+
+    if "good_display" in feats or "creator" in uses or "video_editing" in feats:
+        if is_display_line:
+            score += 2.0
+            reasons.append("Series known for higher-tier display options — verify panel spec")
+        if "oled" in combined:
+            score += 2.0
+            reasons.append("OLED panel listed for deep contrast")
+
+    if "ai_ml" in feats or "ml_ai" in uses or "cad_3d" in uses:
+        if is_gaming_line or is_ws_line:
+            score += 2.2
+            reasons.append("Higher-tier compute/workstation class for heavy workloads")
+        if is_mac and "cad_3d" in uses:
+            tradeoffs.append("Windows-only CAD tools (e.g., SOLIDWORKS) require Windows hardware")
+
+    if "powerful_performance" in feats and (is_ws_line or is_gaming_line or has_16gb):
+        score += 1.5
+
+    if "long_battery" in feats and is_light_line:
+        score += 1.5
+        reasons.append("Ultrabook/portable line typically prioritizes battery efficiency")
+
+    # Query-specific GPU / spec token check (honest disclosure if unverified!)
+    req_gpu = str(intent.required_specs.get("gpu") or "").lower()
+    if req_gpu:
+        if req_gpu in combined:
+            score += 4.0
+            reasons.append(f"Listed with {req_gpu.upper()}")
+        elif is_gaming_line or is_ws_line:
+            tradeoffs.append(f"{req_gpu.upper()} not yet verified for this catalogue configuration")
+
+    price_str = card.get("price_inr")
+    if price_str is not None:
+        if intent.budget_max_inr is not None and Decimal(price_str) <= intent.budget_max_inr:
+            score += 1.5
+            reasons.append(f"Within {_fmt_inr(intent.budget_max_inr)} budget")
+    else:
+        tradeoffs.append("Live retail price currently unavailable — verify current seller pricing")
+
+    if not card.get("specifications"):
+        tradeoffs.append("Detailed hardware specs not yet verified in evidence")
+
+    if not reasons:
+        reasons.append("Matches your selected product category")
+
+    dedup_reasons = list(dict.fromkeys(reasons))[:3]
+    dedup_tradeoffs = list(dict.fromkeys(tradeoffs))[:2]
+    enriched = {
+        **card,
+        "match_score": round(score, 2),
+        "match_reasons": dedup_reasons,
+        "tradeoffs": dedup_tradeoffs,
+        "_perf_score": perf,
+        "_port_score": port,
+    }
+    return enriched, score, perf, port
+
+
+def _sort_unified_cards(cards: list[dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
+    def _clean(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for c in items:
+            cp = dict(c)
+            cp.pop("_perf_score", None)
+            cp.pop("_port_score", None)
+            out.append(cp)
+        return out
+
+    if sort_by == "price_asc":
+        ordered = sorted(
+            cards,
+            key=lambda c: (
+                0 if c.get("price_inr") is not None else 1,
+                Decimal(c["price_inr"]) if c.get("price_inr") is not None else Decimal("999999999"),
+                -float(c.get("match_score") or 0),
+            ),
+        )
+    elif sort_by == "performance":
+        ordered = sorted(
+            cards,
+            key=lambda c: (
+                -float(c.get("_perf_score") or 0),
+                -float(c.get("match_score") or 0),
+                str(c.get("title")),
+            ),
+        )
+    elif sort_by == "portability":
+        ordered = sorted(
+            cards,
+            key=lambda c: (
+                -float(c.get("_port_score") or 0),
+                -float(c.get("match_score") or 0),
+                str(c.get("title")),
+            ),
+        )
+    else:
+        ordered = sorted(
+            cards,
+            key=lambda c: (-float(c.get("match_score") or 0), str(c.get("title") or "")),
+        )
+    return _clean(ordered)
+
+
 async def find_local_matches(
     db: AsyncSession,
     intent: DiscoveryIntent,
     *,
-    limit: int = 20,
+    limit: int = 24,
+    sort_by: str = "relevance",
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Search existing canonical catalogue (products + variants + specs + best offer)."""
+    """Search canonical catalogue semantically without brittle AND-token poisoning."""
     exact_found = False
+    exact_ids: set[uuid.UUID] = set()
     variants: list[ProductVariant] = []
+    seen_ids: set[uuid.UUID] = set()
 
     if intent.sku or intent.model_number:
         target = (intent.sku or intent.model_number or "").upper()
@@ -122,33 +403,93 @@ async def find_local_matches(
         ).scalars().all()
         if exact_rows:
             exact_found = True
-            variants.extend(exact_rows)
+            for r in exact_rows:
+                exact_ids.add(r.id)
+                if r.id not in seen_ids:
+                    variants.append(r)
+                    seen_ids.add(r.id)
 
-    if len(variants) < limit:
-        existing_ids = {v.id for v in variants}
-        stmt = (
-            select(ProductVariant)
-            .join(Product, Product.id == ProductVariant.product_id)
-            .outerjoin(Brand, Brand.id == Product.brand_id)
-            .where(Product.is_active.is_(True), Product.deleted_at.is_(None))
-        )
-        if intent.brand:
-            stmt = stmt.where(func.lower(Brand.name) == intent.brand.lower())
-        tokens = [
-            tok
-            for tok in intent.normalized_query.split()
-            if len(tok) >= 3 and tok not in {"laptop", "india", "under", "above", "with", "for"}
-        ]
-        for tok in tokens[:3]:
-            stmt = stmt.where(func.lower(Product.title).contains(tok))
-        rows = (await db.execute(stmt.limit(limit))).scalars().all()
-        for r in rows:
-            if r.id not in existing_ids:
+    # Semantic retrieval: category OR brand OR non-filler tokens (no brittle AND across adjectives)
+    stmt = (
+        select(ProductVariant)
+        .join(Product, Product.id == ProductVariant.product_id)
+        .join(ProductCategory, ProductCategory.id == Product.category_id)
+        .outerjoin(Brand, Brand.id == Product.brand_id)
+        .where(Product.is_active.is_(True), Product.deleted_at.is_(None))
+    )
+    or_terms: list[Any] = []
+    if intent.category_slug:
+        stmt = stmt.where(ProductCategory.slug == intent.category_slug)
+    if intent.brand:
+        stmt = stmt.where(func.lower(Brand.name) == intent.brand.lower())
+
+    meaningful_tokens = [
+        tok
+        for tok in intent.normalized_query.split()
+        if len(tok) >= 3 and tok.strip(".,!?") not in _DESCRIPTOR_STOP
+    ]
+    if not intent.category_slug and meaningful_tokens:
+        for tok in meaningful_tokens[:6]:
+            cleaned_tok = tok.strip(".,!?")
+            pat = f"%{cleaned_tok}%"
+            or_terms.extend(
+                [
+                    Product.title.ilike(pat),
+                    Product.description.ilike(pat),
+                    Brand.name.ilike(pat),
+                    ProductVariant.variant_label.ilike(pat),
+                    ProductVariant.model_number.ilike(pat),
+                ]
+            )
+        stmt = stmt.where(or_(*or_terms))
+
+    rows = (await db.execute(stmt.limit(60))).scalars().all()
+    for r in rows:
+        if r.id not in seen_ids:
+            variants.append(r)
+            seen_ids.add(r.id)
+
+    # Fallback: if a category + brand filter returned 0, relax brand so student still sees category options
+    if not variants and intent.category_slug and intent.brand:
+        fb_rows = (
+            await db.execute(
+                select(ProductVariant)
+                .join(Product, Product.id == ProductVariant.product_id)
+                .join(ProductCategory, ProductCategory.id == Product.category_id)
+                .where(
+                    Product.is_active.is_(True),
+                    Product.deleted_at.is_(None),
+                    ProductCategory.slug == intent.category_slug,
+                )
+                .limit(40)
+            )
+        ).scalars().all()
+        for r in fb_rows:
+            if r.id not in seen_ids:
                 variants.append(r)
-                existing_ids.add(r.id)
+                seen_ids.add(r.id)
 
-    cards = await _hydrate_variant_cards(db, variants[:limit])
-    return cards, exact_found
+    raw_cards = await _hydrate_variant_cards(db, variants)
+
+    # Budget filter: exclude ONLY offers with a KNOWN price above budget_max_inr (keep unpriced items visible!)
+    filtered: list[dict[str, Any]] = []
+    for c in raw_cards:
+        price_str = c.get("price_inr")
+        if price_str is not None:
+            p_dec = Decimal(price_str)
+            if intent.budget_max_inr is not None and p_dec > intent.budget_max_inr:
+                continue
+            if intent.budget_min_inr is not None and p_dec < intent.budget_min_inr:
+                continue
+        scored, _, _, _ = _score_and_annotate_card(
+            c,
+            intent,
+            is_exact_sku=uuid.UUID(c["variant_id"]) in exact_ids,
+        )
+        filtered.append(scored)
+
+    ordered = _sort_unified_cards(filtered, sort_by)
+    return ordered[:limit], exact_found
 
 
 async def _hydrate_variant_cards(
@@ -290,6 +631,8 @@ async def run_discovery_search(
     currency: str = "INR",
     market: str = "IN",
     filters: dict[str, Any] | None = None,
+    features: list[str] | None = None,
+    sort: str = "relevance",
     trigger_external: bool = True,
     requested_by_user_id: uuid.UUID | None = None,
     adapters_override: dict[str, OpenWorldSourceAdapter] | None = None,
@@ -308,16 +651,46 @@ async def run_discovery_search(
         currency=currency,
         market=market,
         filters=filters,
+        features=features,
     )
-    local_cards, exact_found = await find_local_matches(db, intent, limit=20)
+    budget_res = _build_budget_resolution(intent)
+    local_cards, exact_found = await find_local_matches(db, intent, limit=24, sort_by=sort)
     if local_cards:
         await _incr_metric("local_hits")
+
+    def _merge_unified(local_list: list[dict[str, Any]], ext_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        seen: set[str] = set()
+        combined: list[dict[str, Any]] = []
+        for c in ext_list:
+            vid = str(c.get("variant_id") or "")
+            if vid and vid not in seen:
+                seen.add(vid)
+                scored, _, _, _ = _score_and_annotate_card(c, intent, is_exact_sku=False)
+                combined.append(scored)
+        for c in local_list:
+            vid = str(c.get("variant_id") or "")
+            if vid and vid not in seen:
+                seen.add(vid)
+                if "match_reasons" not in c:
+                    scored, _, _, _ = _score_and_annotate_card(c, intent, is_exact_sku=False)
+                    combined.append(scored)
+                else:
+                    combined.append(c)
+        return _sort_unified_cards(combined, sort)
+
+    def _summary(unified: list[dict[str, Any]]) -> str:
+        parts = [f"{len(unified)} matching option(s)"]
+        if intent.category_slug:
+            parts.append(f"in {intent.category_slug.replace('-', ' ')}")
+        if intent.feature_preferences:
+            parts.append("ranked for " + ", ".join(f.replace("_", " ") for f in intent.feature_preferences[:4]))
+        return " ".join(parts) + "."
 
     coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
     # Check normalized query cache (never claims cached results are live prices)
-    cache_key = f"cache:owd:query:{intent.query_hash}"
+    cache_key = f"cache:owd:query:v2:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and coverage.needs_external_discovery and trigger_external:
@@ -362,13 +735,18 @@ async def run_discovery_search(
         job.candidates_verified = int(cached_payload.get("candidates_verified", 0))
         await db.flush()
         # Re-hydrate canonical cards cleanly from DB so price_state stays honest
-        fresh_cards, _ = await find_local_matches(db, intent, limit=20)
+        fresh_cards, _ = await find_local_matches(db, intent, limit=24, sort_by=sort)
+        unified = _merge_unified(fresh_cards, [])
         return {
             "job_id": str(job.id),
             "status": job.status,
             "cache_hit": True,
             "query_intent": intent.to_dict(),
             "coverage_assessment": coverage.to_dict(),
+            "budget_resolution": budget_res,
+            "applied_features": list(intent.feature_preferences),
+            "search_summary": _summary(unified),
+            "unified_results": unified,
             "local_matches": fresh_cards,
             "initial_verified_discoveries": [],
             "source_status_summary": job.sources_attempted_json,
@@ -378,12 +756,17 @@ async def run_discovery_search(
         job.status = "completed"
         job.finished_at = now
         await db.flush()
+        unified = _merge_unified(local_cards, [])
         return {
             "job_id": str(job.id),
             "status": job.status,
             "cache_hit": False,
             "query_intent": intent.to_dict(),
             "coverage_assessment": coverage.to_dict(),
+            "budget_resolution": budget_res,
+            "applied_features": list(intent.feature_preferences),
+            "search_summary": _summary(unified),
+            "unified_results": unified,
             "local_matches": local_cards,
             "initial_verified_discoveries": [],
             "source_status_summary": [],
@@ -553,12 +936,17 @@ async def run_discovery_search(
         offers_enriched=job.offers_enriched,
     )
 
+    unified = _merge_unified(local_cards, new_cards)
     return {
         "job_id": str(job.id),
         "status": job.status,
         "cache_hit": False,
         "query_intent": intent.to_dict(),
         "coverage_assessment": coverage.to_dict(),
+        "budget_resolution": budget_res,
+        "applied_features": list(intent.feature_preferences),
+        "search_summary": _summary(unified),
+        "unified_results": unified,
         "local_matches": local_cards,
         "initial_verified_discoveries": new_cards,
         "source_status_summary": sources_summary,

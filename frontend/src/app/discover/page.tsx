@@ -1,360 +1,450 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { DemoDataBanner } from "@/components/demo-data-banner";
-import { EmptyState } from "@/components/empty-state";
-import { PaginationControls } from "@/components/pagination-controls";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  PriceFreshnessBadge,
-  PricingDisclosureNote,
-} from "@/components/pricing/price-freshness-badge";
-import { StatusBadge } from "@/components/status-badge";
+  FEATURE_OPTIONS,
+  FeaturePreferencePicker,
+  OptionalBudgetInput,
+  QUICK_START_CHIPS,
+} from "@/components/discovery/discovery-controls";
+import {
+  type UnifiedDiscoveryCardData,
+  UnifiedProductCard,
+} from "@/components/discovery/unified-product-card";
 import {
   listProductCategories,
-  runOpenWorldDiscovery,
+  runUnifiedDiscovery,
   searchProducts,
-  type OpenWorldSearchResult,
   type ProductCategory,
-  type ProductSearchCard,
+  type UnifiedDiscoveryResponse,
 } from "@/lib/discovery-pricing-api";
-import { formatINR } from "@/lib/format";
 
-export default function DiscoverPage() {
+type SortMode = "relevance" | "price_asc" | "performance" | "portability";
+
+function DiscoverExperience() {
+  const router = useRouter();
+  const sp = useSearchParams();
+
   const [categories, setCategories] = useState<ProductCategory[]>([]);
-  const [query, setQuery] = useState("");
-  const [categorySlug, setCategorySlug] = useState("");
-  const [sort, setSort] = useState<"relevance" | "title_asc" | "title_desc" | "newest">("relevance");
-  const [includeDemo, setIncludeDemo] = useState(true);
-  const [page, setPage] = useState(1);
+  const [query, setQuery] = useState(sp.get("q") ?? "");
+  const [category, setCategory] = useState(sp.get("category") ?? "");
+  const [budgetMax, setBudgetMax] = useState(sp.get("budgetMax") ?? "");
+  const [budgetMin, setBudgetMin] = useState(sp.get("budgetMin") ?? "");
+  const [features, setFeatures] = useState<string[]>(
+    (sp.get("features") ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const [sort, setSort] = useState<SortMode>(
+    (["relevance", "price_asc", "performance", "portability"].includes(sp.get("sort") ?? "")
+      ? (sp.get("sort") as SortMode)
+      : "relevance"),
+  );
+  const [showFilters, setShowFilters] = useState(false);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
 
-  const [items, setItems] = useState<ProductSearchCard[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [parsedNotes, setParsedNotes] = useState<string[]>([]);
+  const [results, setResults] = useState<UnifiedDiscoveryCardData[]>([]);
+  const [metaInfo, setMetaInfo] = useState<UnifiedDiscoveryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const [owdLoading, setOwdLoading] = useState(false);
-  const [owdResult, setOwdResult] = useState<OpenWorldSearchResult | null>(null);
-  const [owdError, setOwdError] = useState<string | null>(null);
 
   useEffect(() => {
     listProductCategories()
       .then((res) => setCategories(res.data))
-      .catch(() => {
-        /* non-fatal filter preload */
-      });
+      .catch(() => {});
   }, []);
 
-  const loadCatalog = useCallback(
-    async (targetPage: number) => {
+  const syncUrl = useCallback(
+    (next: {
+      q: string;
+      category: string;
+      budgetMax: string;
+      budgetMin: string;
+      features: string[];
+      sort: SortMode;
+    }) => {
+      const params = new URLSearchParams();
+      if (next.q.trim()) params.set("q", next.q.trim());
+      if (next.category) params.set("category", next.category);
+      if (next.budgetMax.replace(/[₹,\s]/g, "")) params.set("budgetMax", next.budgetMax.replace(/[₹,\s]/g, ""));
+      if (next.budgetMin.replace(/[₹,\s]/g, "")) params.set("budgetMin", next.budgetMin.replace(/[₹,\s]/g, ""));
+      if (next.features.length > 0) params.set("features", next.features.join(","));
+      if (next.sort !== "relevance") params.set("sort", next.sort);
+      const qs = params.toString();
+      router.replace(`/discover${qs ? `?${qs}` : ""}`, { scroll: false });
+    },
+    [router],
+  );
+
+  const executeSearch = useCallback(
+    async (opts: {
+      q: string;
+      category: string;
+      budgetMax: string;
+      budgetMin: string;
+      features: string[];
+      sort: SortMode;
+    }) => {
       setLoading(true);
       setError(null);
+      const cleanMax = opts.budgetMax.replace(/[₹,\s]/g, "");
+      const cleanMin = opts.budgetMin.replace(/[₹,\s]/g, "");
       try {
-        const res = await searchProducts({
-          q: query,
-          category_slug: categorySlug || undefined,
-          include_demo: includeDemo,
-          sort,
-          page: targetPage,
-          page_size: 18,
-        });
-        setItems(res.data.items);
-        setParsedNotes(res.data.parsed_filters.notes ?? []);
-        setTotal(res.meta.total ?? res.data.items.length);
-        setTotalPages(res.meta.total_pages ?? 1);
+        if (!opts.q.trim() && !opts.category && opts.features.length === 0) {
+          // Browsing mode with no query yet: show representative engineering gear cleanly
+          const browse = await searchProducts({
+            q: "",
+            sort: "relevance",
+            include_demo: true,
+            page: 1,
+            page_size: 18,
+          });
+          const mapped: UnifiedDiscoveryCardData[] = browse.data.items.map((it) => ({
+            product_id: it.id,
+            variant_id: it.default_variant_id ?? it.id,
+            slug: it.slug,
+            title: it.title,
+            brand: it.brand_name,
+            variant_label: it.variant_count > 1 ? `${it.variant_count} configurations` : "Standard configuration",
+            model_number: null,
+            is_demo_seed: it.is_demo_seed,
+            origin: it.is_demo_seed ? "demo_seed" : "open_world_discovered",
+            specifications: [],
+            price_state: "unavailable",
+            freshness_tier: "unavailable",
+            price_inr: null,
+            price_notice: "Open product details for full specs and seller pricing.",
+            match_reasons: [`Category: ${it.category_name}`],
+            tradeoffs: ["Live retail price currently unavailable — open product to check offers"],
+          }));
+          setResults(mapped);
+          setMetaInfo(null);
+        } else {
+          const res = await runUnifiedDiscovery({
+            query: opts.q.trim(),
+            category: opts.category || undefined,
+            budget_max_inr: cleanMax || undefined,
+            budget_min_inr: cleanMin || undefined,
+            features: opts.features,
+            sort: opts.sort,
+            trigger_external: true,
+          });
+          setMetaInfo(res.data);
+          setResults(res.data.unified_results ?? []);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to search product catalogue.");
+        setError(err instanceof Error ? err.message : "Could not load discovery results.");
       } finally {
         setLoading(false);
       }
     },
-    [query, categorySlug, includeDemo, sort],
+    [],
   );
 
+  // Run initial search when URL loads
   useEffect(() => {
-    void loadCatalog(page);
-  }, [loadCatalog, page]);
+    void executeSearch({ q: query, category, budgetMax, budgetMin, features, sort });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setPage(1);
-    void loadCatalog(1);
+  // Re-run cleanly whenever user applies controls via explicit helper
+  const applyAndSearch = (patch: Partial<{
+    q: string;
+    category: string;
+    budgetMax: string;
+    budgetMin: string;
+    features: string[];
+    sort: SortMode;
+  }>) => {
+    const next = {
+      q: patch.q ?? query,
+      category: patch.category ?? category,
+      budgetMax: patch.budgetMax ?? budgetMax,
+      budgetMin: patch.budgetMin ?? budgetMin,
+      features: patch.features ?? features,
+      sort: patch.sort ?? sort,
+    };
+    setQuery(next.q);
+    setCategory(next.category);
+    setBudgetMax(next.budgetMax);
+    setBudgetMin(next.budgetMin);
+    setFeatures(next.features);
+    setSort(next.sort);
+    syncUrl(next);
+    void executeSearch(next);
   };
 
-  const handleOpenWorldSearch = async () => {
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setOwdError("Enter at least 2 characters (e.g., laptop model, RTX 4060, oscilloscope) to run open-world discovery.");
-      return;
-    }
-    setOwdLoading(true);
-    setOwdError(null);
-    try {
-      const res = await runOpenWorldDiscovery({
-        query: trimmed,
-        category: categorySlug || undefined,
-        trigger_external: true,
-      });
-      setOwdResult(res.data);
-    } catch (err) {
-      setOwdError(err instanceof Error ? err.message : "Open-world discovery failed.");
-    } finally {
-      setOwdLoading(false);
-    }
+  const toggleFeature = (key: string) => {
+    const nextFeats = features.includes(key)
+      ? features.filter((k) => k !== key)
+      : [...features, key];
+    applyAndSearch({ features: nextFeats });
   };
 
-  const hasDemoItems = items.some((i) => i.is_demo_seed);
+  const toggleCompare = (variantId: string) => {
+    setCompareIds((prev) =>
+      prev.includes(variantId) ? prev.filter((id) => id !== variantId) : [...prev, variantId].slice(0, 4),
+    );
+  };
+
+  const clearAll = () => {
+    applyAndSearch({ q: "", category: "", budgetMax: "", budgetMin: "", features: [], sort: "relevance" });
+  };
+
+  const featureLabel = (key: string) => FEATURE_OPTIONS.find((f) => f.key === key)?.label ?? key.replace(/_/g, " ");
+  const hasFilters = Boolean(query.trim() || category || budgetMax || budgetMin || features.length > 0);
+  const externalFailures =
+    metaInfo?.source_status_summary.filter(
+      (s) => s.status && !["succeeded", "no_product_exists", "skipped_disabled"].includes(String(s.status)),
+    ) ?? [];
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-[#e6ecf5]">
-          Product Discovery
-        </h1>
-        <p className="text-sm text-[#98a4b8]">
-          Search verified engineering hardware, textbooks, instruments, and laptops—or trigger
-          real-time open-world discovery for models not yet in the catalogue.
-        </p>
+    <main id="main-content" className="mx-auto max-w-7xl space-y-6 px-5 py-8 pb-24">
+      {/* Header & Unified Search Bar */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+              Discover engineering tech
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)]">
+              One unified search combining our curated catalogue and authorized external discovery.
+            </p>
+          </div>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={clearAll}
+              className="text-xs font-medium text-[var(--accent)] hover:underline"
+            >
+              Clear all filters
+            </button>
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            applyAndSearch({ q: query });
+          }}
+          className="ie-surface space-y-4 rounded-2xl p-4"
+        >
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <input
+              type="text"
+              aria-label="Search products"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Describe what you're looking for... e.g. lightweight gaming laptop for coding"
+              className="ie-input flex-1 rounded-xl px-4 py-2.5 text-sm"
+            />
+            <button type="submit" className="ie-btn-primary rounded-xl px-6 py-2.5 text-sm whitespace-nowrap">
+              Search
+            </button>
+            <button
+              type="button"
+              aria-expanded={showFilters}
+              onClick={() => setShowFilters((v) => !v)}
+              className="ie-btn-secondary rounded-xl px-4 py-2.5 text-xs font-medium whitespace-nowrap"
+            >
+              {showFilters ? "Hide budget & filters" : "Budget & filters"}
+            </button>
+          </div>
+
+          {/* Quick chips */}
+          <div className="flex flex-wrap gap-1.5">
+            {QUICK_START_CHIPS.slice(0, 9).map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() =>
+                  applyAndSearch({
+                    q: chip.query,
+                    category: chip.category ?? "",
+                    features: chip.features ?? [],
+                  })
+                }
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Expandable budget & feature controls */}
+          {showFilters && (
+            <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4">
+              <OptionalBudgetInput
+                compact
+                budgetMax={budgetMax}
+                onChangeMax={(val) => setBudgetMax(val)}
+                budgetMin={budgetMin}
+                onChangeMin={(val) => setBudgetMin(val)}
+              />
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">Prioritize features</div>
+                <FeaturePreferencePicker compact selected={features} onToggle={toggleFeature} />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => applyAndSearch({ budgetMax, budgetMin })}
+                  className="ie-btn-primary rounded-xl px-4 py-2 text-xs"
+                >
+                  Apply budget &amp; filters
+                </button>
+              </div>
+            </div>
+          )}
+        </form>
       </div>
 
-      <PricingDisclosureNote demo={hasDemoItems} />
+      {/* Controls Bar: Category, Sort, Summary, Budget Explanation */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm text-[var(--text-secondary)]">
+            {loading
+              ? "Searching matching options…"
+              : metaInfo?.search_summary ?? `Showing ${results.length} product(s).`}
+          </div>
 
-      <form
-        onSubmit={handleSearchSubmit}
-        className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4"
-      >
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <input
-            type="text"
-            aria-label="Search products"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="e.g., HP ProBook 450 G10, Casio fx-991CW, Fluke multimeter, RTX 4070 laptop…"
-            className="flex-1 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3.5 py-2 text-sm text-[#e6ecf5] placeholder-[#98a4b8]/60 focus:border-[#38bdf8] focus:outline-none"
-          />
-          <button
-            type="submit"
-            className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14] transition-opacity hover:opacity-90"
-          >
-            Search Catalogue
-          </button>
-          <button
-            type="button"
-            disabled={owdLoading}
-            onClick={handleOpenWorldSearch}
-            className="rounded-lg border border-[#38bdf8]/50 bg-[#171d2a] px-4 py-2 text-xs font-semibold text-[#38bdf8] transition-colors hover:border-[#38bdf8] disabled:opacity-50"
-          >
-            {owdLoading ? "Discovering…" : "Open-World Discover"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by category"
+              value={category}
+              onChange={(e) => applyAndSearch({ category: e.target.value })}
+              className="ie-input rounded-lg px-3 py-1.5 text-xs"
+            >
+              <option value="">All categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.slug}>
+                  {c.name} ({c.product_count})
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Sort results"
+              value={sort}
+              onChange={(e) => applyAndSearch({ sort: e.target.value as SortMode })}
+              className="ie-input rounded-lg px-3 py-1.5 text-xs"
+            >
+              <option value="relevance">Sort: Best match</option>
+              <option value="price_asc">Sort: Price low to high</option>
+              <option value="performance">Sort: Performance</option>
+              <option value="portability">Sort: Portability</option>
+            </select>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs text-[#98a4b8]">
-          <select
-            aria-label="Category filter"
-            value={categorySlug}
-            onChange={(e) => {
-              setCategorySlug(e.target.value);
-              setPage(1);
-            }}
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
-          >
-            <option value="">All categories</option>
-            {categories.map((cat) => (
-              <option key={cat.id} value={cat.slug}>
-                {cat.name} ({cat.product_count})
-              </option>
-            ))}
-          </select>
+        {/* Budget resolution explanation banner */}
+        {metaInfo?.budget_resolution && metaInfo.budget_resolution.source !== "none" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]">
+            <span>{metaInfo.budget_resolution.explanation}</span>
+            <button
+              type="button"
+              onClick={() => applyAndSearch({ budgetMax: "", budgetMin: "", q: query.replace(/\b(under|below|within)\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?\s*(?:lakh|lakhs|lac|lacs|l|k)?\b/gi, "").trim() })}
+              className="font-semibold text-[var(--accent)] hover:underline"
+            >
+              Remove budget limit
+            </button>
+          </div>
+        )}
 
-          <select
-            aria-label="Sort order"
-            value={sort}
-            onChange={(e) => {
-              setSort(e.target.value as typeof sort);
-              setPage(1);
-            }}
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
-          >
-            <option value="relevance">Sort: Relevance</option>
-            <option value="title_asc">Sort: Title A–Z</option>
-            <option value="title_desc">Sort: Title Z–A</option>
-            <option value="newest">Sort: Newest</option>
-          </select>
-
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={includeDemo}
-              onChange={(e) => {
-                setIncludeDemo(e.target.checked);
-                setPage(1);
-              }}
-              className="rounded border-[#232b3b] bg-[#0b0e14]"
-            />
-            Include starter demo items
-          </label>
-        </div>
-
-        {parsedNotes.length > 0 && (
-          <div className="flex flex-wrap gap-2 pt-1">
-            {parsedNotes.map((note, idx) => (
-              <span
-                key={idx}
-                className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2 py-0.5 font-mono text-[10px] text-[#98a4b8]"
+        {/* Applied feature chips */}
+        {metaInfo?.applied_features && metaInfo.applied_features.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[var(--text-muted)]">Ranked for:</span>
+            {metaInfo.applied_features.map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => toggleFeature(f)}
+                className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]"
               >
-                {note}
-              </span>
+                {featureLabel(f)} ✕
+              </button>
             ))}
           </div>
         )}
-      </form>
+      </div>
 
-      {owdError && (
-        <div
-          role="alert"
-          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
-        >
-          {owdError}
-        </div>
-      )}
-
-      {owdResult && (
-        <section
-          aria-label="Open-world discovery results"
-          className="space-y-3 rounded-xl border border-[#38bdf8]/40 bg-[#121721] p-5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[#e6ecf5]">
-                Real-Time Open-World Discovery
-              </h2>
-              <p className="text-xs text-[#98a4b8]">
-                Job <span className="font-mono">{owdResult.job_id.slice(0, 8)}</span> · Status:{" "}
-                <span className="font-mono text-[#e6ecf5]">{owdResult.status}</span>
-                {owdResult.cache_hit ? " · Cache hit" : ""}
-              </p>
-            </div>
-            <StatusBadge
-              label={`${owdResult.initial_verified_discoveries.length} new verified`}
-              tone={owdResult.initial_verified_discoveries.length > 0 ? "ok" : "neutral"}
-            />
-          </div>
-
-          {owdResult.initial_verified_discoveries.length === 0 ? (
-            <p className="text-xs text-[#98a4b8]">
-              No new verified out-of-catalogue products were returned for this query across
-              enabled authorized sources. Ambiguous candidates remain quarantined and excluded.
-            </p>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {owdResult.initial_verified_discoveries.map((card) => (
-                <div
-                  key={card.variant_id}
-                  className="flex flex-col justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <StatusBadge label={card.brand ?? "Unknown Brand"} tone="neutral" />
-                      {card.is_demo_seed && <DemoDataBanner compact />}
-                    </div>
-                    <h3 className="text-sm font-medium text-[#e6ecf5]">{card.title}</h3>
-                    {card.model_number && (
-                      <p className="font-mono text-[11px] text-[#98a4b8]">
-                        Model: {card.model_number}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-2 border-t border-[#232b3b] pt-2.5">
-                    <PriceFreshnessBadge priceState={card.price_state} />
-                    <div className="font-mono text-sm font-semibold text-[#e6ecf5]">
-                      {card.price_inr ? formatINR(Number(card.price_inr)) : "Price not yet available"}
-                    </div>
-                    {card.price_notice && (
-                      <p className="text-[11px] text-[#98a4b8]">{card.price_notice}</p>
-                    )}
-                    <Link
-                      href={`/products/${encodeURIComponent(card.slug || card.product_id)}`}
-                      className="inline-block text-xs font-medium text-[#38bdf8] hover:underline"
-                    >
-                      View details &amp; specs →
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {hasDemoItems && (
-        <DemoDataBanner label="Sample / Demo Product Catalogue — Starter Dataset" />
-      )}
-
+      {/* Error */}
       {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
-        >
+        <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
           {error}
         </div>
       )}
 
+      {/* Results Grid */}
       {loading ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="h-36 animate-pulse rounded-xl border border-[#232b3b] bg-[#121721]"
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3, 4, 5, 6].map((i) => (
+            <div key={i} className="ie-surface h-64 animate-pulse rounded-2xl opacity-60" />
+          ))}
+        </div>
+      ) : results.length === 0 ? (
+        <div className="ie-surface space-y-3 rounded-2xl p-10 text-center">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
+            No matching candidates found
+          </h2>
+          <p className="mx-auto max-w-lg text-sm text-[var(--text-secondary)]">
+            We could not find products matching those exact constraints.
+            {externalFailures.length > 0
+              ? ` Note: ${externalFailures.length} external source(s) were unavailable or require credentials.`
+              : " Try removing a budget cap, broadening keywords, or exploring via quick chips."}
+          </p>
+          <button type="button" onClick={clearAll} className="ie-btn-primary rounded-xl px-4 py-2 text-xs">
+            Reset search
+          </button>
+        </div>
+      ) : (
+        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+          {results.map((item) => (
+            <UnifiedProductCard
+              key={item.variant_id}
+              item={item}
+              selectedForCompare={compareIds.includes(item.variant_id)}
+              onToggleCompare={toggleCompare}
             />
           ))}
         </div>
-      ) : items.length === 0 ? (
-        <EmptyState
-          title="No matching products in catalogue"
-          description="Try broadening your search terms, clearing category filters, or clicking Open-World Discover to search authorized external sources."
-        />
-      ) : (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((item) => (
-              <Link
-                key={item.id}
-                href={`/products/${encodeURIComponent(item.slug)}`}
-                className="group flex flex-col justify-between rounded-xl border border-[#232b3b] bg-[#121721] p-4 transition-colors hover:border-[#38bdf8]/60"
-              >
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] uppercase tracking-wider text-[#38bdf8]">
-                      {item.category_name}
-                    </span>
-                    {item.is_demo_seed && <DemoDataBanner compact />}
-                  </div>
-                  <h2 className="text-sm font-semibold text-[#e6ecf5] group-hover:text-[#38bdf8]">
-                    {item.title}
-                  </h2>
-                  {item.description && (
-                    <p className="line-clamp-2 text-xs text-[#98a4b8]">{item.description}</p>
-                  )}
-                </div>
-                <div className="mt-4 flex items-center justify-between border-t border-[#232b3b] pt-2.5 text-[11px] text-[#98a4b8]">
-                  <span>{item.brand_name ?? "Unbranded / Generic"}</span>
-                  <span className="font-mono">
-                    {item.variant_count} variant{item.variant_count === 1 ? "" : "s"}
-                  </span>
-                </div>
-              </Link>
-            ))}
+      )}
+
+      {/* Sticky Compare Bar */}
+      {compareIds.length > 0 && (
+        <div className="fixed right-4 bottom-4 left-4 z-30 mx-auto flex max-w-2xl items-center justify-between gap-4 rounded-2xl border border-[var(--accent)] bg-[var(--bg-surface)] px-5 py-3 shadow-2xl">
+          <div className="text-sm font-medium text-[var(--text-primary)]">
+            {compareIds.length} product{compareIds.length === 1 ? "" : "s"} selected for comparison
           </div>
-          <PaginationControls
-            page={page}
-            totalPages={totalPages}
-            total={total}
-            onPageChange={(next) => setPage(next)}
-          />
-        </>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCompareIds([])}
+              className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              Clear
+            </button>
+            <Link
+              href={`/compare?ids=${encodeURIComponent(compareIds.join(","))}`}
+              className="ie-btn-primary rounded-xl px-4 py-2 text-xs"
+            >
+              Compare now →
+            </Link>
+          </div>
+        </div>
       )}
     </main>
+  );
+}
+
+export default function DiscoverPage() {
+  return (
+    <Suspense fallback={<main className="mx-auto max-w-7xl px-5 py-12 text-sm text-[var(--text-muted)]">Loading discovery…</main>}>
+      <DiscoverExperience />
+    </Suspense>
   );
 }

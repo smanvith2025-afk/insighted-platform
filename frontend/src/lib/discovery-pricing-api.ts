@@ -503,6 +503,8 @@ export async function runOpenWorldDiscovery(payload: {
   category?: string;
   budget_min_inr?: string;
   budget_max_inr?: string;
+  features?: string[];
+  sort?: "relevance" | "price_asc" | "performance" | "portability";
   trigger_external?: boolean;
 }): Promise<Envelope<OpenWorldSearchResult>> {
   return requestJson("/api/v1/discovery/search", {
@@ -512,8 +514,76 @@ export async function runOpenWorldDiscovery(payload: {
       category: payload.category || null,
       budget_min_inr: payload.budget_min_inr || null,
       budget_max_inr: payload.budget_max_inr || null,
+      features: payload.features ?? [],
+      sort: payload.sort ?? "relevance",
       trigger_external: payload.trigger_external ?? true,
       wait_seconds: 2.0,
+    },
+  });
+}
+
+export interface UnifiedDiscoveryResponse {
+  job_id: string;
+  status: string;
+  cache_hit: boolean;
+  search_summary: string;
+  applied_features: string[];
+  budget_resolution: {
+    applied_max_inr: string | null;
+    applied_min_inr: string | null;
+    query_extracted_max_inr: string | null;
+    source: string;
+    explanation: string;
+  };
+  query_intent: Record<string, unknown>;
+  unified_results: Array<{
+    product_id: string;
+    variant_id: string;
+    slug: string;
+    title: string;
+    brand: string | null;
+    variant_label: string;
+    model_number: string | null;
+    is_demo_seed: boolean;
+    origin: string;
+    specifications: Array<{
+      attr_key: string;
+      value_numeric: string | null;
+      unit: string | null;
+      value_text: string | null;
+      is_verified: boolean;
+    }>;
+    price_state: string;
+    freshness_tier: string;
+    price_inr: string | null;
+    price_notice: string | null;
+    match_score?: number;
+    match_reasons?: string[];
+    tradeoffs?: string[];
+  }>;
+  source_status_summary: Array<Record<string, unknown>>;
+}
+
+export async function runUnifiedDiscovery(payload: {
+  query?: string;
+  category?: string;
+  budget_min_inr?: string;
+  budget_max_inr?: string;
+  features?: string[];
+  sort?: "relevance" | "price_asc" | "performance" | "portability";
+  trigger_external?: boolean;
+}): Promise<Envelope<UnifiedDiscoveryResponse>> {
+  return requestJson("/api/v1/discovery/search", {
+    method: "POST",
+    body: {
+      query: payload.query ?? "",
+      category: payload.category || null,
+      budget_min_inr: payload.budget_min_inr || null,
+      budget_max_inr: payload.budget_max_inr || null,
+      features: payload.features ?? [],
+      sort: payload.sort ?? "relevance",
+      trigger_external: payload.trigger_external ?? true,
+      wait_seconds: 1.5,
     },
   });
 }

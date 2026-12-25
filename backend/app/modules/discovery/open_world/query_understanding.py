@@ -1,8 +1,8 @@
 """Query understanding for Open-World Product Discovery (extends Phase 4A query_parser).
 
-Extracts brand, family, model/SKU, unrestricted INR budgets (incl. 2L, 2.5 lakh, 3,50,000),
-laptop hardware specs, intended use, exclusions, and targeted search phrases.
-Zero LLM calls required.
+Extracts brand, family, model/SKU, unrestricted INR budgets (incl. "2 lakhs", "2L", "2.5 lakh",
+"₹1,45,000", "250000"), multi-label use cases, feature preferences, laptop hardware specs,
+exclusions, and targeted search phrases. Zero LLM calls required.
 """
 
 from __future__ import annotations
@@ -19,82 +19,38 @@ from app.modules.discovery.query_parser import parse_search_query
 _BRAND_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ASUS", ("asus", "rog", "zephyrus", "tuf gaming", "vivobook", "zenbook", "proart")),
     ("Lenovo", ("lenovo", "thinkpad", "ideapad", "legion", "loq", "yoga")),
-    ("HP", ("hp ", "hewlett", "pavilion", "envy", "spectre", "omen", "victus", "elitebook", "zbook", "probook")),
+    ("HP", ("hp", "hewlett", "pavilion", "envy", "spectre", "omen", "victus", "elitebook", "zbook", "probook")),
     ("Dell", ("dell", "xps", "inspiron", "latitude", "alienware", "precision", "vostro")),
     ("Acer", ("acer", "predator", "nitro", "swift", "aspire", "travelmate")),
-    ("MSI", ("msi", "katana", "stealth", "raider", "titan", "cyborg", "modern ", "prestige", "creator")),
+    ("MSI", ("msi", "katana", "stealth", "raider", "titan", "cyborg", "modern", "prestige", "creator")),
     ("Apple", ("apple", "macbook", "macbook air", "macbook pro")),
     ("Samsung", ("samsung", "galaxy book")),
-    ("LG", ("lg gram", "lg ")),
+    ("LG", ("lg gram", "lg")),
     ("Microsoft", ("microsoft surface", "surface laptop", "surface pro", "surface studio")),
-    ("Gigabyte", ("gigabyte", "aorus", "aero ")),
+    ("Gigabyte", ("gigabyte", "aorus", "aero")),
 )
 
 _FAMILY_PATTERNS: tuple[str, ...] = (
-    "rog zephyrus g16",
-    "rog zephyrus g14",
-    "rog strix scar",
-    "rog strix g16",
-    "rog strix g18",
-    "tuf gaming a15",
-    "tuf gaming f15",
-    "zenbook s 14",
-    "zenbook 14 oled",
-    "vivobook s 15",
-    "vivobook 16x",
-    "proart p16",
-    "thinkpad x1 carbon",
-    "thinkpad p16",
-    "thinkpad t14",
-    "legion pro 7i",
-    "legion pro 5i",
-    "legion slim 5",
-    "loq 15",
-    "ideapad slim 5",
-    "yoga pro 9i",
-    "omen transcend 14",
-    "omen 16",
-    "victus 15",
-    "victus 16",
-    "spectre x360",
-    "zbook fury",
-    "pavilion plus",
-    "xps 16",
-    "xps 14",
-    "xps 13",
-    "alienware m16",
-    "alienware x16",
-    "precision 5690",
-    "inspiron 14 plus",
-    "predator helios 16",
-    "predator helios neo 16",
-    "nitro v 15",
-    "swift go 14",
-    "swift x 14",
-    "aspire 5",
-    "titan 18 hx",
-    "raider ge78",
-    "stealth 16",
-    "katana 15",
-    "cyborg 15",
-    "macbook pro 16",
-    "macbook pro 14",
-    "macbook air 15",
-    "macbook air 13",
-    "galaxy book4 ultra",
-    "galaxy book4 pro",
-    "lg gram 16",
-    "lg gram 17",
-    "surface laptop studio 2",
-    "surface laptop 7",
-    "aorus 16x",
-    "aero 16",
+    "rog zephyrus g16", "rog zephyrus g14", "rog strix scar", "rog strix g16", "rog strix g18",
+    "tuf gaming a15", "tuf gaming f15", "zenbook s 14", "zenbook 14 oled", "vivobook s 15",
+    "vivobook 16x", "proart p16", "thinkpad x1 carbon", "thinkpad p16", "thinkpad p14s",
+    "thinkpad t14", "thinkpad e14", "legion pro 7i", "legion pro 5i", "legion slim 5", "loq 15",
+    "ideapad slim 5", "yoga pro 9i", "omen transcend 14", "omen 16", "victus 15", "victus 16",
+    "spectre x360", "zbook fury", "pavilion plus", "xps 16", "xps 14", "xps 13", "alienware m16",
+    "alienware x16", "precision 5690", "inspiron 14 plus", "predator helios 16",
+    "predator helios neo 16", "nitro v 15", "swift go 14", "swift x 14", "aspire 5", "titan 18 hx",
+    "raider ge78", "stealth 16", "katana 15", "cyborg 15", "macbook pro 16", "macbook pro 14",
+    "macbook air 15", "macbook air 13", "galaxy book4 ultra", "galaxy book4 pro", "lg gram 16",
+    "lg gram 17", "surface laptop studio 2", "surface laptop 7", "aorus 16x", "aero 16",
 )
 
-# Unrestricted INR amount parser supporting "2L", "2.5 lakh", "₹3,50,000", "250000"
-_INR_TOKEN = r"(?:₹|rs\.?|inr)?\s*(\d+(?:[.,]\d+)?)\s*(lakh|lakhs|lac|lacs|l|k)?\b"
+# Unrestricted INR amount parser supporting "2 lakhs", "2L", "2.5 lakh", "₹1,45,000", "250000"
+_INR_TOKEN = r"(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(lakh|lakhs|lac|lacs|l|k)?\b"
 _RANGE_RE = re.compile(rf"\bbetween\s*{_INR_TOKEN}\s*(?:and|to|-)\s*{_INR_TOKEN}", re.IGNORECASE)
-_UNDER_RE = re.compile(rf"\b(?:under|below|less\s+than|max|upto|up\s+to)\s*{_INR_TOKEN}", re.IGNORECASE)
+_UNDER_RE = re.compile(
+    rf"\b(?:under|below|less\s+than|max|upto|up\s+to|within|budget(?:\s+of)?)\s*{_INR_TOKEN}",
+    re.IGNORECASE,
+)
 _OVER_RE = re.compile(rf"\b(?:above|over|min|at\s+least|starting)\s*{_INR_TOKEN}", re.IGNORECASE)
 
 _SKU_RE = re.compile(
@@ -135,14 +91,44 @@ _EXCLUDE_BRAND_RE = re.compile(
 )
 
 _USE_CASE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("ml_ai", ("ml", "machine learning", "ai", "deep learning", "cuda", "pytorch")),
-    ("cad_3d", ("cad", "solidworks", "autocad", "blender", "3d render", "ansys")),
+    ("ml_ai", ("ml", "machine learning", "ai/ml", "ai", "deep learning", "cuda", "pytorch")),
+    ("cad_3d", ("cad", "solidworks", "autocad", "blender", "3d render", "ansys", "simulation", "simulations")),
     ("gaming", ("gaming", "gamer", "esports", "fps", "rtx")),
-    ("creator", ("creator", "video editing", "premiere", "davinci", "color grading", "oled")),
+    ("creator", ("creator", "video editing", "premiere", "davinci", "color grading", "colour grading")),
     ("workstation", ("workstation", "engineering", "zbook", "precision", "thinkpad p")),
-    ("ultrabook", ("ultrabook", "thin and light", "portable", "lightweight", "battery")),
-    ("coding", ("coding", "programming", "software", "cs", "computer science", "developer")),
+    ("ultrabook", ("ultrabook", "thin and light", "portable", "lightweight", "light weight", "light-weight")),
+    ("coding", ("coding", "programming", "software", "cs", "computer science", "developer", "dev")),
 )
+
+_FEATURE_PREF_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "good_display",
+        ("good display", "great display", "beautiful display", "oled", "amoled", "mini-led",
+         "color accurate", "colour accurate", "high contrast", "2.8k", "3k", "4k", "qhd", "retina"),
+    ),
+    (
+        "lightweight",
+        ("light weight", "lightweight", "light-weight", "thin and light", "portable", "ultrabook", "compact"),
+    ),
+    ("long_battery", ("long battery", "battery life", "all day battery", "all-day battery")),
+    ("powerful_performance", ("powerful", "performance", "heavy", "multitasking", "simulation", "simulations")),
+    ("gaming_graphics", ("gaming", "gamer", "rtx", "dedicated gpu", "esports", "fps")),
+    ("programming", ("programming", "coding", "developer", "software dev", "computer science", "cs")),
+    ("ai_ml", ("ai/ml", "machine learning", "deep learning", "cuda", "pytorch", "ai")),
+    ("video_editing", ("video editing", "creator", "premiere", "davinci", "blender", "color grading")),
+    ("upgradeable_ram", ("upgradeable", "upgradable", "expandable ram")),
+    ("quiet_cool", ("quiet", "cool", "silent", "thermals", "low fan")),
+)
+
+
+def _matches_term(text: str, term: str) -> bool:
+    """Match an alias or keyword on word boundaries so 'rog' never hits 'programming'."""
+    cleaned = term.strip()
+    if not cleaned:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(cleaned)}(?!\w)", text))
+
+VALID_FEATURE_KEYS: frozenset[str] = frozenset(k for k, _ in _FEATURE_PREF_KEYWORDS)
 
 
 @dataclass(frozen=True)
@@ -163,6 +149,10 @@ class DiscoveryIntent:
     required_specs: dict[str, Any] = field(default_factory=dict)
     intended_use: str | None = None
     exclusions: dict[str, Any] = field(default_factory=dict)
+    use_cases: tuple[str, ...] = ()
+    feature_preferences: tuple[str, ...] = ()
+    query_budget_max_inr: Decimal | None = None
+    budget_source: str = "none"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,10 +167,16 @@ class DiscoveryIntent:
             "sku": self.sku,
             "budget_min_inr": str(self.budget_min_inr) if self.budget_min_inr is not None else None,
             "budget_max_inr": str(self.budget_max_inr) if self.budget_max_inr is not None else None,
+            "query_budget_max_inr": (
+                str(self.query_budget_max_inr) if self.query_budget_max_inr is not None else None
+            ),
+            "budget_source": self.budget_source,
             "currency": self.currency,
             "market": self.market,
             "required_specs": dict(self.required_specs),
             "intended_use": self.intended_use,
+            "use_cases": list(self.use_cases),
+            "feature_preferences": list(self.feature_preferences),
             "exclusions": dict(self.exclusions),
         }
 
@@ -208,6 +204,7 @@ def compute_discovery_query_hash(
     market: str,
     budget_min_inr: Decimal | None,
     budget_max_inr: Decimal | None,
+    features: tuple[str, ...] = (),
 ) -> str:
     payload = "|".join(
         [
@@ -216,6 +213,7 @@ def compute_discovery_query_hash(
             normalized_query.lower(),
             str(budget_min_inr) if budget_min_inr is not None else "",
             str(budget_max_inr) if budget_max_inr is not None else "",
+            ",".join(sorted(features)),
         ]
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -230,56 +228,62 @@ def understand_query(
     currency: str = "INR",
     market: str = "IN",
     filters: dict[str, Any] | None = None,
+    features: list[str] | None = None,
 ) -> DiscoveryIntent:
     """Parse natural-language product query into structured open-world DiscoveryIntent."""
     sanitized = sanitize_text(raw_query, max_len=300)
     base = parse_search_query(sanitized)
     lowered = f" {sanitized.lower()} "
 
-    # Budget parsing with NO artificial 2L upper cap
-    min_b = budget_min_inr
-    max_b = budget_max_inr
-    if min_b is None and max_b is None:
-        m_range = _RANGE_RE.search(sanitized)
-        if m_range:
-            lo = _parse_inr_amount(m_range.group(1), m_range.group(2))
-            hi = _parse_inr_amount(m_range.group(3), m_range.group(4))
-            if lo is not None and hi is not None and lo <= hi:
-                min_b, max_b = lo, hi
-        else:
-            m_under = _UNDER_RE.search(sanitized)
-            if m_under:
-                max_b = _parse_inr_amount(m_under.group(1), m_under.group(2))
-            m_over = _OVER_RE.search(sanitized)
-            if m_over:
-                min_b = _parse_inr_amount(m_over.group(1), m_over.group(2))
-    if min_b is None:
-        min_b = base.min_price_hint_inr
-    if max_b is None:
-        max_b = base.max_price_hint_inr
+    # Always inspect query text for embedded budget hints so UI can explain conflicts transparently.
+    q_min_b: Decimal | None = None
+    q_max_b: Decimal | None = None
+    m_range = _RANGE_RE.search(sanitized)
+    if m_range:
+        lo = _parse_inr_amount(m_range.group(1), m_range.group(2))
+        hi = _parse_inr_amount(m_range.group(3), m_range.group(4))
+        if lo is not None and hi is not None and lo <= hi:
+            q_min_b, q_max_b = lo, hi
+    else:
+        m_under = _UNDER_RE.search(sanitized)
+        if m_under:
+            q_max_b = _parse_inr_amount(m_under.group(1), m_under.group(2))
+        m_over = _OVER_RE.search(sanitized)
+        if m_over:
+            q_min_b = _parse_inr_amount(m_over.group(1), m_over.group(2))
+    if q_min_b is None:
+        q_min_b = base.min_price_hint_inr
+    if q_max_b is None:
+        q_max_b = base.max_price_hint_inr
+
+    # Explicit user budget input overrides query budget; blank input respects query budget or no limit.
+    if budget_max_inr is not None:
+        max_b = budget_max_inr
+        budget_source = "explicit_input"
+    elif q_max_b is not None:
+        max_b = q_max_b
+        budget_source = "query_extracted"
+    else:
+        max_b = None
+        budget_source = "none"
+
+    min_b = budget_min_inr if budget_min_inr is not None else q_min_b
 
     brand: str | None = None
     for canonical, aliases in _BRAND_PATTERNS:
-        if any(alias in lowered for alias in aliases):
+        if any(_matches_term(lowered, alias) for alias in aliases):
             brand = canonical
             break
 
     family: str | None = None
     for fam in _FAMILY_PATTERNS:
-        if fam in lowered:
+        if _matches_term(lowered, fam):
             family = fam
             break
 
     sku_match = _SKU_RE.search(sanitized)
     sku = normalize_model_number(sku_match.group(1)) if sku_match else None
     model_number = sku
-
-    # Category defaults cleanly via Phase 4A hints or laptop families
-    cat_slug = category or base.category_hint
-    if cat_slug is None and (
-        family or brand in {"Apple", "MSI", "Alienware"} or "laptop" in lowered or "notebook" in lowered
-    ):
-        cat_slug = "laptops-workstations"
 
     specs: dict[str, Any] = {}
     if m_cpu := _CPU_RE.search(sanitized):
@@ -288,7 +292,6 @@ def understand_query(
         specs["gpu"] = re.sub(r"\s+", " ", m_gpu.group(1)).strip().upper()
     if m_vram := _VRAM_RE.search(sanitized):
         specs["vram_gb"] = int(m_vram.group(1))
-    # Distinguish RAM from SSD/storage when possible
     for m_ram in _RAM_RE.finditer(sanitized):
         val = int(m_ram.group(1))
         if val in {4, 8, 12, 16, 24, 32, 36, 48, 64, 96, 128}:
@@ -322,11 +325,35 @@ def understand_query(
             if v is not None and k not in specs:
                 specs[str(k)] = v
 
-    intended_use: str | None = None
+    # Multi-label use cases (extracts ALL matching intents, not just the first!)
+    use_cases_list: list[str] = []
     for use_key, keywords in _USE_CASE_KEYWORDS:
-        if any(kw in lowered for kw in keywords):
-            intended_use = use_key
-            break
+        if any(_matches_term(lowered, kw) for kw in keywords):
+            use_cases_list.append(use_key)
+
+    # Multi-label feature preferences (query + explicit UI feature chips)
+    feat_list: list[str] = []
+    for f_key in features or []:
+        nf = f_key.strip().lower()
+        if nf in VALID_FEATURE_KEYS and nf not in feat_list:
+            feat_list.append(nf)
+    for f_key, keywords in _FEATURE_PREF_KEYWORDS:
+        if f_key not in feat_list and any(_matches_term(lowered, kw) for kw in keywords):
+            feat_list.append(f_key)
+
+    # Category defaults cleanly via explicit filter, parser hint, brand/family, or laptop feature chips
+    cat_slug = category or base.category_hint
+    if cat_slug is None and (
+        family
+        or brand in {"Apple", "MSI"}
+        or "laptop" in lowered
+        or "notebook" in lowered
+        or "gpu" in specs
+        or any(f in feat_list for f in ("gaming_graphics", "lightweight", "good_display", "ai_ml", "programming"))
+    ):
+        cat_slug = "laptops-workstations"
+
+    intended_use = use_cases_list[0] if use_cases_list else None
 
     exclusions: dict[str, Any] = {}
     excluded_brands = [m.group(1).title() for m in _EXCLUDE_BRAND_RE.finditer(sanitized)]
@@ -336,7 +363,7 @@ def understand_query(
         exclusions["require_dedicated_gpu"] = True
 
     norm_query = re.sub(r"\s+", " ", sanitized.lower()).strip()
-    phrases: list[str] = [sanitized]
+    phrases: list[str] = [p for p in (sanitized,) if p]
     if brand and family and f"{brand.lower()} {family}" not in norm_query:
         phrases.append(f"{brand} {family} {market}")
     if sku:
@@ -351,6 +378,7 @@ def understand_query(
         market=market.upper(),
         budget_min_inr=min_b,
         budget_max_inr=max_b,
+        features=tuple(feat_list),
     )
 
     return DiscoveryIntent(
@@ -370,4 +398,8 @@ def understand_query(
         required_specs=specs,
         intended_use=intended_use,
         exclusions=exclusions,
+        use_cases=tuple(use_cases_list),
+        feature_preferences=tuple(feat_list),
+        query_budget_max_inr=q_max_b,
+        budget_source=budget_source,
     )

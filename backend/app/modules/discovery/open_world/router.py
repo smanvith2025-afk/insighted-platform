@@ -6,7 +6,7 @@ import math
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -42,12 +42,14 @@ def _envelope(data: Any, request: Request, extra_meta: dict[str, Any] | None = N
 class DiscoverySearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    query: str = Field(..., min_length=2, max_length=300)
+    query: str = Field(default="", max_length=300)
     category: str | None = Field(default=None, max_length=120)
     budget_min_inr: Decimal | None = Field(default=None, ge=0)
     budget_max_inr: Decimal | None = Field(default=None, gt=0)
     currency: str = Field(default="INR", min_length=3, max_length=3)
     market: str = Field(default="IN", min_length=2, max_length=8)
+    features: list[str] = Field(default_factory=list, max_length=12)
+    sort: Literal["relevance", "price_asc", "performance", "portability"] = "relevance"
     filters: dict[str, Any] | None = None
     trigger_external: bool = True
     wait_seconds: float = Field(default=2.0, ge=0.0, le=5.0)
@@ -55,14 +57,19 @@ class DiscoverySearchRequest(BaseModel):
 
 @router.post(
     "/search",
-    summary="Real-time hybrid in-catalogue + out-of-catalogue product discovery",
-    dependencies=[Depends(rate_limit_ip("owd_search", 20, 60))],
+    summary="Real-time unified in-catalogue + out-of-catalogue product discovery",
+    dependencies=[Depends(rate_limit_ip("owd_search", 30, 60))],
 )
 async def discovery_search(
     payload: DiscoverySearchRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    if not payload.query.strip() and not (payload.category or "").strip() and not payload.features:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Provide a search description, category, or at least one feature preference.",
+        )
     if (
         payload.budget_min_inr is not None
         and payload.budget_max_inr is not None
@@ -81,6 +88,8 @@ async def discovery_search(
         currency=payload.currency,
         market=payload.market,
         filters=payload.filters,
+        features=payload.features,
+        sort=payload.sort,
         trigger_external=payload.trigger_external,
         per_source_timeout_seconds=max(1.0, payload.wait_seconds * 2.0),
     )

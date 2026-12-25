@@ -121,20 +121,83 @@ async def search_products(
         ts_rank = func.ts_rank_cd(Product.search_tsv, ts_query)
         trgm_sim = func.similarity(Product.title, cleaned_q)
         like_pat = f"%{_escape_like(cleaned_q)}%"
-        filters.append(
+        strict_filters = [
+            *filters,
             or_(
                 Product.search_tsv.op("@@")(ts_query),
                 trgm_sim >= 0.20,
                 Product.title.ilike(like_pat, escape="\\"),
                 Brand.name.ilike(like_pat, escape="\\"),
-            )
-        )
+            ),
+        ]
         # Prioritize exact tsvector matches, boosted by trigram similarity & non-destructive category hint.
         score_expr = (
             case((Product.search_tsv.op("@@")(ts_query), 1.0), else_=0.0) + ts_rank + trgm_sim + cat_boost
         ).label("relevance_score")
+        strict_count = int(
+            (
+                await db.execute(
+                    select(func.count(Product.id))
+                    .join(ProductCategory, Product.category_id == ProductCategory.id)
+                    .outerjoin(Brand, Product.brand_id == Brand.id)
+                    .where(and_(*strict_filters))
+                )
+            ).scalar_one()
+        )
+        if strict_count > 0:
+            filters = strict_filters
+            total = strict_count
+        else:
+            # Semantic OR fallback so natural-language phrases never return zero when matching items exist.
+            tokens = [t for t in cleaned_q.split() if len(t) >= 2]
+            or_clauses: list[Any] = []
+            for tok in tokens[:8]:
+                tp = f"%{_escape_like(tok)}%"
+                or_clauses.extend(
+                    [
+                        Product.title.ilike(tp, escape="\\"),
+                        Product.description.ilike(tp, escape="\\"),
+                        Brand.name.ilike(tp, escape="\\"),
+                    ]
+                )
+            if category_boost_slug:
+                or_clauses.append(ProductCategory.slug == category_boost_slug)
+            if or_clauses:
+                filters = [*filters, or_(*or_clauses)]
+                token_hits: Any = literal(0.0)
+                for tok in tokens[:8]:
+                    tp = f"%{_escape_like(tok)}%"
+                    token_hits = token_hits + case(
+                        (or_(Product.title.ilike(tp, escape="\\"), Brand.name.ilike(tp, escape="\\")), 0.35),
+                        else_=0.0,
+                    )
+                score_expr = (token_hits + trgm_sim + cat_boost).label("relevance_score")
+                total = int(
+                    (
+                        await db.execute(
+                            select(func.count(Product.id))
+                            .join(ProductCategory, Product.category_id == ProductCategory.id)
+                            .outerjoin(Brand, Product.brand_id == Brand.id)
+                            .where(and_(*filters))
+                        )
+                    ).scalar_one()
+                )
+            else:
+                # Preserve strict empty result for 1-char / SQL wildcard queries (F-07).
+                filters = strict_filters
+                total = 0
     else:
         score_expr = cat_boost.label("relevance_score")
+        total = int(
+            (
+                await db.execute(
+                    select(func.count(Product.id))
+                    .join(ProductCategory, Product.category_id == ProductCategory.id)
+                    .outerjoin(Brand, Product.brand_id == Brand.id)
+                    .where(and_(*filters))
+                )
+            ).scalar_one()
+        )
 
     variant_count_sq = (
         select(func.count(ProductVariant.id))
@@ -167,14 +230,6 @@ async def search_products(
         .where(and_(*filters))
     )
 
-    count_stmt = (
-        select(func.count(Product.id))
-        .join(ProductCategory, Product.category_id == ProductCategory.id)
-        .outerjoin(Brand, Product.brand_id == Brand.id)
-        .where(and_(*filters))
-    )
-    total = int((await db.execute(count_stmt)).scalar_one())
-
     order_clauses: list[Any]
     if sort == "title_asc":
         order_clauses = [Product.title.asc(), Product.id.asc()]
@@ -185,7 +240,7 @@ async def search_products(
     else:  # relevance
         order_clauses = (
             [desc(score_expr), Product.title.asc(), Product.id.asc()]
-            if cleaned_q
+            if (cleaned_q or category_boost_slug)
             else [Product.title.asc(), Product.id.asc()]
         )
 

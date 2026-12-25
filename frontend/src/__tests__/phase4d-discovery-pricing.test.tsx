@@ -6,6 +6,12 @@ import BudgetPage from "@/app/budget/page";
 import DiscoverPage from "@/app/discover/page";
 import type { PriceHistoryResponse } from "@/lib/discovery-pricing-api";
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/discover",
+  useSearchParams: () => new URLSearchParams(""),
+}));
+
 vi.mock("@/components/auth-provider", () => ({
   useAuth: () => ({ user: null, loading: false, logout: vi.fn() }),
 }));
@@ -58,7 +64,7 @@ vi.mock("@/lib/discovery-pricing-api", async (importOriginal) => {
       },
       meta: { page: 1, page_size: 18, total: 1, total_pages: 1 },
     }),
-    runOpenWorldDiscovery: vi.fn().mockResolvedValue({
+    runUnifiedDiscovery: vi.fn().mockResolvedValue({
       data: {
         job_id: "job-12345678-aaaa",
         status: "succeeded",
@@ -79,6 +85,36 @@ vi.mock("@/lib/discovery-pricing-api", async (importOriginal) => {
             price_notice: "Verified product specs; live price pending.",
           },
         ],
+        unified_results: [
+          {
+            product_id: "owd-p1",
+            variant_id: "owd-v1",
+            slug: "asus-rog-zephyrus-g16",
+            title: "ASUS ROG Zephyrus G16",
+            brand: "ASUS",
+            variant_label: "Standard configuration",
+            model_number: "GU605MI",
+            is_demo_seed: false,
+            origin: "open_world_discovered",
+            specifications: [],
+            price_inr: null,
+            price_state: "unavailable",
+            freshness_tier: "unavailable",
+            price_notice: "Verified product specs; live price pending.",
+            match_reasons: ["Matches gaming graphics priority"],
+            tradeoffs: ["Live retail price unavailable"],
+          },
+        ],
+        search_summary: "Showing 1 matching option.",
+        applied_features: ["gaming_graphics"],
+        budget_resolution: {
+          source: "none",
+          effective_max_inr: null,
+          effective_min_inr: null,
+          conflict: false,
+          explanation: "No budget limit applied.",
+        },
+        source_status_summary: [],
       },
       meta: {},
     }),
@@ -231,7 +267,7 @@ describe("Phase 4D pricing & discovery UI", () => {
     expect(screen.getByText("Gap detected between observations.")).toBeInTheDocument();
   });
 
-  it("renders Discover catalogue safely and displays verified unpriced Open-World discovery", async () => {
+  it("renders unified Discover results safely without separate Open-World buttons", async () => {
     render(<DiscoverPage />);
     await waitFor(() => {
       expect(
@@ -239,16 +275,17 @@ describe("Phase 4D pricing & discovery UI", () => {
       ).toBeInTheDocument();
     });
     expect(document.querySelector("script")).toBeNull();
+    expect(screen.queryByRole("button", { name: /open-world discover/i })).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Search products"), {
       target: { value: "ASUS ROG Zephyrus G16" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Open-World Discover" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Real-Time Open-World Discovery")).toBeInTheDocument();
       expect(screen.getByText("ASUS ROG Zephyrus G16")).toBeInTheDocument();
-      expect(screen.getByText("Price not yet available")).toBeInTheDocument();
+      expect(screen.getAllByText("Price unavailable").length).toBeGreaterThan(0);
+      expect(screen.getByText("Matches gaming graphics priority")).toBeInTheDocument();
     });
   });
 

@@ -32,13 +32,14 @@ Modular monolith (`backend/app/modules/`): `auth_profiles` (S1), `academic` (S2)
 - Phase 5–7 core: `caf02b1085ab861094d647aa03ee486349ac98cc`
 - Phase 8: `84167705e8f572e77fb36a9be4316d9e60ebbed4`
 - Phases 9–10: `e67009c142c22b31d33ec755f373b29d0255537a`
-- Final Completion Sprint (Phase 7 closure, full restore drill, 7 journeys, RC docs): HEAD commit on `feat/open-world-discovery` (see `git log -1`).
+- Release Candidate: `bbb03c5dd53ccd822b88525f7e89a9121a2fc204`
+- Unified Discovery Fix & Student-First UI/UX Transformation: HEAD commit on `feat/open-world-discovery` (see `git log -1`).
 
 ## 4. Test Results & E2E Coverage
 
-- **Backend:** Ruff `All checks passed!`, strict `mypy` `0` errors across all modified files; Phase 5–10 pytest suites passed (`18/18` after fixing Gemini SSE trailing-whitespace strip bug caught by mock test).
-- **Frontend:** ESLint `0` errors (`1` non-blocking `<img>` warning), `tsc --noEmit` `0`, Vitest `10` files / `27` tests passed, `npm audit --omit=dev` `0 vulnerabilities`.
-- **Playwright Chromium E2E:** `11/11` routes (`HTTP=200`, `h1=1`, `nav=1`, `page_err=0`, `5xx=0`, `console_err=0`), `3/3` UI interactive flows, and `7/7` release-critical journeys passed (`J1`–`J7`, with `J5` rental overlap hitting owner self-book `422` and cross-renter GiST `409` verified in `test_phase8_ecosystem.py`).
+- **Backend:** Ruff `All checks passed!`, strict `mypy` `0` errors (`24` source files in `app/modules/discovery`); `23/23` discovery/search/Open-World/E2E/AI pytest tests passed (`test_unified_discovery_regression.py`, `test_phase4a_search_catalog.py` incl. F-07 wildcard escaping, `test_open_world_unit.py`, `test_open_world_integration_security.py`, `test_phase4e_e2e_journeys.py`, `test_phase7_ai_assistant.py`); Phase 5–10 suites previously passed (`18/18`).
+- **Frontend:** ESLint `0` errors (`1` pre-existing non-blocking `<img>` warning), `tsc --noEmit` `0`, Vitest `11` files / `32` tests passed (incl. `unified-discovery-ui.test.tsx` and updated `phase4d-discovery-pricing.test.tsx`), `npm audit --omit=dev` `0 vulnerabilities`, Next.js production Docker build `37` routes clean.
+- **Playwright Chromium E2E:** `11/11` routes (`HTTP=200`, `h1=1`, `nav=1`, `page_err=0`, `5xx=0`, `console_err=0`), `7/7` release-critical journeys passed (`J1`–`J7`), and **`19/19` Unified Discovery & Student-First UX acceptance checks passed** (`scripts/run_discovery_ux_acceptance.py`: exact failing NL query returning `16` grounded laptops with `₹2,00,000` Indian-formatted banner, all 6 extra NL queries incl. `Best programming laptop` returning `16` laptops, custom `₹1,45,000` conflict override, cleared unrestricted budget, sticky Compare bar, `11/11` Product Detail sections, Back nav state persistence, quick chips, dark/light theme toggle, `390x844` mobile menu with `overflow=False`, `page_err=0`, `5xx=0`).
 
 ## 5. Full Backup & Isolated Restore Verification
 
