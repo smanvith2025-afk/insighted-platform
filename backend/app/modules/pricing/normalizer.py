@@ -155,17 +155,21 @@ class OfferNormalizationError(ValueError):
 
 
 def compute_discount(price_inr: Decimal, mrp_inr: Decimal | None) -> DiscountResult:
-    """Compute discount amount and percentage strictly when finite mrp_inr > price_inr (C-02/C-14)."""
+    """Compute discount amount and percentage strictly after 2dp INR quantization (C-02/C-14/CB-06)."""
     try:
-        checked_price = ensure_finite_decimal(
-            price_inr, "price_inr", allow_zero=True, max_value=MAX_INR_AMOUNT
+        checked_price = quantize_inr(
+            ensure_finite_decimal(price_inr, "price_inr", allow_zero=True, max_value=MAX_INR_AMOUNT)
         )
         if mrp_inr is None:
             return DiscountResult(discount_amount_inr=None, discount_pct=None)
-        checked_mrp = ensure_finite_decimal(mrp_inr, "mrp_inr", allow_zero=True, max_value=MAX_INR_AMOUNT)
+        checked_mrp = quantize_inr(
+            ensure_finite_decimal(mrp_inr, "mrp_inr", allow_zero=True, max_value=MAX_INR_AMOUNT)
+        )
         if checked_mrp <= Decimal("0") or checked_mrp <= checked_price:
             return DiscountResult(discount_amount_inr=None, discount_pct=None)
         amount = quantize_inr(checked_mrp - checked_price)
+        if amount <= Decimal("0"):
+            return DiscountResult(discount_amount_inr=None, discount_pct=None)
         pct = ((amount * _HUNDRED) / checked_mrp).quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
         return DiscountResult(discount_amount_inr=amount, discount_pct=pct)
     except (InvalidOperation, Overflow, TypeError, ValueError) as exc:

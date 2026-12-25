@@ -144,6 +144,22 @@ async def list_offers_for_variant_joined(
     return [(r[0], r[1], r[2], r[3]) for r in rows]
 
 
+async def list_active_variant_ids_for_provider(
+    db: AsyncSession,
+    provider_config_id: uuid.UUID,
+) -> set[uuid.UUID]:
+    """Return distinct active Offer.variant_id values governed by a provider config (CB-04)."""
+    stmt = (
+        select(Offer.variant_id)
+        .where(
+            Offer.provider_config_id == provider_config_id,
+            Offer.is_active.is_(True),
+        )
+        .distinct()
+    )
+    return set((await db.execute(stmt)).scalars().all())
+
+
 async def get_or_create_seller_by_name_domain(
     db: AsyncSession,
     *,

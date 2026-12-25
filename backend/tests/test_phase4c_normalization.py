@@ -2235,3 +2235,37 @@ async def test_cb01_sub_paisa_inr_validation_and_zero_preservation(client: Async
             [prov_id, *extra_prov_ids],
             extra_user_ids=[stu_id],
         )
+
+
+def test_cb06_discount_quantized_rounding_and_edge_cases() -> None:
+    """CB-06: compute_discount compares after 2dp quantization; zero/negative discounts return (None, None)."""
+    # Sub-paisa differences rounding to zero discount -> (None, None)
+    assert compute_discount(Decimal("100.00"), Decimal("100.004")) == compute_discount(
+        Decimal("100.00"), Decimal("100.00")
+    )
+    res_sub = compute_discount(Decimal("100.00"), Decimal("100.004"))
+    assert res_sub.discount_amount_inr is None
+    assert res_sub.discount_pct is None
+
+    # Sub-paisa difference rounding half-up to 0.01 -> valid positive discount
+    res_up = compute_discount(Decimal("100.00"), Decimal("100.005"))
+    assert res_up.discount_amount_inr == Decimal("0.01")
+    assert res_up.discount_pct == Decimal("0.01")
+
+    # Exact equality & MRP < price -> (None, None)
+    res_eq = compute_discount(Decimal("500.00"), Decimal("500.00"))
+    assert res_eq.discount_amount_inr is None and res_eq.discount_pct is None
+    res_lt = compute_discount(Decimal("500.00"), Decimal("499.99"))
+    assert res_lt.discount_amount_inr is None and res_lt.discount_pct is None
+
+    # Ordinary positive discount preserved
+    res_ord = compute_discount(Decimal("750.00"), Decimal("1000.00"))
+    assert res_ord.discount_amount_inr == Decimal("250.00")
+    assert res_ord.discount_pct == Decimal("25.00")
+
+    # Invalid values rejected
+    for bad in (Decimal("-1.00"), Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity")):
+        with pytest.raises(OfferNormalizationError):
+            compute_discount(Decimal("100.00"), bad)
+        with pytest.raises(OfferNormalizationError):
+            compute_discount(bad, Decimal("100.00"))

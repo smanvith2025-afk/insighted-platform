@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -294,6 +295,18 @@ async def admin_update_provider_config(
     )
     await db.commit()
     await db.refresh(cfg)
+    # CB-04: Invalidate affected compare/offer caches strictly when live_ttl_minutes actually changed.
+    if "live_ttl_minutes" in changed:
+        try:
+            affected_variant_ids = await repo.list_active_variant_ids_for_provider(db, cfg.id)
+            if affected_variant_ids:
+                await invalidate_variant_pricing_caches(affected_variant_ids)
+        except Exception as exc:  # pragma: no cover - best effort cache invalidation
+            logger.warning(
+                "provider_ttl_cache_invalidate_failed",
+                provider_key=cfg.provider_key,
+                error=type(exc).__name__,
+            )
     return await _config_to_dto(cfg, guard)
 
 
@@ -864,6 +877,11 @@ def _to_item_condition(raw: str | None) -> ItemConditionLiteral:
 COMPARE_CACHE_TTL_LIVE_SECONDS = 60
 COMPARE_CACHE_TTL_CACHED_SECONDS = 300
 COMPARE_STAMPEDE_LOCK_TTL_SECONDS = 3
+COMPARE_STAMPEDE_POLL_ATTEMPTS = 3
+COMPARE_STAMPEDE_POLL_INTERVAL_SECONDS = 0.05
+_COMPARE_LOCK_RELEASE_LUA = (
+    "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end"
+)
 
 
 def _compare_cache_key(
@@ -933,6 +951,73 @@ def _determine_compare_ttl(comparison: ComparisonResponseDTO) -> int:
     return COMPARE_CACHE_TTL_LIVE_SECONDS if has_live else COMPARE_CACHE_TTL_CACHED_SECONDS
 
 
+async def _resolve_cached_compare_envelope(
+    cached_raw: str,
+    *,
+    redis: Any,
+    redis_available: bool,
+    cache_key: str,
+    variant_id: uuid.UUID,
+    budget_q: Decimal | None,
+    include_stale: bool,
+    allow_unconfirmed_shipping: bool,
+    ref_now: datetime,
+) -> ComparisonResponseDTO | None:
+    """Deserialize cached comparison, recomputing dynamically if a freshness boundary was crossed."""
+    try:
+        envelope = json.loads(cached_raw)
+        transition_raw = envelope.get("next_freshness_transition_at")
+        transition_dt = datetime.fromisoformat(transition_raw) if transition_raw else None
+        if transition_dt is not None and transition_dt.tzinfo is None:
+            transition_dt = transition_dt.replace(tzinfo=UTC)
+        if transition_dt is None or ref_now < transition_dt:
+            return ComparisonResponseDTO.model_validate(envelope["comparison"])
+
+        cached_snaps = [
+            CachedOfferSnapshot.model_validate(item) for item in envelope.get("snapshots", [])
+        ]
+        recomputed = evaluate_variant_comparison(
+            variant_id,
+            cached_snaps,
+            budget_cap_inr=budget_q,
+            include_stale=include_stale,
+            allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+            now=ref_now,
+        )
+        next_transition = compute_next_freshness_transition_at(cached_snaps, ref_now)
+        ttl = _determine_compare_ttl(recomputed)
+        if redis is not None and redis_available:
+            try:
+                await redis.set(
+                    cache_key,
+                    json.dumps(
+                        {
+                            "comparison": recomputed.model_dump(mode="json"),
+                            "snapshots": [s.model_dump(mode="json") for s in cached_snaps],
+                            "next_freshness_transition_at": (
+                                next_transition.isoformat() if next_transition else None
+                            ),
+                        }
+                    ),
+                    ex=ttl,
+                )
+            except RedisError as exc:
+                logger.warning(
+                    "pricing_cache_unavailable",
+                    variant_id=str(variant_id),
+                    operation="refresh",
+                    error=type(exc).__name__,
+                )
+        return recomputed
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning(
+            "pricing_cache_corrupt",
+            variant_id=str(variant_id),
+            error=type(exc).__name__,
+        )
+        return None
+
+
 async def compare_variant_offers(
     db: AsyncSession,
     variant_id: uuid.UUID,
@@ -980,7 +1065,7 @@ async def compare_variant_offers(
     lock_key = f"lock:compare:{variant_id}:{params_hash}"
 
     redis_available = True
-    redis = None
+    redis: Any = None
     try:
         redis = get_redis()
         cached_raw = await redis.get(cache_key)
@@ -995,67 +1080,59 @@ async def compare_variant_offers(
         )
 
     if cached_raw:
-        try:
-            envelope = json.loads(cached_raw)
-            transition_raw = envelope.get("next_freshness_transition_at")
-            transition_dt = datetime.fromisoformat(transition_raw) if transition_raw else None
-            if transition_dt is not None and transition_dt.tzinfo is None:
-                transition_dt = transition_dt.replace(tzinfo=UTC)
-            if transition_dt is None or ref_now < transition_dt:
-                return ComparisonResponseDTO.model_validate(envelope["comparison"]), "hit"
+        resolved = await _resolve_cached_compare_envelope(
+            cached_raw,
+            redis=redis,
+            redis_available=redis_available,
+            cache_key=cache_key,
+            variant_id=variant_id,
+            budget_q=budget_q,
+            include_stale=include_stale,
+            allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+            ref_now=ref_now,
+        )
+        if resolved is not None:
+            return resolved, "hit"
 
-            # Freshness or expiry boundary crossed after cache write -> recompute from cached snapshots.
-            cached_snaps = [
-                CachedOfferSnapshot.model_validate(item) for item in envelope.get("snapshots", [])
-            ]
-            recomputed = evaluate_variant_comparison(
-                variant_id,
-                cached_snaps,
-                budget_cap_inr=budget_q,
-                include_stale=include_stale,
-                allow_unconfirmed_shipping=allow_unconfirmed_shipping,
-                now=ref_now,
-            )
-            next_transition = compute_next_freshness_transition_at(cached_snaps, ref_now)
-            ttl = _determine_compare_ttl(recomputed)
-            if redis is not None and redis_available:
-                try:
-                    await redis.set(
-                        cache_key,
-                        json.dumps(
-                            {
-                                "comparison": recomputed.model_dump(mode="json"),
-                                "snapshots": [s.model_dump(mode="json") for s in cached_snaps],
-                                "next_freshness_transition_at": (
-                                    next_transition.isoformat() if next_transition else None
-                                ),
-                            }
-                        ),
-                        ex=ttl,
-                    )
-                except RedisError as exc:
-                    logger.warning(
-                        "pricing_cache_unavailable",
-                        variant_id=str(variant_id),
-                        operation="refresh",
-                        error=type(exc).__name__,
-                    )
-            return recomputed, "hit"
-        except (ValueError, KeyError, TypeError) as exc:
-            logger.warning(
-                "pricing_cache_corrupt",
-                variant_id=str(variant_id),
-                error=type(exc).__name__,
-            )
-
+    # CB-03: Stampede coalescing with unique lock token, bounded waiter polling, and NX fallback write.
     lock_acquired = False
+    lock_token = str(new_uuid7())
     if redis is not None and redis_available:
         try:
             lock_acquired = bool(
-                await redis.set(lock_key, "1", nx=True, ex=COMPARE_STAMPEDE_LOCK_TTL_SECONDS)
+                await redis.set(lock_key, lock_token, nx=True, ex=COMPARE_STAMPEDE_LOCK_TTL_SECONDS)
             )
         except RedisError:
             redis_available = False
+
+    if redis is not None and redis_available and not lock_acquired:
+        for _ in range(COMPARE_STAMPEDE_POLL_ATTEMPTS):
+            await asyncio.sleep(COMPARE_STAMPEDE_POLL_INTERVAL_SECONDS)
+            try:
+                polled_raw = await redis.get(cache_key)
+            except RedisError as exc:
+                redis_available = False
+                logger.warning(
+                    "pricing_cache_unavailable",
+                    variant_id=str(variant_id),
+                    operation="poll",
+                    error=type(exc).__name__,
+                )
+                break
+            if polled_raw:
+                resolved = await _resolve_cached_compare_envelope(
+                    polled_raw,
+                    redis=redis,
+                    redis_available=redis_available,
+                    cache_key=cache_key,
+                    variant_id=variant_id,
+                    budget_q=budget_q,
+                    include_stale=include_stale,
+                    allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+                    ref_now=ref_now,
+                )
+                if resolved is not None:
+                    return resolved, "hit"
 
     try:
         joined_rows = await repo.list_offers_for_variant_joined(
@@ -1114,20 +1191,21 @@ async def compare_variant_offers(
         next_transition = compute_next_freshness_transition_at(snapshots, ref_now)
 
         if redis is not None and redis_available:
-            try:
-                await redis.set(
-                    cache_key,
-                    json.dumps(
-                        {
-                            "comparison": comparison.model_dump(mode="json"),
-                            "snapshots": [s.model_dump(mode="json") for s in snapshots],
-                            "next_freshness_transition_at": (
-                                next_transition.isoformat() if next_transition else None
-                            ),
-                        }
+            payload_str = json.dumps(
+                {
+                    "comparison": comparison.model_dump(mode="json"),
+                    "snapshots": [s.model_dump(mode="json") for s in snapshots],
+                    "next_freshness_transition_at": (
+                        next_transition.isoformat() if next_transition else None
                     ),
-                    ex=ttl,
-                )
+                }
+            )
+            try:
+                if lock_acquired:
+                    await redis.set(cache_key, payload_str, ex=ttl)
+                else:
+                    # Waiter fallback MUST NOT overwrite an entry another worker already populated.
+                    await redis.set(cache_key, payload_str, nx=True, ex=ttl)
             except RedisError as exc:
                 redis_available = False
                 logger.warning(
@@ -1141,7 +1219,7 @@ async def compare_variant_offers(
     finally:
         if lock_acquired and redis is not None:
             with contextlib.suppress(RedisError):
-                await redis.delete(lock_key)
+                await redis.eval(_COMPARE_LOCK_RELEASE_LUA, 1, lock_key, lock_token)
 
 
 async def list_variant_offers(

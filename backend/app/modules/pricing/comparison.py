@@ -185,6 +185,14 @@ def _freshness_subscore(price_state: str, freshness_tier: str) -> Decimal:
     return Decimal("0.20")
 
 
+def _provenance_freshness_sort_key(offer: OfferDTO) -> tuple[Decimal, int, int]:
+    """Rank freshness by provenance quality so official live > cached > community_verified (CB-05)."""
+    score = _freshness_subscore(offer.price_state, offer.freshness_tier)
+    tier_rank = FRESHNESS_TIER_RANK.get(offer.freshness_tier, 0)
+    official_rank = 0 if offer.price_state == "community_verified" else 1
+    return (-score, -tier_rank, -official_rank)
+
+
 def _stock_shipping_clarity_subscore(availability: str, shipping_unknown: bool) -> Decimal | None:
     if availability == "in_stock":
         return Decimal("0.60") if shipping_unknown else Decimal("1.00")
@@ -320,12 +328,13 @@ def score_offer_best_value(
     min_cost: Decimal,
     max_cost: Decimal,
     use_comparable_total: bool,
+    include_price: bool = True,
 ) -> ScoredOffer:
     """Score one eligible offer strictly over evidenced criteria with dynamic weight renormalization."""
     cost: Decimal | None = offer.comparable_total_inr if use_comparable_total else offer.base_known_cost_inr
 
     sub_scores: dict[str, Decimal] = {}
-    if cost is not None:
+    if include_price and cost is not None:
         if max_cost == min_cost:
             sub_scores["price_competitiveness"] = Decimal("1.0000")
         else:
@@ -491,6 +500,7 @@ def _build_winner_dto(
         evidence_coverage_pct=scored.evidence_coverage_pct,
         effective_weights=dict(scored.effective_weights),
         component_scores=dict(scored.component_scores),
+        best_value_score=scored.best_value_score_q,
         score_int=scored.score_int,
         reliability_score=offer.seller.reliability_score,
         reliability_evidence_basis=offer.seller.reliability_evidence_basis,
@@ -503,6 +513,7 @@ def _build_winner_dto(
     )
     return ComparisonWinnerDTO(
         offer=offer,
+        best_value_score=scored.best_value_score_q,
         score_int=scored.score_int,
         evidence_coverage_pct=scored.evidence_coverage_pct,
         effective_weights=dict(scored.effective_weights),
@@ -529,11 +540,11 @@ def evaluate_variant_comparison(
     eligible_new: list[OfferDTO] = []
     refurbished_and_used: list[OfferDTO] = []
     stale_offers: list[OfferDTO] = []
+    excluded_anomaly_offers: list[OfferDTO] = []
     notices: list[str] = []
     ineligible_reasons: dict[str, str] = {}
 
     dropped_unavailable = 0
-    dropped_anomaly = 0
     has_tax_excluded = False
 
     for snap in snapshots:
@@ -545,14 +556,16 @@ def evaluate_variant_comparison(
         ):
             dropped_unavailable += 1
             continue
-        if dto.item_condition in ("refurbished", "used"):
-            refurbished_and_used.append(dto)
-            continue
+        # CB-07: Classify anomaly-flagged and stale offers BEFORE condition buckets so
+        # refurbished_and_used[] never silently presents anomalous or stale offers as ordinary alternatives.
         if dto.anomaly_flagged:
-            dropped_anomaly += 1
+            excluded_anomaly_offers.append(dto)
             continue
         if dto.freshness_tier == "stale_gt_7d" and not include_stale:
             stale_offers.append(dto)
+            continue
+        if dto.item_condition in ("refurbished", "used"):
+            refurbished_and_used.append(dto)
             continue
         if dto.tax_status == "excluded":
             has_tax_excluded = True
@@ -561,10 +574,12 @@ def evaluate_variant_comparison(
     eligible_new.sort(key=_offer_display_sort_key)
     refurbished_and_used.sort(key=_offer_display_sort_key)
     stale_offers.sort(key=_offer_display_sort_key)
+    excluded_anomaly_offers.sort(key=_offer_display_sort_key)
 
-    if dropped_anomaly > 0:
+    if excluded_anomaly_offers:
         notices.append(
-            f"{dropped_anomaly} offer(s) excluded from winners due to unresolved price-jump anomaly."
+            f"{len(excluded_anomaly_offers)} offer(s) excluded from winners due to unresolved "
+            "price-jump anomaly (see excluded_anomaly_offers)."
         )
     if stale_offers:
         notices.append(
@@ -577,7 +592,8 @@ def evaluate_variant_comparison(
         )
     if has_tax_excluded:
         notices.append(
-            "One or more new offers exclude tax and are omitted from confirmed delivered-price winners."
+            "One or more new offers exclude tax and are omitted from price-based winners "
+            "(cheapest, best_value, within_budget) and price-competitiveness scoring."
         )
     if dropped_unavailable > 0:
         notices.append(f"{dropped_unavailable} inactive, expired, or unavailable offer(s) excluded.")
@@ -598,48 +614,68 @@ def evaluate_variant_comparison(
             active_new_offers=[],
             refurbished_and_used=refurbished_and_used,
             stale_offers=stale_offers,
+            excluded_anomaly_offers=excluded_anomaly_offers,
             weights_used=dict(BASE_WEIGHTS),
             notices=notices,
         )
 
-    # Determine price competitiveness cost basis (comparable_total_inr only when ALL confirm shipping).
-    all_confirmed_shipping = all(
-        not o.shipping_unknown and o.comparable_total_inr is not None for o in eligible_new
+    # CB-02: Compute price competitiveness strictly over tax-compatible new offers so pre-tax
+    # (tax_status="excluded") offers never distort min-max scoring or beat tax-inclusive prices.
+    tax_compatible_new = [o for o in eligible_new if o.tax_status != "excluded"]
+    tax_excluded_new = [o for o in eligible_new if o.tax_status == "excluded"]
+
+    all_confirmed_shipping = bool(tax_compatible_new) and all(
+        not o.shipping_unknown and o.comparable_total_inr is not None for o in tax_compatible_new
     )
-    if not all_confirmed_shipping:
+    if tax_compatible_new and not all_confirmed_shipping:
         notices.append(
-            "Some eligible offers have unknown shipping; price_competitiveness uses base_known_cost_inr, "
-            "and unconfirmed-shipping offers are excluded from cheapest and confirmed within_budget winners."
+            "Some tax-compatible eligible offers have unknown shipping; price_competitiveness uses "
+            "base_known_cost_inr, and unconfirmed-shipping offers are excluded from cheapest and "
+            "confirmed within_budget winners."
         )
 
-    costs = [
+    tax_comp_costs = [
         (
             o.comparable_total_inr
             if all_confirmed_shipping and o.comparable_total_inr is not None
             else o.base_known_cost_inr
         )
-        for o in eligible_new
+        for o in tax_compatible_new
     ]
-    min_cost = min(costs)
-    max_cost = max(costs)
+    min_cost = min(tax_comp_costs) if tax_comp_costs else Decimal("0.00")
+    max_cost = max(tax_comp_costs) if tax_comp_costs else Decimal("0.00")
 
-    scored_offers = [
+    tax_compatible_scored = [
         score_offer_best_value(
             o,
             min_cost=min_cost,
             max_cost=max_cost,
             use_comparable_total=all_confirmed_shipping,
+            include_price=True,
         )
-        for o in eligible_new
+        for o in tax_compatible_new
     ]
+    # Pre-tax offers remain visible in active_new_offers and eligible for reliability-only evaluation
+    # without price_competitiveness comparison against tax-inclusive/unknown offers.
+    tax_excluded_scored = [
+        score_offer_best_value(
+            o,
+            min_cost=Decimal("0.00"),
+            max_cost=Decimal("0.00"),
+            use_comparable_total=False,
+            include_price=False,
+        )
+        for o in tax_excluded_new
+    ]
+    all_scored_offers = [*tax_compatible_scored, *tax_excluded_scored]
 
-    # Lowest base price among unconfirmed-shipping offers (never presented as confirmed delivered cost).
-    unconfirmed_shipping_offers = [o for o in eligible_new if o.shipping_unknown]
+    # Lowest base price among tax-compatible unconfirmed-shipping offers.
+    unconfirmed_shipping_offers = [o for o in tax_compatible_new if o.shipping_unknown]
     lowest_unconfirmed: OfferDTO | None = None
     if unconfirmed_shipping_offers:
         unconf_key_specs: list[tuple[str, Callable[[OfferDTO], Any]]] = [
             ("base_known_cost_inr", lambda o: o.base_known_cost_inr),
-            ("freshness_tier", lambda o: -FRESHNESS_TIER_RANK.get(o.freshness_tier, 0)),
+            ("freshness_provenance", _provenance_freshness_sort_key),
             (
                 "seller_reliability",
                 lambda o: (
@@ -655,10 +691,14 @@ def evaluate_variant_comparison(
         lowest_unconfirmed = lowest_unconf_pick
 
     # 1. Winner: cheapest (confirmed shipping + tax compatible only)
-    confirmed_shipping_pool = [
-        s for s in scored_offers if not s.offer.shipping_unknown and s.offer.comparable_total_inr is not None
+    all_confirmed_any_tax = [
+        o for o in eligible_new if not o.shipping_unknown and o.comparable_total_inr is not None
     ]
-    cheapest_pool = [s for s in confirmed_shipping_pool if s.offer.tax_status != "excluded"]
+    cheapest_pool = [
+        s
+        for s in tax_compatible_scored
+        if not s.offer.shipping_unknown and s.offer.comparable_total_inr is not None
+    ]
     cheapest_winner: ComparisonWinnerDTO | None = None
     if cheapest_pool:
         ch, ch_tied, ch_by = _pick_winner_with_tie_info(
@@ -666,7 +706,7 @@ def evaluate_variant_comparison(
             [
                 ("comparable_total_inr", lambda s: s.offer.comparable_total_inr),
                 ("tax_status", lambda s: s.offer.tax_status != "included"),
-                ("freshness_tier", lambda s: -FRESHNESS_TIER_RANK.get(s.offer.freshness_tier, 0)),
+                ("freshness_provenance", lambda s: _provenance_freshness_sort_key(s.offer)),
                 (
                     "seller_reliability",
                     lambda s: (
@@ -690,12 +730,12 @@ def evaluate_variant_comparison(
             tie_break_criterion=ch_by,
             summary=ch_summary,
         )
-    elif not confirmed_shipping_pool:
+    elif not all_confirmed_any_tax:
         ineligible_reasons["cheapest"] = "no_confirmed_shipping_offers"
     else:
         ineligible_reasons["cheapest"] = "no_tax_compatible_confirmed_offers"
 
-    # Shared best_value key hierarchy
+    # Shared best_value key hierarchy (CB-05 provenance-aware freshness tie-break)
     bv_key_specs: list[tuple[str, Callable[[ScoredOffer], Any]]] = [
         ("best_value_score", lambda s: -s.best_value_score_q),
         ("evidence_coverage_pct", lambda s: -s.evidence_coverage_pct),
@@ -708,19 +748,21 @@ def evaluate_variant_comparison(
                 else s.offer.base_known_cost_inr,
             ),
         ),
-        ("freshness_tier", lambda s: -FRESHNESS_TIER_RANK.get(s.offer.freshness_tier, 0)),
+        ("freshness_provenance", lambda s: _provenance_freshness_sort_key(s.offer)),
         ("last_verified_at", lambda s: -s.offer.last_verified_at.timestamp()),
         ("offer_id", lambda s: str(s.offer.id)),
     ]
 
-    # 2. Winner: best_value (dynamic weight renormalization over evidenced criteria only)
-    bv_pool = [s for s in scored_offers if s.evidence_coverage_pct >= MIN_BEST_VALUE_EVIDENCE_PCT]
+    # 2. Winner: best_value (tax-compatible pool only; dynamic weight renormalization)
+    bv_pool = [s for s in tax_compatible_scored if s.evidence_coverage_pct >= MIN_BEST_VALUE_EVIDENCE_PCT]
     best_value_winner: ComparisonWinnerDTO | None = None
-    if bv_pool:
+    if not tax_compatible_new:
+        ineligible_reasons["best_value"] = "no_tax_compatible_offers"
+    elif bv_pool:
         bv, bv_tied, bv_by = _pick_winner_with_tie_info(bv_pool, bv_key_specs)
         bv_summary = (
-            f"Highest renormalized value score ({bv.score_int}/100) across "
-            f"{bv.evidence_coverage_pct}% evidenced criteria."
+            f"Highest renormalized value score ({bv.score_int}/100, exact {bv.best_value_score_q}) "
+            f"across {bv.evidence_coverage_pct}% evidenced criteria."
         )
         if bv.missing_criteria:
             bv_summary += f" Excluded missing criteria: {', '.join(bv.missing_criteria)}."
@@ -739,7 +781,7 @@ def evaluate_variant_comparison(
     # 3. Winner: most_reliable (requires documented basis + score >= 0.600)
     reliable_pool = [
         s
-        for s in scored_offers
+        for s in all_scored_offers
         if _has_verified_reliability(s.offer.seller)
         and s.offer.seller.reliability_score is not None
         and s.offer.seller.reliability_score >= MOST_RELIABLE_MIN_SCORE
@@ -774,7 +816,7 @@ def evaluate_variant_comparison(
                         else -1
                     ),
                 ),
-                ("freshness_tier", lambda s: -FRESHNESS_TIER_RANK.get(s.offer.freshness_tier, 0)),
+                ("freshness_provenance", lambda s: _provenance_freshness_sort_key(s.offer)),
                 ("last_verified_at", lambda s: -s.offer.last_verified_at.timestamp()),
                 ("offer_id", lambda s: str(s.offer.id)),
             ],
@@ -795,17 +837,18 @@ def evaluate_variant_comparison(
     else:
         ineligible_reasons["most_reliable"] = "insufficient_reliability_evidence"
 
-    # 4. Winner: within_budget (confirmed delivered total <= budget_cap_inr unless explicitly opted in)
+    # 4. Winner: within_budget (tax-compatible; confirmed delivered total <= budget_cap_inr unless opted in)
     within_budget_winner: ComparisonWinnerDTO | None = None
     if budget_cap_inr is None:
         ineligible_reasons["within_budget"] = "budget_not_provided"
+    elif not tax_compatible_new:
+        ineligible_reasons["within_budget"] = "no_tax_compatible_offers"
     else:
         if allow_unconfirmed_shipping:
             wb_pool = [
                 s
                 for s in bv_pool
-                if s.offer.tax_status != "excluded"
-                and (
+                if (
                     s.offer.comparable_total_inr
                     if s.offer.comparable_total_inr is not None
                     else s.offer.base_known_cost_inr
@@ -818,7 +861,6 @@ def evaluate_variant_comparison(
                 for s in bv_pool
                 if not s.offer.shipping_unknown
                 and s.offer.comparable_total_inr is not None
-                and s.offer.tax_status != "excluded"
                 and s.offer.comparable_total_inr <= budget_cap_inr
             ]
 
@@ -872,6 +914,7 @@ def evaluate_variant_comparison(
         active_new_offers=eligible_new,
         refurbished_and_used=refurbished_and_used,
         stale_offers=stale_offers,
+        excluded_anomaly_offers=excluded_anomaly_offers,
         weights_used=dict(BASE_WEIGHTS),
         notices=notices,
     )

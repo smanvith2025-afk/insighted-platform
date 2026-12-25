@@ -245,6 +245,7 @@ class WinnerExplanationDTO(BaseModel):
     evidence_coverage_pct: int
     effective_weights: dict[str, Decimal]
     component_scores: dict[str, Decimal]
+    best_value_score: Decimal | None = None
     score_int: int | None
     reliability_score: Decimal | None
     reliability_evidence_basis: str | None
@@ -258,6 +259,7 @@ class WinnerExplanationDTO(BaseModel):
 
 class ComparisonWinnerDTO(BaseModel):
     offer: OfferDTO
+    best_value_score: Decimal | None = None
     score_int: int | None = None
     evidence_coverage_pct: int
     effective_weights: dict[str, Decimal] = Field(default_factory=dict)
@@ -283,5 +285,6 @@ class ComparisonResponseDTO(BaseModel):
     active_new_offers: list[OfferDTO] = Field(default_factory=list)
     refurbished_and_used: list[OfferDTO] = Field(default_factory=list)
     stale_offers: list[OfferDTO] = Field(default_factory=list)
+    excluded_anomaly_offers: list[OfferDTO] = Field(default_factory=list)
     weights_used: dict[str, Decimal]
     notices: list[str] = Field(default_factory=list)

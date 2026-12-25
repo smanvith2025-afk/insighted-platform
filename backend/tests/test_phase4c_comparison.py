@@ -6,6 +6,7 @@ Covers all 22 required test areas using real PostgreSQL and Redis where applicab
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -672,10 +673,53 @@ def test_tax_condition_stale_anomaly_and_all_shipping_unknown() -> None:
     assert r_inc_stale.winners.cheapest.offer.id == stale_offer.id
     assert "stale_gt_7d" in r_inc_stale.winners.cheapest.explanation.limitations
 
-    # All tax_excluded confirmed offers -> no_tax_compatible_confirmed_offers
-    r_only_excl = evaluate_variant_comparison(var_id, [tax_excl], now=now)
+    # All tax_excluded confirmed offers -> withheld from cheapest, best_value, and within_budget
+    r_only_excl = evaluate_variant_comparison(
+        var_id, [tax_excl], budget_cap_inr=Decimal("500.00"), now=now
+    )
     assert r_only_excl.winners.cheapest is None
     assert r_only_excl.ineligible_reasons["cheapest"] == "no_tax_compatible_confirmed_offers"
+    assert r_only_excl.winners.best_value is None
+    assert r_only_excl.ineligible_reasons["best_value"] == "no_tax_compatible_offers"
+    assert r_only_excl.winners.within_budget is None
+    assert r_only_excl.ineligible_reasons["within_budget"] == "no_tax_compatible_offers"
+    assert len(r_only_excl.active_new_offers) == 1  # retained visibly for transparency
+
+    # CB-02: ₹400 tax-excluded MUST NOT beat ₹450 tax-included or distort its price_competitiveness
+    r_fair = evaluate_variant_comparison(
+        var_id, [tax_excl, tax_inc], budget_cap_inr=Decimal("550.00"), now=now
+    )
+    assert r_fair.winners.cheapest is not None and r_fair.winners.cheapest.offer.id == tax_inc.id
+    assert r_fair.winners.best_value is not None and r_fair.winners.best_value.offer.id == tax_inc.id
+    assert r_fair.winners.best_value.component_scores["price_competitiveness"] == Decimal("1.0000")
+    assert r_fair.winners.within_budget is not None and r_fair.winners.within_budget.offer.id == tax_inc.id
+    assert r_fair.winners.within_budget.component_scores["price_competitiveness"] == Decimal("1.0000")
+
+    # CB-02: tax-excluded vs tax-unknown -> tax-unknown wins (with explicit tax_status_unknown limitation)
+    r_excl_unk = evaluate_variant_comparison(
+        var_id, [tax_excl, tax_unk], budget_cap_inr=Decimal("550.00"), now=now
+    )
+    assert r_excl_unk.winners.best_value is not None
+    assert r_excl_unk.winners.best_value.offer.id == tax_unk.id
+    assert r_excl_unk.winners.best_value.component_scores["price_competitiveness"] == Decimal("1.0000")
+    assert "tax_status_unknown" in r_excl_unk.winners.best_value.explanation.limitations
+
+    # CB-02: tax-excluded seller with reliability >= 0.600 still eligible for most_reliable w/o price score
+    tax_excl_rel = _mk_snap(
+        var_id=var_id,
+        seller_name="Tax Excluded Reliable",
+        current_price=Decimal("400.00"),
+        shipping_charge=Decimal("0.00"),
+        tax_status="excluded",
+        reliability_score=Decimal("0.950"),
+        reliability_evidence_basis="audited_sla",
+        now=now,
+    )
+    r_rel = evaluate_variant_comparison(var_id, [tax_excl_rel, tax_inc], now=now)
+    assert r_rel.winners.most_reliable is not None
+    assert r_rel.winners.most_reliable.offer.id == tax_excl_rel.id
+    assert "price_competitiveness" not in r_rel.winners.most_reliable.component_scores
+    assert "tax_excluded_checkout_higher" in r_rel.winners.most_reliable.explanation.limitations
 
 
 def test_deterministic_tie_breaking_and_identical_prices() -> None:
@@ -1086,3 +1130,478 @@ async def test_redis_unavailable_graceful_fallback_and_r19_preserved(
             assert r503.status_code == 503
     finally:
         await _cleanup_fixture(cat_id, prod_id, var_id, seller_ids, prov_ids)
+
+
+# ---------------------------------------------------------------------------
+# CB-03, CB-04, CB-05, CB-07, CB-08, CB-09 Remediation & Coverage Tests
+# ---------------------------------------------------------------------------
+
+
+def test_cb05_provenance_aware_tie_breaking_all_winners() -> None:
+    """Official live (1.00) beats newer community (0.60); official recent cached (0.80) beats community."""
+    now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+    var_id = new_uuid7()
+
+    off_live = _mk_snap(
+        var_id=var_id,
+        seller_name="Official Live 5m",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.900"),
+        reliability_evidence_basis="sla_2026",
+        return_policy_days=10,
+        age=timedelta(minutes=5),
+        source_type="official_api",
+        live_ttl_minutes=15,
+        now=now,
+    )
+    comm_newer = _mk_snap(
+        var_id=var_id,
+        seller_name="Community Newer 4m",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.900"),
+        reliability_evidence_basis="sla_2026",
+        return_policy_days=10,
+        age=timedelta(minutes=4),
+        source_type="community_verified",
+        expires_in=timedelta(days=14),
+        now=now,
+    )
+    r_live = evaluate_variant_comparison(var_id, [comm_newer, off_live], now=now)
+    assert r_live.winners.cheapest is not None
+    assert r_live.winners.cheapest.offer.id == off_live.id
+    assert r_live.winners.cheapest.explanation.tie_broken is True
+    assert r_live.winners.cheapest.explanation.tie_break_criterion == "freshness_provenance"
+    assert r_live.winners.best_value is not None
+    assert r_live.winners.best_value.offer.id == off_live.id
+    assert r_live.winners.most_reliable is not None
+    assert r_live.winners.most_reliable.offer.id == off_live.id
+    assert r_live.winners.most_reliable.explanation.tie_break_criterion == "freshness_provenance"
+
+    # Recent official cached (2h, score 0.80) beats newer community (4m, score 0.60)
+    off_cached = _mk_snap(
+        var_id=var_id,
+        seller_name="Official Cached 2h",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.900"),
+        reliability_evidence_basis="sla_2026",
+        return_policy_days=10,
+        age=timedelta(hours=2),
+        source_type="official_api",
+        live_ttl_minutes=15,
+        now=now,
+    )
+    r_cached = evaluate_variant_comparison(var_id, [comm_newer, off_cached], now=now)
+    assert r_cached.winners.cheapest is not None
+    assert r_cached.winners.cheapest.offer.id == off_cached.id
+    assert r_cached.winners.cheapest.explanation.tie_break_criterion == "freshness_provenance"
+    assert r_cached.winners.best_value is not None
+    assert r_cached.winners.best_value.offer.id == off_cached.id
+    assert r_cached.winners.most_reliable is not None
+    assert r_cached.winners.most_reliable.offer.id == off_cached.id
+    assert r_cached.winners.most_reliable.explanation.tie_break_criterion == "freshness_provenance"
+
+
+def test_cb07_refurbished_used_anomaly_and_stale_classification() -> None:
+    """Anomalous and stale refurbished/used offers never pollute refurbished_and_used[] or new winners."""
+    now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+    var_id = new_uuid7()
+
+    refurb_ok = _mk_snap(
+        var_id=var_id,
+        seller_name="Refurb Normal",
+        current_price=Decimal("300.00"),
+        shipping_charge=Decimal("0.00"),
+        item_condition="refurbished",
+        now=now,
+    )
+    refurb_anom = _mk_snap(
+        var_id=var_id,
+        seller_name="Refurb Anomaly",
+        current_price=Decimal("50.00"),
+        shipping_charge=Decimal("0.00"),
+        item_condition="refurbished",
+        anomaly_flagged=True,
+        now=now,
+    )
+    used_stale = _mk_snap(
+        var_id=var_id,
+        seller_name="Used Stale",
+        current_price=Decimal("100.00"),
+        shipping_charge=Decimal("0.00"),
+        item_condition="used",
+        age=timedelta(days=9),
+        expires_in=timedelta(days=2),
+        now=now,
+    )
+    new_anom = _mk_snap(
+        var_id=var_id,
+        seller_name="New Anomaly",
+        current_price=Decimal("20.00"),
+        shipping_charge=Decimal("0.00"),
+        item_condition="new",
+        anomaly_flagged=True,
+        now=now,
+    )
+
+    res = evaluate_variant_comparison(var_id, [refurb_ok, refurb_anom, used_stale, new_anom], now=now)
+    assert res.active_new_offers == []
+    assert [o.id for o in res.refurbished_and_used] == [refurb_ok.id]
+    assert [o.id for o in res.stale_offers] == [used_stale.id]
+    assert res.stale_offers[0].item_condition == "used"
+    assert {o.id for o in res.excluded_anomaly_offers} == {refurb_anom.id, new_anom.id}
+    assert all(o.anomaly_flagged for o in res.excluded_anomaly_offers)
+    assert res.winners.cheapest is None
+
+    # include_stale=True brings non-anomaly stale used offer into refurbished_and_used[], still NOT new!
+    res_inc = evaluate_variant_comparison(
+        var_id, [refurb_ok, refurb_anom, used_stale, new_anom], include_stale=True, now=now
+    )
+    assert {o.id for o in res_inc.refurbished_and_used} == {used_stale.id, refurb_ok.id}
+    assert {o.id for o in res_inc.excluded_anomaly_offers} == {refurb_anom.id, new_anom.id}
+    assert res_inc.winners.cheapest is None
+
+
+def test_cb08_remaining_tie_breakers_and_cb09_score_transparency() -> None:
+    """Covers evidence_coverage_pct, comparable_total_inr, seller_reliability, last_verified_at & 4dp score."""
+    now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+    var_id = new_uuid7()
+
+    # 1. best_value tie broken by evidence_coverage_pct (100% vs 65%, both score 1.0000!)
+    bv_full = _mk_snap(
+        var_id=var_id,
+        seller_name="BV Full",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("1.000"),
+        reliability_evidence_basis="sla",
+        return_policy_days=30,
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    bv_partial = _mk_snap(
+        var_id=var_id,
+        seller_name="BV Partial",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=None,
+        return_policy_days=None,
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    r_cov = evaluate_variant_comparison(var_id, [bv_partial, bv_full], now=now)
+    assert r_cov.winners.best_value is not None
+    assert r_cov.winners.best_value.offer.id == bv_full.id
+    assert r_cov.winners.best_value.best_value_score == Decimal("1.0000")
+    assert r_cov.winners.best_value.explanation.best_value_score == Decimal("1.0000")
+    assert r_cov.winners.best_value.explanation.tie_broken is True
+    assert r_cov.winners.best_value.explanation.tie_break_criterion == "evidence_coverage_pct"
+
+    # 2. cheapest tie broken by seller_reliability (same price, tax_included, freshness)
+    ch_low_rel = _mk_snap(
+        var_id=var_id,
+        seller_name="CH LowRel",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.700"),
+        reliability_evidence_basis="sla",
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    ch_hi_rel = _mk_snap(
+        var_id=var_id,
+        seller_name="CH HiRel",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.950"),
+        reliability_evidence_basis="sla",
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    r_rel = evaluate_variant_comparison(var_id, [ch_low_rel, ch_hi_rel], now=now)
+    assert r_rel.winners.cheapest is not None
+    assert r_rel.winners.cheapest.offer.id == ch_hi_rel.id
+    assert r_rel.winners.cheapest.explanation.tie_break_criterion == "seller_reliability"
+
+    # 3. cheapest tie broken by last_verified_at (same price, tax, freshness_provenance, reliability)
+    ch_old = _mk_snap(
+        var_id=var_id,
+        seller_name="CH Older",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.850"),
+        reliability_evidence_basis="sla",
+        age=timedelta(minutes=10),
+        now=now,
+    )
+    ch_new = _mk_snap(
+        var_id=var_id,
+        seller_name="CH Newer",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.850"),
+        reliability_evidence_basis="sla",
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    r_ts = evaluate_variant_comparison(var_id, [ch_old, ch_new], now=now)
+    assert r_ts.winners.cheapest is not None
+    assert r_ts.winners.cheapest.offer.id == ch_new.id
+    assert r_ts.winners.cheapest.explanation.tie_break_criterion == "last_verified_at"
+
+    # 4. most_reliable tie broken by comparable_total_inr
+    mr_pricy = _mk_snap(
+        var_id=var_id,
+        seller_name="MR Pricy",
+        current_price=Decimal("900.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.900"),
+        reliability_evidence_basis="sla",
+        now=now,
+    )
+    mr_cheap = _mk_snap(
+        var_id=var_id,
+        seller_name="MR Cheap",
+        current_price=Decimal("800.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.900"),
+        reliability_evidence_basis="sla",
+        now=now,
+    )
+    r_mr = evaluate_variant_comparison(var_id, [mr_pricy, mr_cheap], now=now)
+    assert r_mr.winners.most_reliable is not None
+    assert r_mr.winners.most_reliable.offer.id == mr_cheap.id
+    assert r_mr.winners.most_reliable.explanation.tie_break_criterion == "comparable_total_inr"
+
+    # 5. CB-09: two offers with identical rounded score_int (98) but distinct 4dp best_value_score -> NOT tied!
+    s_hi = _mk_snap(
+        var_id=var_id,
+        seller_name="Score 0.9790",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.916"),
+        reliability_evidence_basis="sla",
+        return_policy_days=30,
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    s_lo = _mk_snap(
+        var_id=var_id,
+        seller_name="Score 0.9750",
+        current_price=Decimal("500.00"),
+        shipping_charge=Decimal("0.00"),
+        reliability_score=Decimal("0.900"),
+        reliability_evidence_basis="sla",
+        return_policy_days=30,
+        age=timedelta(minutes=2),
+        now=now,
+    )
+    r_prec = evaluate_variant_comparison(var_id, [s_lo, s_hi], now=now)
+    assert r_prec.winners.best_value is not None
+    assert r_prec.winners.best_value.offer.id == s_hi.id
+    assert r_prec.winners.best_value.score_int == 98
+    assert r_prec.winners.best_value.best_value_score == Decimal("0.9790")
+    assert r_prec.winners.best_value.explanation.best_value_score == Decimal("0.9790")
+    assert r_prec.winners.best_value.explanation.tie_broken is False
+    # Confirm runner-up also rounds to 98 while trailing at 4dp (0.9750)
+    runner_up_dto = next(o for o in r_prec.active_new_offers if o.id == s_lo.id)
+    runner_scored = score_offer_best_value(
+        runner_up_dto,
+        min_cost=Decimal("500.00"),
+        max_cost=Decimal("500.00"),
+        use_comparable_total=True,
+    )
+    assert runner_scored.score_int == 98
+    assert runner_scored.best_value_score_q == Decimal("0.9750")
+
+
+async def test_cb08_pre_sweep_expired_offer_excluded_over_http(client: AsyncClient) -> None:
+    """An offer past expires_at is excluded immediately by GET /compare even BEFORE expiry sweep runs."""
+    cat_id, prod_id, var_id = await _create_variant_fixture()
+    seller_ids: list[uuid.UUID] = []
+    prov_ids: list[uuid.UUID] = []
+    try:
+        exp_oid, s1, p1 = await _add_seller_offer(
+            var_id=var_id,
+            seller_name="Expired Unswept",
+            current_price=Decimal("250.00"),
+            shipping_charge=Decimal("0.00"),
+            expires_at=datetime.now(UTC) - timedelta(seconds=30),
+        )
+        valid_oid, s2, p2 = await _add_seller_offer(
+            var_id=var_id,
+            seller_name="Active Valid",
+            current_price=Decimal("500.00"),
+            shipping_charge=Decimal("0.00"),
+            expires_at=datetime.now(UTC) + timedelta(days=2),
+        )
+        seller_ids.extend([s1, s2])
+        prov_ids.extend([p1, p2])
+
+        # Do NOT call sweep_expired_offers_batch; verify dynamic HTTP exclusion!
+        r = await client.get(f"/api/v1/variants/{var_id}/compare")
+        assert r.status_code == 200, r.text
+        data = r.json()["data"]
+        assert all(o["id"] != str(exp_oid) for o in data["active_new_offers"])
+        assert data["winners"]["cheapest"]["offer"]["id"] == str(valid_oid)
+    finally:
+        await _cleanup_fixture(cat_id, prod_id, var_id, seller_ids, prov_ids)
+
+
+async def test_cb03_redis_stampede_coalescing_and_timeout_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent cold-cache requests coalesce via Redis lock & polling; timeout falls back safely."""
+    cat_id, prod_id, var_id = await _create_variant_fixture()
+    seller_ids: list[uuid.UUID] = []
+    prov_ids: list[uuid.UUID] = []
+    try:
+        oid, sid, pid = await _add_seller_offer(
+            var_id=var_id,
+            seller_name="Stampede Store",
+            current_price=Decimal("600.00"),
+            shipping_charge=Decimal("40.00"),
+            tax_status="included",
+        )
+        seller_ids.append(sid)
+        prov_ids.append(pid)
+
+        # Spy on repository query with a small delay so waiters contend on the real Redis lock
+        orig_list = pricing_service.repo.list_offers_for_variant_joined
+        db_calls = 0
+
+        async def _counted_list(*args: object, **kwargs: object) -> object:
+            nonlocal db_calls
+            db_calls += 1
+            await asyncio.sleep(0.06)
+            return await orig_list(*args, **kwargs)  # type: ignore[arg-type]
+
+        async def _run_compare() -> tuple[str, uuid.UUID | None]:
+            async with async_session_factory() as session:
+                comp, status_str = await pricing_service.compare_variant_offers(session, var_id)
+                wid = comp.winners.cheapest.offer.id if comp.winners.cheapest else None
+                return status_str, wid
+
+        with monkeypatch.context() as mp:
+            mp.setattr(pricing_service.repo, "list_offers_for_variant_joined", _counted_list)
+            results = await asyncio.gather(*[_run_compare() for _ in range(5)])
+
+        statuses = [s for s, _ in results]
+        winners = {w for _, w in results}
+        assert db_calls == 1, f"Expected single DB query under stampede, got {db_calls}"
+        assert statuses.count("miss") == 1
+        assert statuses.count("hit") == 4
+        assert winners == {oid}
+
+        # Timeout fallback: pre-hold lock key so waiter times out and falls back safely to PG without overwrite
+        await _clear_variant_redis_keys(var_id)
+        cache_key, params_hash = pricing_service._compare_cache_key(
+            var_id, budget_cap_inr=None, include_stale=False, allow_unconfirmed_shipping=False
+        )
+        lock_key = f"lock:compare:{var_id}:{params_hash}"
+        redis = get_redis()
+        await redis.set(lock_key, "other-holder", ex=5)
+        try:
+            async with async_session_factory() as session:
+                comp_fb, status_fb = await pricing_service.compare_variant_offers(session, var_id)
+                assert status_fb == "miss"
+                assert comp_fb.winners.cheapest is not None
+                assert comp_fb.winners.cheapest.offer.id == oid
+                assert await redis.get(cache_key) is not None
+                # Waiter MUST NOT delete another holder's lock!
+                assert await redis.get(lock_key) == "other-holder"
+        finally:
+            await redis.delete(lock_key)
+    finally:
+        await _cleanup_fixture(cat_id, prod_id, var_id, seller_ids, prov_ids)
+
+
+async def test_cb04_provider_live_ttl_update_cache_invalidation(client: AsyncClient) -> None:
+    """Changing live_ttl_minutes invalidates compare cache & recalculates; unchanged/unrelated does not."""
+    admin_id, admin_tok = await _mk_user(client, "cb04_adm", role="platform_admin")
+    cat_id, prod_id, var_id = await _create_variant_fixture()
+    seller_ids: list[uuid.UUID] = []
+    prov_ids: list[uuid.UUID] = []
+    orig_key: str | None = None
+    orig_ttl: int | None = None
+    orig_rpm: int | None = None
+    try:
+        async with async_session_factory() as session:
+            cfg = (
+                await session.execute(select(ProviderConfig).order_by(ProviderConfig.id.asc()).limit(1))
+            ).scalar_one()
+            cfg_id = cfg.id
+            orig_key = cfg.provider_key
+            orig_ttl = cfg.live_ttl_minutes
+            orig_rpm = cfg.rpm_limit
+
+        # Offer verified 2m ago -> live with TTL=15, cached with TTL=0!
+        oid, sid, pid = await _add_seller_offer(
+            var_id=var_id,
+            seller_name="TTL Governed Store",
+            current_price=Decimal("700.00"),
+            shipping_charge=Decimal("50.00"),
+            last_verified_at=datetime.now(UTC) - timedelta(minutes=2),
+            provider_config_id=cfg_id,
+        )
+        seller_ids.append(sid)
+        prov_ids.append(pid)
+
+        # Ensure starting TTL is 15
+        if orig_ttl != 15:
+            await client.patch(
+                f"/api/v1/admin/providers/{orig_key}",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={"live_ttl_minutes": 15},
+            )
+
+        # Warm cache -> live
+        r1 = await client.get(f"/api/v1/variants/{var_id}/compare")
+        assert r1.status_code == 200 and r1.json()["meta"]["cache_status"] == "miss"
+        assert r1.json()["data"]["winners"]["cheapest"]["offer"]["price_state"] == "live"
+
+        # Unchanged TTL -> cache stays HOT (hit)
+        ru1 = await client.patch(
+            f"/api/v1/admin/providers/{orig_key}",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"live_ttl_minutes": 15},
+        )
+        assert ru1.status_code == 200, ru1.text
+        assert (await client.get(f"/api/v1/variants/{var_id}/compare")).json()["meta"]["cache_status"] == "hit"
+
+        # Unrelated field (rpm_limit) -> cache stays HOT (hit)
+        new_rpm = (orig_rpm or 60) + 1
+        ru2 = await client.patch(
+            f"/api/v1/admin/providers/{orig_key}",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"rpm_limit": new_rpm},
+        )
+        assert ru2.status_code == 200, ru2.text
+        assert (await client.get(f"/api/v1/variants/{var_id}/compare")).json()["meta"]["cache_status"] == "hit"
+
+        # Actual TTL change (15 -> 0) -> cache INVALIDATED and recalculated as cached!
+        rc = await client.patch(
+            f"/api/v1/admin/providers/{orig_key}",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"live_ttl_minutes": 0},
+        )
+        assert rc.status_code == 200, rc.text
+        r_after = await client.get(f"/api/v1/variants/{var_id}/compare")
+        assert r_after.status_code == 200
+        assert r_after.json()["meta"]["cache_status"] == "miss"
+        assert r_after.json()["data"]["winners"]["cheapest"]["offer"]["id"] == str(oid)
+        assert r_after.json()["data"]["winners"]["cheapest"]["offer"]["price_state"] == "cached"
+    finally:
+        if orig_key is not None:
+            async with async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "UPDATE provider_configs SET live_ttl_minutes = :ttl, rpm_limit = :rpm "
+                        "WHERE provider_key = :k"
+                    ),
+                    {"ttl": orig_ttl, "rpm": orig_rpm, "k": orig_key},
+                )
+                await session.commit()
+        await _cleanup_fixture(cat_id, prod_id, var_id, seller_ids, prov_ids, user_ids=[admin_id])
