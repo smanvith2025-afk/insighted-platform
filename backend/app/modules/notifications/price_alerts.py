@@ -98,13 +98,15 @@ class AlertTriggerDecision:
     payload: dict[str, Any]
 
 
-def _is_fx_fresh_for_alert(offer: Offer, ref_now: datetime) -> bool:
+def is_fx_fresh_for_offer(offer: Offer, ref_now: datetime) -> bool:
+    """Validate INR currency and finite, positive, unexpired, non-future FX provenance (<=72h)."""
     if str(offer.currency).strip().upper() != "INR":
         return False
     native_curr = offer.native_currency.strip().upper() if offer.native_currency else None
     if not native_curr or native_curr == "INR":
         return True
-    if offer.fx_rate_to_inr is None or offer.fx_rate_to_inr <= Decimal("0"):
+    rate = offer.fx_rate_to_inr
+    if not isinstance(rate, Decimal) or not rate.is_finite() or rate <= Decimal("0"):
         return False
     if offer.fx_observed_at is None:
         return False
@@ -134,7 +136,7 @@ def select_alert_eligible_offer(
             continue
         if prov.source_type == "community_verified":
             continue
-        if not _is_fx_fresh_for_alert(offer, ref_now):
+        if not is_fx_fresh_for_offer(offer, ref_now):
             continue
 
         live_ttl = pcfg.live_ttl_minutes if pcfg is not None else None
@@ -269,11 +271,11 @@ def evaluate_alert_against_offers(
         chosen = target_cand
         reason = "target_price"
 
-    # 4. Price/offer novelty deduplication (suppresses unchanged price on same offer even after cooldown)
+    # 4. Strict price-improvement novelty check (CE-02): once triggered, any subsequent trigger
+    #    must be strictly cheaper than `last_triggered_price_inr` regardless of seller/offer_id.
     if (
         alert.last_triggered_price_inr is not None
         and chosen.eval_price_inr >= alert.last_triggered_price_inr
-        and alert.last_triggered_offer_id == chosen.offer_id
     ):
         return None
 

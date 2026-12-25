@@ -28,6 +28,7 @@ from app.modules.budget.schemas import (
 )
 from app.modules.discovery.identity import sanitize_text
 from app.modules.discovery.models import Product, ProductVariant
+from app.modules.notifications.price_alerts import is_fx_fresh_for_offer
 from app.modules.pricing import repository as pricing_repo
 from app.modules.pricing.fx import MAX_INR_AMOUNT, ensure_finite_decimal, quantize_inr
 from app.modules.pricing.models import Offer, ProviderConfig, Seller
@@ -118,6 +119,8 @@ def _select_best_watchlist_offer(
     candidates: list[_BestWatchlistOffer] = []
     for offer, seller, prov, pcfg in rows:
         if offer.anomaly_flagged or offer.item_condition != "new":
+            continue
+        if not is_fx_fresh_for_offer(offer, ref_now):
             continue
         live_ttl = pcfg.live_ttl_minutes if pcfg is not None else None
         eff_state, eff_tier = compute_effective_price_state(
