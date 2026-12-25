@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import uuid
 from dataclasses import dataclass
@@ -25,12 +24,38 @@ logger = structlog.get_logger(__name__)
 INR_QUANT = Decimal("0.01")
 RATE_QUANT = Decimal("0.000001")
 FX_MAX_STALE_HOURS = 72
+FX_MAX_FUTURE_SKEW = timedelta(minutes=5)
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
-_FX_CACHE_TTL_SECONDS = 300
 
 
 class FxUnavailableError(ValueError):
     """Raised when no verified, unexpired, non-stale FX snapshot exists for a currency pair."""
+
+
+class FxDuplicateError(ValueError):
+    """Raised when an FX snapshot conflicts with an existing unique (pair, source, observed_at) row."""
+
+
+def ensure_finite_decimal(
+    value: Decimal,
+    field_name: str,
+    *,
+    allow_zero: bool = True,
+) -> Decimal:
+    """Validate that value is a finite, non-negative (or strictly positive) Decimal (C-02)."""
+    if not isinstance(value, Decimal):
+        raise TypeError(f"{field_name} must be Decimal, got {type(value).__name__}")
+    if not value.is_finite():
+        raise ValueError(f"{field_name} must be a finite Decimal.")
+    if allow_zero:
+        if value < Decimal("0"):
+            raise ValueError(f"{field_name} cannot be negative.")
+        if value == Decimal("0"):
+            return Decimal("0")
+    else:
+        if value <= Decimal("0"):
+            raise ValueError(f"{field_name} must be strictly positive.")
+    return value
 
 
 @dataclass(frozen=True)
@@ -45,17 +70,15 @@ class FxConversionResult:
 
 
 def quantize_inr(value: Decimal) -> Decimal:
-    """Round an INR monetary Decimal using ROUND_HALF_UP to 2 decimal places."""
-    if not isinstance(value, Decimal):
-        raise TypeError(f"Monetary values must be Decimal, got {type(value).__name__}")
-    return value.quantize(INR_QUANT, rounding=ROUND_HALF_UP)
+    """Round a finite INR monetary Decimal using ROUND_HALF_UP to 2 decimal places."""
+    checked = ensure_finite_decimal(value, "amount_inr", allow_zero=True)
+    return checked.quantize(INR_QUANT, rounding=ROUND_HALF_UP)
 
 
 def quantize_rate(value: Decimal) -> Decimal:
-    """Quantize an FX rate Decimal to 6 decimal places using ROUND_HALF_UP."""
-    if not isinstance(value, Decimal):
-        raise TypeError(f"FX rates must be Decimal, got {type(value).__name__}")
-    return value.quantize(RATE_QUANT, rounding=ROUND_HALF_UP)
+    """Quantize a finite positive FX rate Decimal to 6 decimal places using ROUND_HALF_UP."""
+    checked = ensure_finite_decimal(value, "fx_rate", allow_zero=False)
+    return checked.quantize(RATE_QUANT, rounding=ROUND_HALF_UP)
 
 
 def normalize_currency_code(currency: str) -> str:
@@ -89,11 +112,18 @@ def _is_snapshot_usable(snap: FxRateSnapshot, now: datetime) -> bool:
         return False
     if snap.quote_currency != "INR":
         return False
+    if snap.base_currency == snap.quote_currency:
+        return False
+    ref_now = now if now.tzinfo else now.replace(tzinfo=UTC)
     obs = snap.observed_at if snap.observed_at.tzinfo else snap.observed_at.replace(tzinfo=UTC)
     exp = snap.expires_at if snap.expires_at.tzinfo else snap.expires_at.replace(tzinfo=UTC)
-    if exp < now:
+    if obs > ref_now + FX_MAX_FUTURE_SKEW:
         return False
-    if (now - obs) > timedelta(hours=FX_MAX_STALE_HOURS):
+    if exp < ref_now:
+        return False
+    if (ref_now - obs) > timedelta(hours=FX_MAX_STALE_HOURS):
+        return False
+    if not isinstance(snap.rate, Decimal) or not snap.rate.is_finite():
         return False
     return bool(snap.rate > Decimal("0"))
 
@@ -108,6 +138,8 @@ async def get_latest_valid_fx_snapshot(
     """Return the latest verified, unexpired FX snapshot <= 72h old, or raise FxUnavailableError."""
     base = normalize_currency_code(base_currency)
     quote = normalize_currency_code(quote_currency)
+    if base == quote:
+        raise ValueError("base_currency and quote_currency must be distinct.")
     ref_now = now if now is not None else datetime.now(UTC)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=UTC)
@@ -122,7 +154,7 @@ async def get_latest_valid_fx_snapshot(
             FxRateSnapshot.is_verified.is_(True),
             FxRateSnapshot.expires_at >= ref_now,
             FxRateSnapshot.observed_at >= stale_cutoff,
-            FxRateSnapshot.observed_at <= ref_now + timedelta(minutes=5),
+            FxRateSnapshot.observed_at <= ref_now + FX_MAX_FUTURE_SKEW,
             FxRateSnapshot.rate > 0,
         )
         .order_by(desc(FxRateSnapshot.observed_at), desc(FxRateSnapshot.created_at))
@@ -144,14 +176,11 @@ async def convert_to_inr(
     snapshot: FxRateSnapshot | None = None,
     now: datetime | None = None,
 ) -> FxConversionResult:
-    """Convert a Decimal monetary amount into INR using a verified FX snapshot (or passthrough for INR)."""
-    if not isinstance(amount, Decimal):
-        raise TypeError(f"amount must be Decimal, got {type(amount).__name__}")
-    if amount < Decimal("0"):
-        raise ValueError("Monetary amount cannot be negative.")
+    """Convert a finite Decimal monetary amount into INR using a verified FX snapshot."""
+    checked_amount = ensure_finite_decimal(amount, "amount", allow_zero=True)
 
     code = normalize_currency_code(currency)
-    native_quant = quantize_inr(amount)
+    native_quant = quantize_inr(checked_amount)
     if code == "INR":
         return FxConversionResult(
             amount_inr=native_quant,
@@ -173,13 +202,15 @@ async def convert_to_inr(
     else:
         if fx_snap.base_currency != code or not _is_snapshot_usable(fx_snap, ref_now):
             raise FxUnavailableError(
-                f"Provided FX snapshot is unverified, expired, wrong pair, or older than {FX_MAX_STALE_HOURS}h."
+                f"Provided FX snapshot is unverified, expired, future-dated, wrong pair, "
+                f"or older than {FX_MAX_STALE_HOURS}h."
             )
 
     try:
-        rate = quantize_rate(Decimal(str(fx_snap.rate)))
-        inr_amount = quantize_inr(amount * rate)
-    except InvalidOperation as exc:
+        raw_rate = ensure_finite_decimal(Decimal(str(fx_snap.rate)), "fx_rate", allow_zero=False)
+        rate = quantize_rate(raw_rate)
+        inr_amount = quantize_inr(checked_amount * rate)
+    except (InvalidOperation, ValueError) as exc:
         raise FxUnavailableError(f"Invalid FX rate value for {code}/INR.") from exc
 
     obs_ts = fx_snap.observed_at if fx_snap.observed_at.tzinfo else fx_snap.observed_at.replace(tzinfo=UTC)
@@ -213,17 +244,20 @@ async def admin_create_fx_snapshot(
     quote = normalize_currency_code(quote_currency)
     if quote != "INR":
         raise ValueError("Only quote_currency='INR' is supported in Phase 4C.")
-    if rate <= Decimal("0"):
-        raise ValueError("FX rate must be strictly positive.")
+    if base == quote:
+        raise ValueError("base_currency and quote_currency must be distinct.")
+    checked_rate = ensure_finite_decimal(rate, "rate", allow_zero=False)
     obs_utc = observed_at if observed_at.tzinfo else observed_at.replace(tzinfo=UTC)
     exp_utc = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+    if obs_utc > datetime.now(UTC) + FX_MAX_FUTURE_SKEW:
+        raise ValueError("observed_at cannot be more than 5 minutes in the future.")
     if exp_utc < obs_utc:
         raise ValueError("expires_at must be greater than or equal to observed_at.")
 
     snap = FxRateSnapshot(
         base_currency=base,
         quote_currency=quote,
-        rate=quantize_rate(rate),
+        rate=quantize_rate(checked_rate),
         source_name=source_name.strip()[:64],
         source_url=source_url,
         observed_at=obs_utc,
@@ -236,7 +270,7 @@ async def admin_create_fx_snapshot(
         await db.flush()
     except IntegrityError as exc:
         await db.rollback()
-        raise ValueError(
+        raise FxDuplicateError(
             "An FX rate snapshot for this currency pair, source_name, and observed_at already exists."
         ) from exc
 
@@ -261,27 +295,6 @@ async def admin_create_fx_snapshot(
     await db.commit()
     await db.refresh(snap)
     await invalidate_fx_cache(base, quote)
-
-    # Best-effort prime for verified snapshot (no silent failure)
-    if snap.is_verified and _is_snapshot_usable(snap, datetime.now(UTC)):
-        try:
-            redis = get_redis()
-            await redis.set(
-                _fx_cache_key(base, quote),
-                json.dumps(
-                    {
-                        "id": str(snap.id),
-                        "rate": str(snap.rate),
-                        "source_name": snap.source_name,
-                        "observed_at": obs_utc.isoformat(),
-                        "expires_at": exp_utc.isoformat(),
-                    }
-                ),
-                ex=_FX_CACHE_TTL_SECONDS,
-            )
-        except Exception:  # pragma: no cover - best effort cache write
-            pass
-
     return snap
 
 

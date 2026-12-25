@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import time
 import uuid
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 import structlog
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.database import async_session_factory
 from app.core.ids import new_uuid7
 from app.core.logging import scrub_text_secrets, scrub_url_secrets
 from app.core.rate_limit import enforce_rate_limit
@@ -33,12 +35,21 @@ from app.core.security import hash_ip
 from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.discovery.identity import sanitize_text
-from app.modules.discovery.models import ProductVariant
 from app.modules.pricing import fx as fx_service
 from app.modules.pricing import repository as repo
 from app.modules.pricing.ingestion import ingest_provider_item
-from app.modules.pricing.models import FxRateSnapshot, ProviderConfig, ProviderSyncRun
+from app.modules.pricing.models import (
+    FxRateSnapshot,
+    Offer,
+    OfferConfirmation,
+    OfferConflictLog,
+    ProviderConfig,
+    ProviderSyncRun,
+)
 from app.modules.pricing.normalizer import (
+    COMMUNITY_EXPIRY_DAYS,
+    CROSS_SOURCE_PRICE_DISAGREEMENT_THRESHOLD,
+    PRICE_JUMP_ANOMALY_THRESHOLD,
     NormalizedOfferInput,
     OfferNormalizationError,
     compute_cost_breakdown,
@@ -868,9 +879,7 @@ async def list_variant_offers(
     now: datetime | None = None,
 ) -> tuple[list[OfferDTO], int, list[str]]:
     """Return normalized offers for an exact variant with dynamic freshness and honest shipping flags."""
-    variant = (
-        await db.execute(select(ProductVariant).where(ProductVariant.id == variant_id))
-    ).scalar_one_or_none()
+    variant = await repo.get_active_variant_with_product(db, variant_id)
     if variant is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1040,7 +1049,16 @@ async def submit_community_offer_report(
     payload: CommunityOfferReportRequest,
     client_ip: str | None = None,
 ) -> CommunityOfferReportResponseDTO:
-    """Accept a verified-student community price report without fetching the submitted URL."""
+    """Accept a verified-student community price report with DB-enforced per-user confirmation dedup.
+
+    Security & Integrity Invariants:
+    - Never fetches `payload.seller_url`.
+    - Enforces active, non-soft-deleted parent Product (C-03).
+    - Uses segregated `sha256("community:" + canonical_url)` hash so official offers are never overwritten.
+    - Enforces one confirmation per `(offer_id, user_id)` via `offer_confirmations` (C-01).
+    - Conflicting prices (>5% divergence) NEVER increment `confirmation_count` and log `price_disagreement`.
+    - Serializes concurrent first-inserts via PostgreSQL advisory locking (C-04).
+    """
     # Fail-closed per-user quotas: 5/min and 10/day
     await enforce_rate_limit(
         scope="community_report_min",
@@ -1064,14 +1082,27 @@ async def submit_community_offer_report(
             detail="seller_url must be a valid public HTTPS URL without credentials or private host/IP.",
         )
 
-    variant = (
-        await db.execute(select(ProductVariant).where(ProductVariant.id == payload.variant_id))
-    ).scalar_one_or_none()
+    variant = await repo.get_active_variant_with_product(db, payload.variant_id)
     if variant is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Product variant not found.",
         )
+
+    try:
+        observed_q = fx_service.quantize_inr(
+            fx_service.ensure_finite_decimal(
+                payload.observed_price_inr, "observed_price_inr", allow_zero=False
+            )
+        )
+        if payload.mrp_inr is not None:
+            fx_service.ensure_finite_decimal(payload.mrp_inr, "mrp_inr", allow_zero=False)
+        if payload.shipping_charge_inr is not None:
+            fx_service.ensure_finite_decimal(
+                payload.shipping_charge_inr, "shipping_charge_inr", allow_zero=True
+            )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     clean_seller_name = sanitize_text(payload.seller_name, max_len=180)
     if len(clean_seller_name) < 2:
@@ -1090,74 +1121,264 @@ async def submit_community_offer_report(
     )
 
     now = datetime.now(UTC)
-    prov = SourceProvenance(
-        source_type="community_verified",
-        provider_name="student_community_report",
-        external_ref=str(student_user.id),
-        source_url=safe_url,
-        fetched_at=now,
-        normalization_version="v2_4ca",
-    )
-    db.add(prov)
-    await db.flush()
-
-    # Segregated hash namespace so community reports NEVER overwrite official API/feed offers.
     segregated_hash = compute_offer_url_hash(safe_url, namespace_prefix="community:")
-    try:
-        res = await normalize_and_upsert_offer(
-            db,
-            NormalizedOfferInput(
-                variant_id=variant.id,
-                seller_id=seller.id,
-                provenance_id=prov.id,
-                source_type="community_verified",
-                seller_url=safe_url,
-                current_price=payload.observed_price_inr,
-                currency="INR",
-                mrp=payload.mrp_inr,
-                shipping_charge=payload.shipping_charge_inr,
-                platform_fee=Decimal("0.00"),
-                other_charges=Decimal("0.00"),
-                tax_status=payload.tax_status,
-                item_condition=payload.item_condition,
-                availability=payload.availability,
-                delivery_note=clean_note,
-                observed_at=now,
-                is_community=True,
-                url_hash_override=segregated_hash,
-            ),
-            now=now,
+
+    # Serialize concurrent community submissions targeting the same segregated offer key (C-04).
+    await repo.acquire_advisory_xact_lock(
+        db, "offer", str(variant.id), str(seller.id), segregated_hash, payload.item_condition
+    )
+    existing = (
+        await db.execute(
+            select(Offer)
+            .where(
+                Offer.variant_id == variant.id,
+                Offer.seller_id == seller.id,
+                Offer.offer_url_hash == segregated_hash,
+                Offer.item_condition == payload.item_condition,
+            )
+            .with_for_update()
         )
-    except OfferNormalizationError as exc:
-        await db.rollback()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    ).scalar_one_or_none()
+
+    first_conflict_id: uuid.UUID | None = None
+    duplicate_confirmation = False
+    offer_id: uuid.UUID
+    final_confirmation_count: int
+    final_anomaly_flagged: bool
+    conflict_count = 0
+
+    if existing is None:
+        prov = SourceProvenance(
+            source_type="community_verified",
+            provider_name="student_community_report",
+            external_ref=str(student_user.id),
+            source_url=safe_url,
+            fetched_at=now,
+            normalization_version="v2_4ca",
+        )
+        db.add(prov)
+        await db.flush()
+        try:
+            res = await normalize_and_upsert_offer(
+                db,
+                NormalizedOfferInput(
+                    variant_id=variant.id,
+                    seller_id=seller.id,
+                    provenance_id=prov.id,
+                    source_type="community_verified",
+                    seller_url=safe_url,
+                    current_price=observed_q,
+                    currency="INR",
+                    mrp=payload.mrp_inr,
+                    shipping_charge=payload.shipping_charge_inr,
+                    platform_fee=Decimal("0.00"),
+                    other_charges=Decimal("0.00"),
+                    tax_status=payload.tax_status,
+                    item_condition=payload.item_condition,
+                    availability=payload.availability,
+                    delivery_note=clean_note,
+                    observed_at=now,
+                    is_community=True,
+                    url_hash_override=segregated_hash,
+                ),
+                now=now,
+            )
+        except OfferNormalizationError as exc:
+            await db.rollback()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        conf_stmt = (
+            pg_insert(OfferConfirmation)
+            .values(
+                id=new_uuid7(),
+                offer_id=res.offer.id,
+                user_id=student_user.id,
+                provenance_id=prov.id,
+                reported_price_inr=res.offer.current_price,
+            )
+            .on_conflict_do_nothing(index_elements=["offer_id", "user_id"])
+        )
+        await db.execute(conf_stmt)
+        res.offer.confirmation_count = int(
+            (
+                await db.execute(
+                    select(func.count(OfferConfirmation.id)).where(
+                        OfferConfirmation.offer_id == res.offer.id
+                    )
+                )
+            ).scalar_one()
+        )
+        offer_id = res.offer.id
+        final_confirmation_count = res.offer.confirmation_count
+        final_anomaly_flagged = res.offer.anomaly_flagged
+        conflict_count = len(res.conflict_log_ids)
+        first_conflict_id = res.conflict_log_ids[0] if res.conflict_log_ids else None
+    else:
+        offer_id = existing.id
+        if existing.current_price > Decimal("0"):
+            denom = max(existing.current_price, observed_q)
+            diff_ratio = abs(observed_q - existing.current_price) / denom
+        else:
+            diff_ratio = Decimal("1")
+
+        if diff_ratio <= CROSS_SOURCE_PRICE_DISAGREEMENT_THRESHOLD:
+            # Agreeing price (<= 5%): confirm strictly once per (offer_id, user_id).
+            already_confirmed = (
+                await db.execute(
+                    select(OfferConfirmation.id).where(
+                        OfferConfirmation.offer_id == existing.id,
+                        OfferConfirmation.user_id == student_user.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if already_confirmed is not None:
+                duplicate_confirmation = True
+            else:
+                prov = SourceProvenance(
+                    source_type="community_verified",
+                    provider_name="student_community_report",
+                    external_ref=str(student_user.id),
+                    source_url=safe_url,
+                    fetched_at=now,
+                    normalization_version="v2_4ca",
+                )
+                db.add(prov)
+                await db.flush()
+                inserted_id = (
+                    await db.execute(
+                        pg_insert(OfferConfirmation)
+                        .values(
+                            id=new_uuid7(),
+                            offer_id=existing.id,
+                            user_id=student_user.id,
+                            provenance_id=prov.id,
+                            reported_price_inr=observed_q,
+                        )
+                        .on_conflict_do_nothing(index_elements=["offer_id", "user_id"])
+                        .returning(OfferConfirmation.id)
+                    )
+                ).scalar_one_or_none()
+                if inserted_id is None:
+                    duplicate_confirmation = True
+                else:
+                    existing.confirmation_count = int(
+                        (
+                            await db.execute(
+                                select(func.count(OfferConfirmation.id)).where(
+                                    OfferConfirmation.offer_id == existing.id
+                                )
+                            )
+                        ).scalar_one()
+                    )
+                    existing_ts = (
+                        existing.last_verified_at
+                        if existing.last_verified_at.tzinfo
+                        else existing.last_verified_at.replace(tzinfo=UTC)
+                    )
+                    if now >= existing_ts:
+                        existing.last_verified_at = now
+                        existing.expires_at = now + timedelta(days=COMMUNITY_EXPIRY_DAYS)
+                    existing.is_active = True
+                    existing.price_state = "community_verified"
+                    existing.freshness_tier = "live_lt_15m"
+                    await db.flush()
+            final_confirmation_count = existing.confirmation_count
+            final_anomaly_flagged = existing.anomaly_flagged
+        else:
+            # Conflicting price (> 5%): NEVER inflate confirmation_count or overwrite existing price.
+            prov = SourceProvenance(
+                source_type="community_verified",
+                provider_name="student_community_report",
+                external_ref=str(student_user.id),
+                source_url=safe_url,
+                fetched_at=now,
+                normalization_version="v2_4ca",
+            )
+            db.add(prov)
+            await db.flush()
+            pct_quant = Decimal("0.01")
+            diff_pct = (diff_ratio * Decimal("100")).quantize(pct_quant, rounding=ROUND_HALF_UP)
+            disagreement = OfferConflictLog(
+                variant_id=variant.id,
+                offer_id=existing.id,
+                conflict_type="price_disagreement",
+                source_a_provenance_id=existing.provenance_id,
+                source_b_provenance_id=prov.id,
+                value_a={
+                    "offer_id": str(existing.id),
+                    "current_price_inr": str(existing.current_price),
+                    "availability": existing.availability,
+                },
+                value_b={
+                    "reported_by_user_id": str(student_user.id),
+                    "reported_price_inr": str(observed_q),
+                    "availability": payload.availability,
+                },
+                delta_pct=diff_pct,
+                resolution_rule="community_price_disagreement_pending_review",
+                resolved_status="pending_review",
+            )
+            db.add(disagreement)
+            conflict_count = 1
+            if existing.current_price > Decimal("0"):
+                prev_ts = (
+                    existing.last_verified_at
+                    if existing.last_verified_at.tzinfo
+                    else existing.last_verified_at.replace(tzinfo=UTC)
+                )
+                jump_ratio = abs(observed_q - existing.current_price) / existing.current_price
+                if abs(now - prev_ts) <= timedelta(hours=24) and jump_ratio > PRICE_JUMP_ANOMALY_THRESHOLD:
+                    existing.anomaly_flagged = True
+                    jump_pct = (jump_ratio * Decimal("100")).quantize(pct_quant, rounding=ROUND_HALF_UP)
+                    db.add(
+                        OfferConflictLog(
+                            variant_id=variant.id,
+                            offer_id=existing.id,
+                            conflict_type="price_jump_anomaly",
+                            source_a_provenance_id=existing.provenance_id,
+                            source_b_provenance_id=prov.id,
+                            value_a={"current_price_inr": str(existing.current_price)},
+                            value_b={
+                                "reported_by_user_id": str(student_user.id),
+                                "reported_price_inr": str(observed_q),
+                            },
+                            delta_pct=jump_pct,
+                            resolution_rule="flag_anomaly_pending_review",
+                            resolved_status="pending_review",
+                        )
+                    )
+                    conflict_count += 1
+            await db.flush()
+            first_conflict_id = disagreement.id
+            final_confirmation_count = existing.confirmation_count
+            final_anomaly_flagged = existing.anomaly_flagged
 
     db.add(
         AuditLog(
             actor_user_id=student_user.id,
             action="offer.community_report_submitted",
             resource_type="offer",
-            resource_id=str(res.offer.id),
+            resource_id=str(offer_id),
             ip_hash=hash_ip(client_ip),
             metadata_json={
                 "variant_id": str(variant.id),
                 "seller_id": str(seller.id),
-                "price_inr": str(res.offer.current_price),
+                "price_inr": str(observed_q),
                 "item_condition": payload.item_condition,
-                "anomaly_flagged": res.anomaly_flagged,
-                "conflict_count": len(res.conflict_log_ids),
+                "duplicate_confirmation": duplicate_confirmation,
+                "anomaly_flagged": final_anomaly_flagged,
+                "conflict_count": conflict_count,
             },
         )
     )
     await db.commit()
     await invalidate_variant_pricing_caches({variant.id})
 
-    first_conflict_id: uuid.UUID | None = res.conflict_log_ids[0] if res.conflict_log_ids else None
     return CommunityOfferReportResponseDTO(
-        offer_id=res.offer.id,
+        offer_id=offer_id,
         price_state="community_verified",
-        confirmation_count=res.offer.confirmation_count,
-        anomaly_flagged=res.anomaly_flagged,
+        confirmation_count=final_confirmation_count,
+        anomaly_flagged=final_anomaly_flagged,
         conflict_log_id=first_conflict_id,
     )
 
@@ -1185,6 +1406,14 @@ async def admin_create_fx_rate(
     payload: FxRateSnapshotCreateRequest,
     client_ip: str | None = None,
 ) -> FxRateSnapshotDTO:
+    # Account-scoped fail-closed limit complementing the router's IP-level layer (C-08).
+    await enforce_rate_limit(
+        scope="admin_fx_rates_create_user",
+        identifier=str(admin_user.id),
+        limit=20,
+        window_seconds=60,
+        fail_closed_on_outage=True,
+    )
     scrubbed_url: str | None = None
     if payload.source_url:
         scrubbed_url = safe_external_https_url(payload.source_url)
@@ -1207,7 +1436,9 @@ async def admin_create_fx_rate(
             is_verified=payload.is_verified,
             client_ip=client_ip,
         )
-    except ValueError as exc:
+    except fx_service.FxDuplicateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _fx_to_dto(snap)
 
@@ -1264,4 +1495,40 @@ async def sweep_expired_offers_batch(
     return {
         "expired_count": len(expired_rows),
         "variants_invalidated": len(affected_variants),
+    }
+
+
+async def sweep_expired_offers_drain(
+    *,
+    batch_size: int = 500,
+    max_batches: int = 20,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Drain expired offers across bounded per-batch transactions (C-09)."""
+    safe_batch = max(1, min(batch_size, 500))
+    safe_max_batches = max(1, min(max_batches, 100))
+    total_expired = 0
+    total_variants = 0
+    batches_processed = 0
+    truncated = False
+
+    for _ in range(safe_max_batches):
+        async with async_session_factory() as session:
+            res = await sweep_expired_offers_batch(session, batch_size=safe_batch, now=now)
+        count = int(res["expired_count"])
+        if count == 0:
+            break
+        batches_processed += 1
+        total_expired += count
+        total_variants += int(res["variants_invalidated"])
+        if count < safe_batch:
+            break
+    else:
+        truncated = True
+
+    return {
+        "expired_count": total_expired,
+        "variants_invalidated": total_variants,
+        "batches_processed": batches_processed,
+        "truncated": truncated,
     }

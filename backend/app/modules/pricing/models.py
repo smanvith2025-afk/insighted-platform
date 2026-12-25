@@ -1,4 +1,4 @@
-"""S4 Seller & Price Intelligence ORM models (#18-#20, #35, #52, #53, #56, #57)."""
+"""S4 Seller & Price Intelligence ORM models (#18-#20, #35, #52, #53, #56, #57, #58)."""
 
 from __future__ import annotations
 
@@ -46,6 +46,8 @@ class Seller(Base):
             name="reliability_requires_basis",
         ),
         Index("ix_sellers_type_domain", "seller_type", "domain"),
+        # Migration 0006 adds functional unique index:
+        # uq_sellers_norm_name_domain ON sellers (lower(name), coalesce(lower(domain), ''))
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
@@ -481,6 +483,34 @@ class FxRateSnapshot(Base):
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class OfferConfirmation(Base):
+    """Per-user deduplicated community offer confirmation ledger (#58, C-01)."""
+
+    __tablename__ = "offer_confirmations"
+    __table_args__ = (
+        UniqueConstraint("offer_id", "user_id", name="uq_offer_confirmations_offer_user"),
+        CheckConstraint("reported_price_inr > 0", name="pos_price"),
+        Index("ix_offer_confirmations_user", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
+    offer_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("offers.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    provenance_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("source_provenance.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    reported_price_inr: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

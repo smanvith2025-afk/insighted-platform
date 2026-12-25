@@ -29,7 +29,7 @@ from app.modules.pricing.providers.base import (
     ProviderDisabledError,
     UnsupportedOperationError,
 )
-from app.modules.pricing.service import execute_provider_sync_run, sweep_expired_offers_batch
+from app.modules.pricing.service import execute_provider_sync_run, sweep_expired_offers_drain
 
 logger = structlog.get_logger(__name__)
 
@@ -201,10 +201,9 @@ def scheduled_provider_sync_dispatch() -> dict[str, Any]:
     return asyncio.run(_dispatch_scheduled_async())
 
 
-async def _sweep_expired_offers_async(batch_size: int = 500) -> dict[str, Any]:
+async def _sweep_expired_offers_async(batch_size: int = 500, max_batches: int = 20) -> dict[str, Any]:
     try:
-        async with async_session_factory() as session:
-            return await sweep_expired_offers_batch(session, batch_size=batch_size)
+        return await sweep_expired_offers_drain(batch_size=batch_size, max_batches=max_batches)
     finally:
         await close_redis()
         await engine.dispose()
@@ -215,6 +214,14 @@ async def _sweep_expired_offers_async(batch_size: int = 500) -> dict[str, Any]:
     soft_time_limit=60,
     time_limit=90,
 )
-def sweep_expired_offers(batch_size: int = 500) -> dict[str, Any]:
-    """Periodic idempotent sweep marking expired active offers inactive/unavailable."""
-    return asyncio.run(_sweep_expired_offers_async(batch_size=batch_size))
+def sweep_expired_offers(batch_size: int = 500, max_batches: int = 20) -> dict[str, Any]:
+    """Periodic idempotent sweep draining expired active offers in bounded batches (C-09)."""
+    try:
+        return asyncio.run(_sweep_expired_offers_async(batch_size=batch_size, max_batches=max_batches))
+    except SoftTimeLimitExceeded:
+        logger.warning(
+            "sweep_expired_offers_soft_timeout",
+            batch_size=batch_size,
+            max_batches=max_batches,
+        )
+        return {"status": "soft_timeout", "note": "Committed batches preserved; remaining rows drain next tick."}

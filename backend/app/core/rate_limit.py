@@ -28,6 +28,27 @@ from app.core.security import extract_client_ip, salted_hash
 
 logger = structlog.get_logger(__name__)
 
+# Atomic sliding-window Lua script (C-08):
+# Removes expired entries, checks ZCARD, and ONLY adds the new request when allowed.
+# Rejected requests (429) never pollute the sliding window sorted set.
+_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local window_start = tonumber(ARGV[1])
+local now_ms = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+local ttl_s = tonumber(ARGV[5])
+
+redis.call('ZREMRANGEBYSCORE', key, 0, window_start)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+    return {0, count}
+end
+redis.call('ZADD', key, now_ms, member)
+redis.call('EXPIRE', key, ttl_s)
+return {1, count + 1}
+"""
+
 
 async def enforce_rate_limit(
     *,
@@ -38,7 +59,7 @@ async def enforce_rate_limit(
     response: Response | None = None,
     fail_closed_on_outage: bool | None = None,
 ) -> None:
-    """Apply a Redis sliding-window rate limit using a sorted set."""
+    """Apply an atomic non-polluting Redis sliding-window rate limit."""
     if not settings.rate_limit_enabled:
         return
 
@@ -56,13 +77,18 @@ async def enforce_rate_limit(
 
     try:
         redis = get_redis()
-        pipe = redis.pipeline(transaction=True)
-        pipe.zremrangebyscore(key, 0, window_start_ms)
-        pipe.zcard(key)
-        pipe.zadd(key, {member: now_ms})
-        pipe.expire(key, window_seconds + 5)
-        results = await pipe.execute()
-        current_count = int(results[1]) + 1
+        raw_res = await redis.eval(  # type: ignore[misc]
+            _SLIDING_WINDOW_LUA,
+            1,
+            key,
+            str(window_start_ms),
+            str(now_ms),
+            str(limit),
+            member,
+            str(window_seconds + 5),
+        )
+        allowed = int(raw_res[0]) == 1
+        current_count = int(raw_res[1])
     except Exception as exc:
         logger.warning(
             "rate_limit_redis_unavailable",
@@ -83,7 +109,7 @@ async def enforce_rate_limit(
         response.headers["X-RateLimit-Limit"] = str(limit)
         response.headers["X-RateLimit-Remaining"] = str(remaining)
 
-    if current_count > limit:
+    if not allowed:
         retry_after = max(1, math.ceil(window_seconds / 2))
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

@@ -1,4 +1,4 @@
-"""Central ORM model registry importing all 57 physical tables (Phase 4C-A)."""
+"""Central ORM model registry importing all 58 physical tables (Phase 4C-A remediation)."""
 
 from app.modules.academic.models import (
     AcademicResource,
@@ -55,6 +55,7 @@ from app.modules.pricing.models import (
     Discount,
     FxRateSnapshot,
     Offer,
+    OfferConfirmation,
     OfferConflictLog,
     PriceHistory,
     ProviderConfig,
@@ -96,6 +97,7 @@ __all__ = [
     "MarketplaceListing",
     "Notification",
     "Offer",
+    "OfferConfirmation",
     "OfferConflictLog",
     "PasswordResetToken",
     "PriceAlert",

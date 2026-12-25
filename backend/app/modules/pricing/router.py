@@ -270,6 +270,7 @@ offers_router = APIRouter(
     "/community-report",
     status_code=status.HTTP_201_CREATED,
     summary="Submit a verified-student community price report (never fetches submitted URL)",
+    dependencies=[Depends(rate_limit_ip("community_report_ip", 20, 60, fail_closed_on_outage=True))],
 )
 async def submit_community_report(
     payload: CommunityOfferReportRequest,

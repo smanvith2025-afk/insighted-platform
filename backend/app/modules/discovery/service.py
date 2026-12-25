@@ -998,8 +998,30 @@ async def admin_resolve_conflict(
     """Resolve a pending conflict or price-jump anomaly with FOR UPDATE locking and audit logging.
 
     Preserves immutable `value_a`/`value_b` source evidence. Returns HTTP 409 if already resolved.
+    - Account-scoped fail-closed rate limiting (C-08).
+    - Rejects `clear_offer_anomaly=True` when `resolved_status='confirmed'` (C-06).
+    - Keeps `offer.anomaly_flagged=True` if other pending `price_jump_anomaly` conflicts exist (C-06).
+    - Invalidates variant pricing caches when `anomaly_flagged` is cleared (C-06).
     """
-    from app.modules.pricing.models import Offer
+    from sqlalchemy import func
+
+    from app.core.rate_limit import enforce_rate_limit
+    from app.modules.pricing.models import Offer, OfferConflictLog
+    from app.modules.pricing.service import invalidate_variant_pricing_caches
+
+    await enforce_rate_limit(
+        scope="admin_conflict_resolve_user",
+        identifier=str(admin_user.id),
+        limit=30,
+        window_seconds=60,
+        fail_closed_on_outage=True,
+    )
+
+    if payload.clear_offer_anomaly and payload.resolved_status == "confirmed":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot clear anomaly_flagged while confirming an anomaly conflict.",
+        )
 
     conflict = await repo.get_conflict_log_by_id(db, conflict_id, for_update=True)
     if conflict is None:
@@ -1020,13 +1042,27 @@ async def admin_resolve_conflict(
     conflict.resolved_at = now
 
     cleared_anomaly = False
-    if payload.clear_offer_anomaly and conflict.offer_id is not None:
+    remaining_pending_anomalies: int | None = None
+    if payload.clear_offer_anomaly and payload.resolved_status == "dismissed" and conflict.offer_id is not None:
         offer = (
             await db.execute(select(Offer).where(Offer.id == conflict.offer_id).with_for_update())
         ).scalar_one_or_none()
         if offer is not None and offer.anomaly_flagged:
-            offer.anomaly_flagged = False
-            cleared_anomaly = True
+            remaining_pending_anomalies = int(
+                (
+                    await db.execute(
+                        select(func.count(OfferConflictLog.id)).where(
+                            OfferConflictLog.offer_id == conflict.offer_id,
+                            OfferConflictLog.conflict_type == "price_jump_anomaly",
+                            OfferConflictLog.resolved_status == "pending_review",
+                            OfferConflictLog.id != conflict.id,
+                        )
+                    )
+                ).scalar_one()
+            )
+            if remaining_pending_anomalies == 0:
+                offer.anomaly_flagged = False
+                cleared_anomaly = True
 
     db.add(
         AuditLog(
@@ -1041,12 +1077,15 @@ async def admin_resolve_conflict(
                 "offer_id": str(conflict.offer_id) if conflict.offer_id else None,
                 "clear_offer_anomaly_requested": payload.clear_offer_anomaly,
                 "cleared_offer_anomaly": cleared_anomaly,
+                "remaining_pending_anomalies": remaining_pending_anomalies,
                 "resolution_note": clean_note,
             },
         )
     )
     await db.commit()
     await db.refresh(conflict)
+    if cleared_anomaly:
+        await invalidate_variant_pricing_caches({conflict.variant_id})
     return OfferConflictLogDTO(
         id=conflict.id,
         variant_id=conflict.variant_id,

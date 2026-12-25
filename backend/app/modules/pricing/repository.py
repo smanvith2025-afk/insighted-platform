@@ -2,14 +2,47 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.discovery.models import Product, ProductVariant
 from app.modules.pricing.models import Offer, ProviderConfig, ProviderSyncRun, Seller
 from app.modules.specifications.models import SourceProvenance
+
+
+def advisory_lock_key(namespace: str, *parts: str) -> int:
+    """Derive a deterministic signed 64-bit PostgreSQL advisory lock key."""
+    payload = "|".join((namespace, *parts)).encode("utf-8")
+    digest = hashlib.sha256(payload).digest()[:8]
+    return int.from_bytes(digest, byteorder="big", signed=True)
+
+
+async def acquire_advisory_xact_lock(db: AsyncSession, namespace: str, *parts: str) -> None:
+    """Acquire a transaction-scoped PostgreSQL advisory lock (released on commit/rollback)."""
+    key = advisory_lock_key(namespace, *parts)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
+
+
+async def get_active_variant_with_product(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+) -> ProductVariant | None:
+    """Return variant only when its parent Product is active and not soft-deleted (C-03)."""
+    stmt = (
+        select(ProductVariant)
+        .join(Product, ProductVariant.product_id == Product.id)
+        .where(
+            ProductVariant.id == variant_id,
+            Product.is_active.is_(True),
+            Product.deleted_at.is_(None),
+        )
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
 
 
 async def list_provider_configs(
@@ -118,25 +151,42 @@ async def get_or_create_seller_by_name_domain(
     domain: str | None,
     seller_type: str = "retailer",
 ) -> Seller:
-    """Resolve an existing seller by lower(name) + domain (or create without invented reliability)."""
-    stmt = select(Seller).where(func.lower(Seller.name) == name.strip().lower())
-    if domain:
-        stmt = stmt.where(func.lower(Seller.domain) == domain.strip().lower())
-    else:
-        stmt = stmt.where(Seller.domain.is_(None))
+    """Concurrency-safe seller resolution using advisory lock + savepoint on unique index (C-04)."""
+    clean_name = name.strip()[:180]
+    clean_domain = domain.strip().lower()[:180] if domain else None
+    norm_name = clean_name.lower()
+    norm_domain = clean_domain or ""
+
+    await acquire_advisory_xact_lock(db, "seller", norm_name, norm_domain)
+
+    stmt = select(Seller).where(
+        func.lower(Seller.name) == norm_name,
+        func.coalesce(func.lower(Seller.domain), "") == norm_domain,
+    )
     existing = (await db.execute(stmt.limit(1))).scalar_one_or_none()
     if existing is not None:
         return existing
+
     seller = Seller(
-        name=name.strip()[:180],
+        name=clean_name,
         seller_type=seller_type,
-        domain=domain.strip().lower()[:180] if domain else None,
+        domain=clean_domain,
         reliability_score=None,
         reliability_evidence_basis=None,
     )
-    db.add(seller)
-    await db.flush()
-    return seller
+    try:
+        async with db.begin_nested():
+            db.add(seller)
+            await db.flush()
+        return seller
+    except IntegrityError as exc:
+        err_text = str(exc.orig or exc)
+        if "uq_sellers_norm_name_domain" not in err_text:
+            raise
+        winner = (await db.execute(stmt.limit(1))).scalar_one_or_none()
+        if winner is None:
+            raise
+        return winner
 
 
 async def lock_expired_active_offers(

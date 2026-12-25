@@ -23,13 +23,15 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.discovery.models import ProductVariant, SellerProductMapping
+from app.modules.discovery.models import Product, ProductVariant, SellerProductMapping
+from app.modules.pricing import repository as pricing_repo
 from app.modules.pricing.fx import (
     FxUnavailableError,
     convert_to_inr,
+    ensure_finite_decimal,
     get_latest_valid_fx_snapshot,
     normalize_currency_code,
     quantize_inr,
@@ -144,6 +146,7 @@ class UpsertOfferResult:
     created: bool
     anomaly_flagged: bool
     conflict_log_ids: tuple[uuid.UUID, ...]
+    ignored_stale: bool = False
 
 
 class OfferNormalizationError(ValueError):
@@ -151,11 +154,18 @@ class OfferNormalizationError(ValueError):
 
 
 def compute_discount(price_inr: Decimal, mrp_inr: Decimal | None) -> DiscountResult:
-    """Compute discount amount and percentage strictly when mrp_inr > price_inr."""
-    if mrp_inr is None or mrp_inr <= Decimal("0") or mrp_inr <= price_inr:
+    """Compute discount amount and percentage strictly when finite mrp_inr > price_inr (C-02)."""
+    try:
+        checked_price = ensure_finite_decimal(price_inr, "price_inr", allow_zero=True)
+        if mrp_inr is None:
+            return DiscountResult(discount_amount_inr=None, discount_pct=None)
+        checked_mrp = ensure_finite_decimal(mrp_inr, "mrp_inr", allow_zero=True)
+    except (TypeError, ValueError) as exc:
+        raise OfferNormalizationError(str(exc)) from exc
+    if checked_mrp <= Decimal("0") or checked_mrp <= checked_price:
         return DiscountResult(discount_amount_inr=None, discount_pct=None)
-    amount = quantize_inr(mrp_inr - price_inr)
-    pct = ((amount * _HUNDRED) / mrp_inr).quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
+    amount = quantize_inr(checked_mrp - checked_price)
+    pct = ((amount * _HUNDRED) / checked_mrp).quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
     return DiscountResult(discount_amount_inr=amount, discount_pct=pct)
 
 
@@ -168,12 +178,20 @@ def compute_cost_breakdown(
     tax_status: TaxStatus,
 ) -> CostBreakdown:
     """Compute known base cost and nullable comparable delivered total (NULL if shipping unknown)."""
-    price_q = quantize_inr(current_price_inr)
-    fee_q = quantize_inr(platform_fee_inr)
-    other_q = quantize_inr(other_charges_inr)
+    try:
+        price_q = quantize_inr(ensure_finite_decimal(current_price_inr, "current_price_inr"))
+        fee_q = quantize_inr(ensure_finite_decimal(platform_fee_inr, "platform_fee_inr"))
+        other_q = quantize_inr(ensure_finite_decimal(other_charges_inr, "other_charges_inr"))
+        ship_q = (
+            quantize_inr(ensure_finite_decimal(shipping_charge_inr, "shipping_charge_inr"))
+            if shipping_charge_inr is not None
+            else None
+        )
+    except (TypeError, ValueError) as exc:
+        raise OfferNormalizationError(str(exc)) from exc
     base_known = quantize_inr(price_q + fee_q + other_q)
 
-    if shipping_charge_inr is None:
+    if ship_q is None:
         return CostBreakdown(
             current_price_inr=price_q,
             shipping_charge_inr=None,
@@ -185,7 +203,6 @@ def compute_cost_breakdown(
             tax_status=tax_status,
         )
 
-    ship_q = quantize_inr(shipping_charge_inr)
     return CostBreakdown(
         current_price_inr=price_q,
         shipping_charge_inr=ship_q,
@@ -254,7 +271,12 @@ def _is_stock_disagreement(avail_a: str, avail_b: str) -> bool:
 
 
 async def _resolve_exact_variant_id(db: AsyncSession, payload: NormalizedOfferInput) -> uuid.UUID:
-    """Enforce exact-variant integrity gate before persisting any offer."""
+    """Enforce exact-variant integrity, mapping ownership, and active parent product (C-03)."""
+    if not payload.is_community and payload.mapping_id is None:
+        raise OfferNormalizationError(
+            "Commercial offers require an exact_match SellerProductMapping (mapping_id)."
+        )
+
     if payload.mapping_id is not None:
         mapping = (
             await db.execute(
@@ -267,6 +289,15 @@ async def _resolve_exact_variant_id(db: AsyncSession, payload: NormalizedOfferIn
             raise OfferNormalizationError(
                 "Offers may only attach to exact_match seller product mappings with a canonical_variant_id."
             )
+        if mapping.seller_id != payload.seller_id:
+            raise OfferNormalizationError("mapping.seller_id does not match payload.seller_id.")
+        if (
+            payload.provider_config_id is not None
+            and mapping.provider_config_id != payload.provider_config_id
+        ):
+            raise OfferNormalizationError(
+                "mapping.provider_config_id does not match payload.provider_config_id."
+            )
         if payload.variant_id is not None and payload.variant_id != mapping.canonical_variant_id:
             raise OfferNormalizationError("variant_id disagrees with mapping.canonical_variant_id.")
         variant_id = mapping.canonical_variant_id
@@ -276,10 +307,20 @@ async def _resolve_exact_variant_id(db: AsyncSession, payload: NormalizedOfferIn
         raise OfferNormalizationError("Either an exact_match mapping_id or a variant_id is required.")
 
     variant = (
-        await db.execute(select(ProductVariant).where(ProductVariant.id == variant_id))
+        await db.execute(
+            select(ProductVariant)
+            .join(Product, ProductVariant.product_id == Product.id)
+            .where(
+                ProductVariant.id == variant_id,
+                Product.is_active.is_(True),
+                Product.deleted_at.is_(None),
+            )
+        )
     ).scalar_one_or_none()
     if variant is None:
-        raise OfferNormalizationError(f"ProductVariant {variant_id} does not exist.")
+        raise OfferNormalizationError(
+            f"ProductVariant {variant_id} does not exist or its parent product is inactive/deleted."
+        )
     return variant.id
 
 
@@ -310,53 +351,56 @@ async def normalize_and_upsert_offer(
     if prov is None:
         raise OfferNormalizationError(f"SourceProvenance {payload.provenance_id} does not exist.")
 
-    # 3. Validate non-negative Decimal amounts
-    for label, val in (
-        ("current_price", payload.current_price),
-        ("platform_fee", payload.platform_fee),
-        ("other_charges", payload.other_charges),
-    ):
-        if not isinstance(val, Decimal) or val < Decimal("0"):
-            raise OfferNormalizationError(f"{label} must be a non-negative Decimal.")
-    if payload.mrp is not None and (not isinstance(payload.mrp, Decimal) or payload.mrp < Decimal("0")):
-        raise OfferNormalizationError("mrp must be a non-negative Decimal when provided.")
-    if payload.shipping_charge is not None and (
-        not isinstance(payload.shipping_charge, Decimal) or payload.shipping_charge < Decimal("0")
-    ):
-        raise OfferNormalizationError("shipping_charge must be a non-negative Decimal when provided.")
+    # 3. Validate finite non-negative Decimal amounts (C-02)
+    try:
+        checked_price = ensure_finite_decimal(payload.current_price, "current_price", allow_zero=True)
+        checked_fee = ensure_finite_decimal(payload.platform_fee, "platform_fee", allow_zero=True)
+        checked_other = ensure_finite_decimal(payload.other_charges, "other_charges", allow_zero=True)
+        checked_mrp = (
+            ensure_finite_decimal(payload.mrp, "mrp", allow_zero=True) if payload.mrp is not None else None
+        )
+        checked_ship = (
+            ensure_finite_decimal(payload.shipping_charge, "shipping_charge", allow_zero=True)
+            if payload.shipping_charge is not None
+            else None
+        )
+    except (TypeError, ValueError) as exc:
+        raise OfferNormalizationError(str(exc)) from exc
     if payload.stock_quantity is not None and payload.stock_quantity < 0:
         raise OfferNormalizationError("stock_quantity must be >= 0 when provided.")
 
     # 4. FX conversion using a single consistent snapshot for all monetary fields on the offer
-    currency = normalize_currency_code(payload.currency)
+    try:
+        currency = normalize_currency_code(payload.currency)
+    except ValueError as exc:
+        raise OfferNormalizationError(str(exc)) from exc
     fx_snapshot: FxRateSnapshot | None = None
     if currency != "INR":
         try:
             fx_snapshot = await get_latest_valid_fx_snapshot(db, currency, quote_currency="INR", now=ref_now)
-        except FxUnavailableError as exc:
+        except (FxUnavailableError, ValueError) as exc:
             raise OfferNormalizationError(str(exc)) from exc
 
-    price_fx = await convert_to_inr(db, payload.current_price, currency, snapshot=fx_snapshot, now=ref_now)
-    mrp_inr = (
-        (await convert_to_inr(db, payload.mrp, currency, snapshot=fx_snapshot, now=ref_now)).amount_inr
-        if payload.mrp is not None
-        else None
-    )
-    ship_inr = (
-        (
-            await convert_to_inr(
-                db, payload.shipping_charge, currency, snapshot=fx_snapshot, now=ref_now
-            )
+    try:
+        price_fx = await convert_to_inr(db, checked_price, currency, snapshot=fx_snapshot, now=ref_now)
+        mrp_inr = (
+            (await convert_to_inr(db, checked_mrp, currency, snapshot=fx_snapshot, now=ref_now)).amount_inr
+            if checked_mrp is not None
+            else None
+        )
+        ship_inr = (
+            (await convert_to_inr(db, checked_ship, currency, snapshot=fx_snapshot, now=ref_now)).amount_inr
+            if checked_ship is not None
+            else None
+        )
+        fee_inr = (
+            await convert_to_inr(db, checked_fee, currency, snapshot=fx_snapshot, now=ref_now)
         ).amount_inr
-        if payload.shipping_charge is not None
-        else None
-    )
-    fee_inr = (
-        await convert_to_inr(db, payload.platform_fee, currency, snapshot=fx_snapshot, now=ref_now)
-    ).amount_inr
-    other_inr = (
-        await convert_to_inr(db, payload.other_charges, currency, snapshot=fx_snapshot, now=ref_now)
-    ).amount_inr
+        other_inr = (
+            await convert_to_inr(db, checked_other, currency, snapshot=fx_snapshot, now=ref_now)
+        ).amount_inr
+    except (FxUnavailableError, TypeError, ValueError) as exc:
+        raise OfferNormalizationError(str(exc)) from exc
 
     # 5. Provider TTL & expiry policy
     live_ttl_minutes = payload.live_ttl_minutes
@@ -391,7 +435,10 @@ async def normalize_and_upsert_offer(
         namespace_prefix="community:" if payload.is_community else "",
     )
 
-    # 6. Lock existing offer row (if any) for concurrency-safe upsert
+    # 6. Serialize concurrent first-inserts via advisory lock, then lock existing offer row (C-04)
+    await pricing_repo.acquire_advisory_xact_lock(
+        db, "offer", str(variant_id), str(payload.seller_id), url_hash, payload.item_condition
+    )
     existing_stmt = (
         select(Offer)
         .where(
@@ -403,6 +450,22 @@ async def normalize_and_upsert_offer(
         .with_for_update()
     )
     existing = (await db.execute(existing_stmt)).scalar_one_or_none()
+
+    # 6b. Reject/ignore out-of-order stale observations (C-07)
+    if existing is not None:
+        existing_ts = (
+            existing.last_verified_at
+            if existing.last_verified_at.tzinfo
+            else existing.last_verified_at.replace(tzinfo=UTC)
+        )
+        if obs_at < existing_ts:
+            return UpsertOfferResult(
+                offer=existing,
+                created=False,
+                anomaly_flagged=existing.anomaly_flagged,
+                conflict_log_ids=(),
+                ignored_stale=True,
+            )
 
     conflict_ids: list[uuid.UUID] = []
     anomaly_flagged = False
@@ -511,12 +574,11 @@ async def normalize_and_upsert_offer(
         offer.anomaly_flagged = bool(existing.anomaly_flagged or anomaly_flagged)
         offer.provider_offer_ref = payload.provider_offer_ref
         offer.normalization_version = NORMALIZATION_VERSION
-        if payload.is_community:
-            offer.confirmation_count = int(offer.confirmation_count) + 1
+        # Note (C-01): confirmation_count is governed exclusively by offer_confirmations.
         await db.flush()
         created = False
 
-    # 9. Cross-source disagreement detection (>5% price or stock mismatch against active same-condition peers)
+    # 9. Cross-source disagreement detection (>5% price or stock mismatch against non-expired peers, C-07)
     peer_offers = list(
         (
             await db.execute(
@@ -526,6 +588,7 @@ async def normalize_and_upsert_offer(
                         Offer.seller_id == payload.seller_id,
                         Offer.item_condition == payload.item_condition,
                         Offer.is_active.is_(True),
+                        or_(Offer.expires_at.is_(None), Offer.expires_at > ref_now),
                         Offer.id != offer.id,
                     )
                 )

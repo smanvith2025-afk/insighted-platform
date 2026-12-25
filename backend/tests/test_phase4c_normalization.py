@@ -1,5 +1,5 @@
-"""Phase 4C-A test suite: Migration 0005 constraints, FX, normalizer, offers, community reports,
-conflict resolution, and expired-offer sweep.
+"""Phase 4C-A test suite: Migration 0005/0006 constraints, FX, normalizer, offers, community reports,
+conflict resolution, expired-offer sweep, and C-01 through C-09 remediation regressions.
 """
 
 from __future__ import annotations
@@ -12,9 +12,11 @@ from decimal import Decimal
 
 import pytest
 from httpx import AsyncClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from app.core import rate_limit
 from app.core.config import settings
 from app.core.database import async_session_factory
 from app.core.ids import new_uuid7
@@ -23,13 +25,18 @@ from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.discovery.models import Product, ProductCategory, ProductVariant, SellerProductMapping
 from app.modules.pricing.fx import (
+    FxDuplicateError,
     FxUnavailableError,
+    _is_snapshot_usable,
     convert_to_inr,
+    ensure_finite_decimal,
     quantize_inr,
+    quantize_rate,
 )
 from app.modules.pricing.models import (
     FxRateSnapshot,
     Offer,
+    OfferConfirmation,
     OfferConflictLog,
     PriceHistory,
     ProviderConfig,
@@ -43,7 +50,7 @@ from app.modules.pricing.normalizer import (
     compute_effective_price_state,
     normalize_and_upsert_offer,
 )
-from app.modules.pricing.service import sweep_expired_offers_batch
+from app.modules.pricing.service import sweep_expired_offers_batch, sweep_expired_offers_drain
 from app.modules.specifications.models import SourceProvenance
 
 
@@ -131,6 +138,41 @@ async def _create_fixture_catalog() -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uu
     return cat_id, prod_id, var_id, seller_id, prov_id
 
 
+async def _mk_exact_mapping(
+    session: object,
+    *,
+    seller_id: uuid.UUID,
+    variant_id: uuid.UUID,
+    external_item_id: str,
+    provider_config_id: uuid.UUID | None = None,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """Create a real exact_match SellerProductMapping bound to seller_id + canonical variant_id."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    assert isinstance(session, AsyncSession)
+    if provider_config_id is None:
+        cfg = (
+            await session.execute(select(ProviderConfig).order_by(ProviderConfig.id.asc()).limit(1))
+        ).scalar_one()
+        provider_config_id = cfg.id
+    mapping_id = new_uuid7()
+    session.add(
+        SellerProductMapping(
+            id=mapping_id,
+            provider_config_id=provider_config_id,
+            seller_id=seller_id,
+            external_item_id=external_item_id,
+            raw_title=f"Exact {external_item_id}",
+            match_status="exact_match",
+            candidate_variant_id=variant_id,
+            canonical_variant_id=variant_id,
+            raw_payload_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+        )
+    )
+    await session.flush()
+    return mapping_id, provider_config_id
+
+
 async def _cleanup_fixture_catalog(
     cat_id: uuid.UUID,
     prod_id: uuid.UUID,
@@ -141,6 +183,30 @@ async def _cleanup_fixture_catalog(
     extra_user_ids: list[uuid.UUID] | None = None,
 ) -> None:
     async with async_session_factory() as session:
+        offer_ids = list(
+            (await session.execute(select(Offer.id).where(Offer.variant_id == var_id))).scalars().all()
+        )
+        auto_prov_ids: set[uuid.UUID] = set(prov_ids)
+        if offer_ids:
+            conf_provs = (
+                await session.execute(
+                    select(OfferConfirmation.provenance_id).where(OfferConfirmation.offer_id.in_(offer_ids))
+                )
+            ).scalars().all()
+            auto_prov_ids.update(conf_provs)
+            await session.execute(delete(OfferConfirmation).where(OfferConfirmation.offer_id.in_(offer_ids)))
+        c_provs = (
+            await session.execute(
+                select(OfferConflictLog.source_a_provenance_id, OfferConflictLog.source_b_provenance_id).where(
+                    OfferConflictLog.variant_id == var_id
+                )
+            )
+        ).all()
+        for pa, pb in c_provs:
+            if pa:
+                auto_prov_ids.add(pa)
+            if pb:
+                auto_prov_ids.add(pb)
         await session.execute(delete(PriceHistory).where(PriceHistory.variant_id == var_id))
         await session.execute(delete(OfferConflictLog).where(OfferConflictLog.variant_id == var_id))
         await session.execute(
@@ -155,8 +221,8 @@ async def _cleanup_fixture_catalog(
         await session.execute(delete(ProductCategory).where(ProductCategory.id == cat_id))
         if seller_ids:
             await session.execute(delete(Seller).where(Seller.id.in_(seller_ids)))
-        if prov_ids:
-            await session.execute(delete(SourceProvenance).where(SourceProvenance.id.in_(prov_ids)))
+        if auto_prov_ids:
+            await session.execute(delete(SourceProvenance).where(SourceProvenance.id.in_(auto_prov_ids)))
         if extra_user_ids:
             await session.execute(delete(AuditLog).where(AuditLog.actor_user_id.in_(extra_user_ids)))
             await session.execute(delete(User).where(User.id.in_(extra_user_ids)))
@@ -573,6 +639,8 @@ async def test_normalizer_exact_gate_anomaly_and_conflicts() -> None:
             r2 = await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
+                    mapping_id=exact_mapping_id,
+                    provider_config_id=cfg_id,
                     variant_id=var_id,
                     seller_id=seller_id,
                     provenance_id=prov_id,
@@ -596,6 +664,8 @@ async def test_normalizer_exact_gate_anomaly_and_conflicts() -> None:
             r2b = await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
+                    mapping_id=exact_mapping_id,
+                    provider_config_id=cfg_id,
                     variant_id=var_id,
                     seller_id=seller_id,
                     provenance_id=prov_id,
@@ -618,6 +688,8 @@ async def test_normalizer_exact_gate_anomaly_and_conflicts() -> None:
             r3 = await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
+                    mapping_id=exact_mapping_id,
+                    provider_config_id=cfg_id,
                     variant_id=var_id,
                     seller_id=seller_id,
                     provenance_id=prov2_id,
@@ -662,10 +734,14 @@ async def test_variant_offers_endpoint_and_route_ordering(client: AsyncClient) -
 
         now = datetime.now(UTC)
         async with async_session_factory() as session:
+            map_id, cfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id="ext-sort-1"
+            )
             # Offer A: lower base price (800), UNKNOWN shipping
             await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
+                    mapping_id=map_id, provider_config_id=cfg_id,
                     variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
                     source_type="official_api", seller_url="https://store.example.com/unknown-ship",
                     current_price=Decimal("800.00"), shipping_charge=None,
@@ -677,6 +753,7 @@ async def test_variant_offers_endpoint_and_route_ordering(client: AsyncClient) -
             await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
+                    mapping_id=map_id, provider_config_id=cfg_id,
                     variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
                     source_type="official_api", seller_url="https://store.example.com/confirmed-ship",
                     current_price=Decimal("900.00"), shipping_charge=Decimal("40.00"),
@@ -779,9 +856,14 @@ async def test_community_report_rbac_ssrf_segregation_and_ratelimit(
             session.add(off_seller)
             await session.flush()
             created_seller_ids.append(off_seller.id)
+            off_map_id, off_cfg_id = await _mk_exact_mapping(
+                session, seller_id=off_seller.id, variant_id=var_id, external_item_id="ext-seg-1"
+            )
             official = await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
+                    mapping_id=off_map_id,
+                    provider_config_id=off_cfg_id,
                     variant_id=var_id,
                     seller_id=off_seller.id,
                     provenance_id=prov_id,
@@ -825,23 +907,22 @@ async def test_community_report_rbac_ssrf_segregation_and_ratelimit(
             )
             created_prov_ids.extend(prov_rows)
 
-        # Second report increments confirmation_count
+        # Second agreeing report from the SAME student MUST NOT inflate confirmation_count (C-01)!
         r2 = await client.post(
             "/api/v1/offers/community-report",
             json=body,
             headers={"Authorization": f"Bearer {u_ok_tok}"},
         )
         assert r2.status_code == 201, r2.text
-        assert r2.json()["data"]["confirmation_count"] == 2
+        assert r2.json()["data"]["confirmation_count"] == 1
 
-        # Rate limit enforcement: 5/min fail-closed
+        # Rate limit enforcement: 5/min fail-closed, rejected 429 MUST NOT pollute Redis ZSET (C-08)
         monkeypatch.setattr(settings, "rate_limit_enabled", True)
         redis = get_redis()
-        # Flush any prior test rl keys for this user cleanly
         async for key in redis.scan_iter(match="rl:community_report_*"):
             await redis.delete(key)
         statuses: list[int] = []
-        for _ in range(6):
+        for _ in range(7):
             resp = await client.post(
                 "/api/v1/offers/community-report",
                 json=body,
@@ -849,7 +930,10 @@ async def test_community_report_rbac_ssrf_segregation_and_ratelimit(
             )
             statuses.append(resp.status_code)
         assert statuses[:5] == [201, 201, 201, 201, 201]
-        assert statuses[5] == 429
+        assert statuses[5:] == [429, 429]
+        min_keys = [k async for k in redis.scan_iter(match="rl:community_report_min:*")]
+        assert len(min_keys) == 1
+        assert await redis.zcard(min_keys[0]) == 5
 
         async with async_session_factory() as session:
             prov_rows = list(
@@ -1023,5 +1107,674 @@ async def test_sweep_expired_offers_idempotent_concurrent_preserves_history() ->
             assert o_exp.freshness_tier == "unavailable"
             assert o_live is not None and o_live.is_active is True
             assert ph is not None  # price_history NEVER deleted
+    finally:
+        await _cleanup_fixture_catalog(cat_id, prod_id, var_id, [seller_id], [prov_id])
+
+
+# ---------------------------------------------------------------------------
+# 9. Audit Remediation Regression Tests (C-01 through C-09)
+# ---------------------------------------------------------------------------
+
+
+async def test_c01_c04_community_confirmation_dedup_and_concurrency(client: AsyncClient) -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    u1_id, _, u1_tok = await _mk_user(
+        client, "c01_u1", verification_status="email_verified",
+        verification_expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    u2_id, _, u2_tok = await _mk_user(
+        client, "c01_u2", verification_status="id_verified",
+        verification_expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    u3_id, _, u3_tok = await _mk_user(
+        client, "c01_u3", verification_status="email_verified",
+        verification_expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    tag = uuid.uuid4().hex[:8]
+    seller_name = f"Concurrent Shop {tag}"
+    seller_url = f"https://concurrent-{tag}.example.org/kit"
+    extra_sellers: list[uuid.UUID] = []
+    try:
+        body = {
+            "variant_id": str(var_id),
+            "seller_name": seller_name,
+            "seller_url": seller_url,
+            "observed_price_inr": "1000.00",
+            "tax_status": "included",
+            "item_condition": "new",
+            "availability": "in_stock",
+        }
+        # 5x concurrent first-insert submissions from SAME student -> zero 500, 1 seller, 1 offer, count=1
+        resps = await asyncio.gather(
+            *[
+                client.post(
+                    "/api/v1/offers/community-report",
+                    json=body,
+                    headers={"Authorization": f"Bearer {u1_tok}"},
+                )
+                for _ in range(5)
+            ]
+        )
+        assert all(r.status_code == 201 for r in resps), [r.text for r in resps]
+        assert all(r.json()["data"]["confirmation_count"] == 1 for r in resps)
+        offer_id = uuid.UUID(resps[0].json()["data"]["offer_id"])
+        assert all(uuid.UUID(r.json()["data"]["offer_id"]) == offer_id for r in resps)
+
+        # Distinct id_verified student submitting agreeing price (+3% <= 5%) -> count=2
+        r_u2 = await client.post(
+            "/api/v1/offers/community-report",
+            json={**body, "observed_price_inr": "1030.00"},
+            headers={"Authorization": f"Bearer {u2_tok}"},
+        )
+        assert r_u2.status_code == 201, r_u2.text
+        assert r_u2.json()["data"]["confirmation_count"] == 2
+
+        # Same second student repeating -> stays 2
+        r_u2_dup = await client.post(
+            "/api/v1/offers/community-report",
+            json={**body, "observed_price_inr": "1010.00"},
+            headers={"Authorization": f"Bearer {u2_tok}"},
+        )
+        assert r_u2_dup.status_code == 201
+        assert r_u2_dup.json()["data"]["confirmation_count"] == 2
+
+        # Distinct third student submitting conflicting price (+60% > 5%) -> NO increment, conflict logged
+        r_u3 = await client.post(
+            "/api/v1/offers/community-report",
+            json={**body, "observed_price_inr": "1600.00"},
+            headers={"Authorization": f"Bearer {u3_tok}"},
+        )
+        assert r_u3.status_code == 201, r_u3.text
+        d_u3 = r_u3.json()["data"]
+        assert d_u3["confirmation_count"] == 2
+        assert d_u3["conflict_log_id"] is not None
+        assert d_u3["anomaly_flagged"] is True
+
+        async with async_session_factory() as session:
+            seller_rows = (
+                await session.execute(
+                    select(Seller.id).where(func.lower(Seller.name) == seller_name.lower())
+                )
+            ).scalars().all()
+            assert len(seller_rows) == 1
+            extra_sellers.extend(seller_rows)
+            conf_cnt = int(
+                (
+                    await session.execute(
+                        select(func.count(OfferConfirmation.id)).where(OfferConfirmation.offer_id == offer_id)
+                    )
+                ).scalar_one()
+            )
+            assert conf_cnt == 2
+            refreshed = await session.get(Offer, offer_id)
+            assert refreshed is not None and refreshed.current_price == Decimal("1000.00")
+
+            # Direct DB uniqueness check on offer_confirmations
+            with pytest.raises(IntegrityError):
+                session.add(
+                    OfferConfirmation(
+                        offer_id=offer_id,
+                        user_id=u1_id,
+                        provenance_id=refreshed.provenance_id,
+                        reported_price_inr=Decimal("1000.00"),
+                    )
+                )
+                await session.flush()
+            await session.rollback()
+    finally:
+        await _cleanup_fixture_catalog(
+            cat_id, prod_id, var_id, [seller_id, *extra_sellers], [prov_id],
+            extra_user_ids=[u1_id, u2_id, u3_id],
+        )
+
+
+async def test_c02_decimal_finite_value_rejection() -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    try:
+        bad_vals = [Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")]
+        for bad in bad_vals:
+            with pytest.raises(ValueError):
+                ensure_finite_decimal(bad, "x")
+            with pytest.raises(ValueError):
+                quantize_inr(bad)
+            with pytest.raises(ValueError):
+                quantize_rate(bad)
+            with pytest.raises(OfferNormalizationError):
+                compute_discount(bad, Decimal("1000.00"))
+            with pytest.raises(OfferNormalizationError):
+                compute_discount(Decimal("100.00"), bad)
+            with pytest.raises(OfferNormalizationError):
+                compute_cost_breakdown(
+                    current_price_inr=bad, shipping_charge_inr=None,
+                    platform_fee_inr=Decimal("0"), other_charges_inr=Decimal("0"), tax_status="unknown",
+                )
+
+        # -0.00 normalizes cleanly to non-negative zero
+        assert quantize_inr(Decimal("-0.00")) == Decimal("0.00")
+
+        async with async_session_factory() as session:
+            map_id, cfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id="ext-c02"
+            )
+            await session.commit()
+            for bad in bad_vals:
+                with pytest.raises(ValueError):
+                    await convert_to_inr(session, bad, "INR")
+                with pytest.raises(OfferNormalizationError):
+                    await normalize_and_upsert_offer(
+                        session,
+                        NormalizedOfferInput(
+                            mapping_id=map_id, provider_config_id=cfg_id,
+                            seller_id=seller_id, provenance_id=prov_id,
+                            source_type="official_api", seller_url="https://store.example.com/nan",
+                            current_price=bad, availability="in_stock",
+                        ),
+                    )
+    finally:
+        await _cleanup_fixture_catalog(cat_id, prod_id, var_id, [seller_id], [prov_id])
+
+
+async def test_c03_commercial_identity_boundary_and_active_product(client: AsyncClient) -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    other_seller_id = new_uuid7()
+    u_ok_id, _, u_ok_tok = await _mk_user(
+        client, "c03_stu", verification_status="email_verified",
+        verification_expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    try:
+        async with async_session_factory() as session:
+            session.add(
+                Seller(id=other_seller_id, name=f"Other {other_seller_id.hex[:6]}", seller_type="retailer")
+            )
+            await session.flush()
+            map_id, cfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id="ext-c03"
+            )
+            other_cfg = (
+                await session.execute(
+                    select(ProviderConfig).where(ProviderConfig.id != cfg_id).limit(1)
+                )
+            ).scalar_one()
+            await session.commit()
+
+            # 1. Commercial offer without mapping_id MUST be rejected
+            with pytest.raises(OfferNormalizationError, match="mapping_id"):
+                await normalize_and_upsert_offer(
+                    session,
+                    NormalizedOfferInput(
+                        variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
+                        source_type="official_api", seller_url="https://store.example.com/bypass",
+                        current_price=Decimal("500.00"), availability="in_stock",
+                    ),
+                )
+            # 2. Seller mismatch on mapping MUST be rejected
+            with pytest.raises(OfferNormalizationError, match="seller_id"):
+                await normalize_and_upsert_offer(
+                    session,
+                    NormalizedOfferInput(
+                        mapping_id=map_id, provider_config_id=cfg_id,
+                        seller_id=other_seller_id, provenance_id=prov_id,
+                        source_type="official_api", seller_url="https://store.example.com/wrong-seller",
+                        current_price=Decimal("500.00"), availability="in_stock",
+                    ),
+                )
+            # 3. Provider config mismatch MUST be rejected
+            with pytest.raises(OfferNormalizationError, match="provider_config_id"):
+                await normalize_and_upsert_offer(
+                    session,
+                    NormalizedOfferInput(
+                        mapping_id=map_id, provider_config_id=other_cfg.id,
+                        seller_id=seller_id, provenance_id=prov_id,
+                        source_type="official_api", seller_url="https://store.example.com/wrong-cfg",
+                        current_price=Decimal("500.00"), availability="in_stock",
+                    ),
+                )
+            # 4. Deactivate parent product -> rejected everywhere
+            await session.execute(
+                text("UPDATE products SET is_active = false WHERE id = :p"), {"p": prod_id}
+            )
+            await session.commit()
+            with pytest.raises(OfferNormalizationError, match="inactive"):
+                await normalize_and_upsert_offer(
+                    session,
+                    NormalizedOfferInput(
+                        mapping_id=map_id, provider_config_id=cfg_id,
+                        seller_id=seller_id, provenance_id=prov_id,
+                        source_type="official_api", seller_url="https://store.example.com/inactive",
+                        current_price=Decimal("500.00"), availability="in_stock",
+                    ),
+                )
+
+        assert (await client.get(f"/api/v1/variants/{var_id}/offers")).status_code == 404
+        assert (
+            await client.post(
+                "/api/v1/offers/community-report",
+                json={
+                    "variant_id": str(var_id),
+                    "seller_name": "Campus Shop",
+                    "seller_url": "https://shop.example.org/inactive-item",
+                    "observed_price_inr": "500.00",
+                },
+                headers={"Authorization": f"Bearer {u_ok_tok}"},
+            )
+        ).status_code == 404
+    finally:
+        await _cleanup_fixture_catalog(
+            cat_id, prod_id, var_id, [seller_id, other_seller_id], [prov_id], extra_user_ids=[u_ok_id]
+        )
+
+
+async def test_c04_concurrent_first_insert_official_offer() -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    try:
+        async with async_session_factory() as session:
+            map_id, cfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id="ext-c04"
+            )
+            await session.commit()
+
+        now = datetime.now(UTC)
+
+        async def _insert(idx: int) -> bool:
+            async with async_session_factory() as s:
+                res = await normalize_and_upsert_offer(
+                    s,
+                    NormalizedOfferInput(
+                        mapping_id=map_id, provider_config_id=cfg_id,
+                        seller_id=seller_id, provenance_id=prov_id,
+                        source_type="official_api",
+                        seller_url="https://store.example.com/race-offer",
+                        current_price=Decimal("1000.00") + Decimal(idx),
+                        availability="in_stock",
+                        observed_at=now + timedelta(seconds=idx),
+                    ),
+                    now=now + timedelta(seconds=10),
+                )
+                await s.commit()
+                return res.created
+
+        results = await asyncio.gather(*[_insert(i) for i in range(5)])
+        assert results.count(True) == 1
+        assert results.count(False) == 4
+        async with async_session_factory() as session:
+            cnt = int(
+                (
+                    await session.execute(select(func.count(Offer.id)).where(Offer.variant_id == var_id))
+                ).scalar_one()
+            )
+            assert cnt == 1
+    finally:
+        await _cleanup_fixture_catalog(cat_id, prod_id, var_id, [seller_id], [prov_id])
+
+
+async def test_c05_fx_future_same_pair_duplicate_and_end_to_end_usd(client: AsyncClient) -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    admin_id, _, admin_tok = await _mk_user(client, "c05_adm", role="platform_admin")
+    created_fx: list[uuid.UUID] = []
+    try:
+        now = datetime.now(UTC)
+        # Future-dated snapshot (>5m) rejected in helper AND admin API
+        future_snap = FxRateSnapshot(
+            base_currency="USD", quote_currency="INR", rate=Decimal("84.000000"),
+            source_name="future_test", observed_at=now + timedelta(days=30),
+            expires_at=now + timedelta(days=31), is_verified=True,
+        )
+        assert _is_snapshot_usable(future_snap, now) is False
+        r_fut = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "base_currency": "USD", "quote_currency": "INR", "rate": "84.000000",
+                "source_name": "fut_api", "observed_at": (now + timedelta(minutes=10)).isoformat(),
+                "expires_at": (now + timedelta(days=1)).isoformat(), "is_verified": True,
+            },
+        )
+        assert r_fut.status_code == 400
+
+        # INR/INR rejected
+        r_same = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "base_currency": "INR", "quote_currency": "INR", "rate": "1.000000",
+                "source_name": "same_pair", "observed_at": now.isoformat(),
+                "expires_at": (now + timedelta(days=1)).isoformat(), "is_verified": True,
+            },
+        )
+        assert r_same.status_code == 400
+
+        # Valid USD/INR snapshot; duplicate returns 409
+        obs = (now - timedelta(minutes=10)).replace(microsecond=0)
+        fx_body = {
+            "base_currency": "USD", "quote_currency": "INR", "rate": "85.000000",
+            "source_name": "c05_rbi_ref", "observed_at": obs.isoformat(),
+            "expires_at": (now + timedelta(hours=12)).isoformat(), "is_verified": True,
+        }
+        r_ok = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"}, json=fx_body,
+        )
+        assert r_ok.status_code == 201, r_ok.text
+        created_fx.append(uuid.UUID(r_ok.json()["data"]["id"]))
+        r_dup = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"}, json=fx_body,
+        )
+        assert r_dup.status_code == 409
+        assert issubclass(FxDuplicateError, ValueError)
+
+        # End-to-end USD offer normalization -> GET /variants/{id}/offers exposes fx_snapshot
+        async with async_session_factory() as session:
+            map_id, cfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id="ext-c05-usd"
+            )
+            await normalize_and_upsert_offer(
+                session,
+                NormalizedOfferInput(
+                    mapping_id=map_id, provider_config_id=cfg_id,
+                    seller_id=seller_id, provenance_id=prov_id,
+                    source_type="official_api", seller_url="https://store.example.com/usd-item",
+                    current_price=Decimal("10.00"), currency="USD", shipping_charge=Decimal("2.00"),
+                    availability="in_stock", observed_at=now,
+                ),
+                now=now,
+            )
+            await session.commit()
+
+        res = await client.get(f"/api/v1/variants/{var_id}/offers")
+        assert res.status_code == 200
+        row = res.json()["data"][0]
+        assert Decimal(row["current_price_inr"]) == Decimal("850.00")
+        assert Decimal(row["shipping_charge_inr"]) == Decimal("170.00")
+        assert Decimal(row["comparable_total_inr"]) == Decimal("1020.00")
+        assert row["native_currency"] == "USD"
+        assert row["fx_snapshot"]["source_name"] == "c05_rbi_ref"
+    finally:
+        async with async_session_factory() as session:
+            if created_fx:
+                await session.execute(delete(FxRateSnapshot).where(FxRateSnapshot.id.in_(created_fx)))
+                await session.commit()
+        await _cleanup_fixture_catalog(
+            cat_id, prod_id, var_id, [seller_id], [prov_id], extra_user_ids=[admin_id]
+        )
+
+
+async def test_c06_conflict_resolution_rules_and_cache_invalidation(client: AsyncClient) -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    admin_id, _, admin_tok = await _mk_user(client, "c06_adm", role="platform_admin")
+    headers = {"Authorization": f"Bearer {admin_tok}"}
+    try:
+        # 404 on unknown conflict
+        assert (
+            await client.post(
+                f"/api/v1/admin/data-quality/conflicts/{new_uuid7()}/resolve",
+                json={"resolved_status": "dismissed"}, headers=headers,
+            )
+        ).status_code == 404
+
+        async with async_session_factory() as session:
+            offer = Offer(
+                variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
+                offer_url_hash="c06h" + "0" * 60, seller_url="https://store.example.com/c06",
+                current_price=Decimal("2000.00"), price_state="cached", freshness_tier="live_lt_15m",
+                last_verified_at=datetime.now(UTC), anomaly_flagged=True,
+            )
+            session.add(offer)
+            await session.flush()
+            c1 = OfferConflictLog(
+                variant_id=var_id, offer_id=offer.id, conflict_type="price_jump_anomaly",
+                source_a_provenance_id=prov_id, value_a={"p": "1000"}, value_b={"p": "2000"},
+                delta_pct=Decimal("100.00"), resolution_rule="flag", resolved_status="pending_review",
+            )
+            c2 = OfferConflictLog(
+                variant_id=var_id, offer_id=offer.id, conflict_type="price_jump_anomaly",
+                source_a_provenance_id=prov_id, value_a={"p": "2000"}, value_b={"p": "4000"},
+                delta_pct=Decimal("100.00"), resolution_rule="flag", resolved_status="pending_review",
+            )
+            session.add_all([c1, c2])
+            await session.commit()
+            offer_id, c1_id, c2_id = offer.id, c1.id, c2.id
+
+        # Cannot clear anomaly while confirming conflict
+        r_bad = await client.post(
+            f"/api/v1/admin/data-quality/conflicts/{c1_id}/resolve",
+            json={"resolved_status": "confirmed", "clear_offer_anomaly": True}, headers=headers,
+        )
+        assert r_bad.status_code == 400
+
+        redis = get_redis()
+        await redis.set(f"cache:offers:{var_id}", "stale-payload", ex=60)
+
+        # Dismissing c1 while c2 is still pending keeps anomaly_flagged=True
+        r1 = await client.post(
+            f"/api/v1/admin/data-quality/conflicts/{c1_id}/resolve",
+            json={"resolved_status": "dismissed", "clear_offer_anomaly": True}, headers=headers,
+        )
+        assert r1.status_code == 200
+        async with async_session_factory() as session:
+            o1 = await session.get(Offer, offer_id)
+            assert o1 is not None and o1.anomaly_flagged is True
+
+        # Dismissing c2 clears anomaly_flagged AND invalidates cache
+        r2 = await client.post(
+            f"/api/v1/admin/data-quality/conflicts/{c2_id}/resolve",
+            json={"resolved_status": "dismissed", "clear_offer_anomaly": True}, headers=headers,
+        )
+        assert r2.status_code == 200
+        async with async_session_factory() as session:
+            o2 = await session.get(Offer, offer_id)
+            assert o2 is not None and o2.anomaly_flagged is False
+        assert await redis.get(f"cache:offers:{var_id}") is None
+    finally:
+        await _cleanup_fixture_catalog(
+            cat_id, prod_id, var_id, [seller_id], [prov_id], extra_user_ids=[admin_id]
+        )
+
+
+async def test_c07_out_of_order_and_expired_peer_exclusion() -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    try:
+        now = datetime.now(UTC)
+        async with async_session_factory() as session:
+            map_id, cfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id="ext-c07"
+            )
+            # Expired-but-unswept peer offer (is_active=True, expires_at < now)
+            session.add(
+                Offer(
+                    variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
+                    offer_url_hash="exppeer" + "0" * 57, seller_url="https://store.example.com/old",
+                    current_price=Decimal("500.00"), price_state="cached", freshness_tier="aging_7d",
+                    last_verified_at=now - timedelta(days=10), expires_at=now - timedelta(hours=1),
+                    is_active=True, availability="out_of_stock",
+                )
+            )
+            await session.commit()
+
+            # Insert newer offer -> MUST ignore expired peer (0 conflicts!)
+            r_new = await normalize_and_upsert_offer(
+                session,
+                NormalizedOfferInput(
+                    mapping_id=map_id, provider_config_id=cfg_id,
+                    seller_id=seller_id, provenance_id=prov_id,
+                    source_type="official_api", seller_url="https://store.example.com/cur",
+                    current_price=Decimal("1000.00"), availability="in_stock",
+                    observed_at=now,
+                ),
+                now=now,
+            )
+            assert len(r_new.conflict_log_ids) == 0
+
+            # Out-of-order older update MUST be ignored without overwriting price or timestamp
+            r_stale = await normalize_and_upsert_offer(
+                session,
+                NormalizedOfferInput(
+                    mapping_id=map_id, provider_config_id=cfg_id,
+                    seller_id=seller_id, provenance_id=prov_id,
+                    source_type="official_api", seller_url="https://store.example.com/cur",
+                    current_price=Decimal("100.00"), availability="out_of_stock",
+                    observed_at=now - timedelta(hours=2),
+                ),
+                now=now,
+            )
+            assert r_stale.ignored_stale is True
+            assert r_stale.offer.current_price == Decimal("1000.00")
+            assert r_stale.offer.availability == "in_stock"
+            await session.commit()
+    finally:
+        await _cleanup_fixture_catalog(cat_id, prod_id, var_id, [seller_id], [prov_id])
+
+
+async def test_c08_extra_forbid_concurrent_ratelimit_and_redis_503(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    admin_id, _, admin_tok = await _mk_user(client, "c08_adm", role="platform_admin")
+    stu_id, _, stu_tok = await _mk_user(
+        client, "c08_stu", verification_status="email_verified",
+        verification_expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    try:
+        # extra="forbid" returns 422 on all 4C-A POST payloads
+        assert (
+            await client.post(
+                "/api/v1/offers/community-report",
+                headers={"Authorization": f"Bearer {stu_tok}"},
+                json={
+                    "variant_id": str(var_id), "seller_name": "Shop",
+                    "seller_url": "https://shop.example.org/p", "observed_price_inr": "500.00",
+                    "unexpected_field": 123,
+                },
+            )
+        ).status_code == 422
+        assert (
+            await client.post(
+                "/api/v1/admin/pricing/fx-rates",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={
+                    "base_currency": "USD", "rate": "84.0", "source_name": "rbi",
+                    "observed_at": datetime.now(UTC).isoformat(),
+                    "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+                    "extra_nope": True,
+                },
+            )
+        ).status_code == 422
+        assert (
+            await client.post(
+                f"/api/v1/admin/data-quality/conflicts/{new_uuid7()}/resolve",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={"resolved_status": "dismissed", "extra_nope": True},
+            )
+        ).status_code == 422
+
+        # Concurrent Lua rate-limiter burst: limit=3, 10 concurrent -> exactly 3 allowed, ZCARD == 3
+        monkeypatch.setattr(settings, "rate_limit_enabled", True)
+        scope = f"c08_burst_{uuid.uuid4().hex[:6]}"
+        redis = get_redis()
+        async def _try_rl() -> bool:
+            try:
+                await rate_limit.enforce_rate_limit(
+                    scope=scope, identifier="same-user", limit=3, window_seconds=60,
+                    fail_closed_on_outage=True,
+                )
+                return True
+            except Exception:
+                return False
+
+        outcomes = await asyncio.gather(*[_try_rl() for _ in range(10)])
+        assert outcomes.count(True) == 3
+        assert outcomes.count(False) == 7
+        keys = [k async for k in redis.scan_iter(match=f"rl:{scope}:*")]
+        assert len(keys) == 1
+        assert await redis.zcard(keys[0]) == 3
+        for k in keys:
+            await redis.delete(k)
+
+        # Redis outage returns HTTP 503 fail-closed across all 4C-A write routes
+        class _BrokenEvalRedis:
+            async def eval(self, *args: object) -> None:
+                raise RedisConnectionError("Simulated Redis outage")
+
+        monkeypatch.setattr(rate_limit, "get_redis", lambda: _BrokenEvalRedis())
+        assert (
+            await client.post(
+                "/api/v1/offers/community-report",
+                headers={"Authorization": f"Bearer {stu_tok}"},
+                json={
+                    "variant_id": str(var_id), "seller_name": "Shop",
+                    "seller_url": "https://shop.example.org/p", "observed_price_inr": "500.00",
+                },
+            )
+        ).status_code == 503
+        assert (
+            await client.post(
+                "/api/v1/admin/pricing/fx-rates",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={
+                    "base_currency": "USD", "rate": "84.0", "source_name": "rbi",
+                    "observed_at": datetime.now(UTC).isoformat(),
+                    "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+                },
+            )
+        ).status_code == 503
+        assert (
+            await client.post(
+                f"/api/v1/admin/data-quality/conflicts/{new_uuid7()}/resolve",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={"resolved_status": "dismissed"},
+            )
+        ).status_code == 503
+    finally:
+        await _cleanup_fixture_catalog(
+            cat_id, prod_id, var_id, [seller_id], [prov_id], extra_user_ids=[admin_id, stu_id]
+        )
+
+
+async def test_c09_sweep_expired_offers_drains_multiple_batches() -> None:
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    try:
+        now = datetime.now(UTC)
+        async with async_session_factory() as session:
+            # 550 expired offers (must take 2 batches of 500)
+            expired_batch = [
+                Offer(
+                    variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
+                    offer_url_hash=f"{i:064x}", seller_url=f"https://store.example.com/e/{i}",
+                    current_price=Decimal("100.00"), price_state="cached", freshness_tier="aging_7d",
+                    last_verified_at=now - timedelta(days=8),
+                    expires_at=now - timedelta(minutes=1, seconds=i),
+                    is_active=True,
+                )
+                for i in range(550)
+            ]
+            null_exp = Offer(
+                variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
+                offer_url_hash="null" + "0" * 60, seller_url="https://store.example.com/null-exp",
+                current_price=Decimal("200.00"), price_state="cached", freshness_tier="recent_24h",
+                last_verified_at=now, expires_at=None, is_active=True,
+            )
+            hist = PriceHistory(
+                variant_id=var_id, seller_id=seller_id, provenance_id=prov_id,
+                amount=Decimal("100.00"), price_state="cached", freshness_tier="aging_7d",
+                product_url="https://store.example.com/e/0", observed_at=now - timedelta(days=8),
+            )
+            session.add_all([*expired_batch, null_exp, hist])
+            await session.commit()
+            null_id, hist_id = null_exp.id, hist.id
+
+        res = await sweep_expired_offers_drain(batch_size=500, max_batches=10, now=now)
+        assert res["expired_count"] == 550
+        assert res["batches_processed"] == 2
+        assert res["truncated"] is False
+
+        # Second drain is idempotent no-op
+        res2 = await sweep_expired_offers_drain(batch_size=500, max_batches=10, now=now)
+        assert res2["expired_count"] == 0
+        assert res2["batches_processed"] == 0
+
+        async with async_session_factory() as session:
+            o_null = await session.get(Offer, null_id)
+            assert o_null is not None and o_null.is_active is True
+            assert (await session.get(PriceHistory, hist_id)) is not None
     finally:
         await _cleanup_fixture_catalog(cat_id, prod_id, var_id, [seller_id], [prov_id])
