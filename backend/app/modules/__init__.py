@@ -28,6 +28,7 @@ from app.modules.budget.router import router as s10_router
 from app.modules.budget.router import watchlist_router as s10_watchlist_router
 from app.modules.compatibility.router import DESCRIPTOR as S7_DESC
 from app.modules.compatibility.router import router as s7_router
+from app.modules.discovery.open_world.router import router as s3_open_world_router
 from app.modules.discovery.router import DESCRIPTOR as S3_DESC
 from app.modules.discovery.router import admin_data_quality_router as s3_admin_data_quality_router
 from app.modules.discovery.router import products_router as s3_products_router
@@ -102,6 +103,7 @@ for _router in (
     s2_checklist_router,
     s2_admin_academic_router,
     s3_router,
+    s3_open_world_router,
     s3_products_router,
     s3_variants_router,
     s3_admin_data_quality_router,
