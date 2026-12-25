@@ -39,6 +39,7 @@ class AssistantChatResponseDTO(BaseModel):
     provider_used: str
     answer: str
     grounding_mode: Literal["retrieved_evidence_only", "llm_grounded"]
+    fallback_reason: str | None = None
     citations: list[EvidenceCitationDTO]
     compatibility_summary: list[dict[str, Any]]
     missing_information: list[str]

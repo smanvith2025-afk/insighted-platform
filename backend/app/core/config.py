@@ -70,8 +70,11 @@ class Settings(BaseSettings):
     llm_provider: str = "ollama"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.0-flash"
+    ollama_enabled: bool = False
     ollama_base_url: str = "http://host.docker.internal:11434"
     ollama_model: str = "llama3.2:3b"
+    llm_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+    llm_max_retries: int = Field(default=1, ge=0, le=3)
 
     # Free & authorized external connectors only (Decision #9)
     digikey_client_id: str = ""

@@ -22,6 +22,7 @@ interface ChatResult {
   provider_used: string;
   answer: string;
   grounding_mode: string;
+  fallback_reason?: string | null;
   citations: ChatCitation[];
   missing_information: string[];
   numeric_verification: { verified: boolean; unverified_numbers: string[] };
@@ -31,6 +32,8 @@ interface ChatResult {
 
 interface BomItem {
   slot_role: string;
+  variant_id?: string | null;
+  product_slug?: string | null;
   title: string;
   model_number: string | null;
   quantity: number;
@@ -57,6 +60,7 @@ export default function AssistantPage() {
   const [message, setMessage] = useState("");
   const [budgetCap, setBudgetCap] = useState("");
   const [chatResult, setChatResult] = useState<ChatResult | null>(null);
+  const [streamPreview, setStreamPreview] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -69,19 +73,71 @@ export default function AssistantPage() {
     if (message.trim().length < 2) return;
     setLoading(true);
     setErr(null);
+    setStreamPreview("");
+    const bodyPayload = JSON.stringify({
+      message: message.trim(),
+      max_budget_inr: budgetCap.trim() ? budgetCap.trim() : null,
+      include_unpriced: true,
+    });
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/assistant/chat`, {
+      const res = await fetch(`${API_BASE_URL}/api/v1/assistant/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: message.trim(),
-          max_budget_inr: budgetCap.trim() ? budgetCap.trim() : null,
-          include_unpriced: true,
-        }),
+        body: bodyPayload,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.detail ?? `HTTP ${res.status}`);
-      setChatResult(json.data);
+      if (!res.ok || !res.body) {
+        const fb = await fetch(`${API_BASE_URL}/api/v1/assistant/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bodyPayload,
+        });
+        const json = await fb.json();
+        if (!fb.ok) throw new Error(json.detail ?? `HTTP ${fb.status}`);
+        setChatResult(json.data);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let receivedResult = false;
+      const lines: string[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() ?? "";
+        for (const evt of events) {
+          const eventLine = evt.split("\n").find((l) => l.startsWith("event:"));
+          const dataLine = evt.split("\n").find((l) => l.startsWith("data:"));
+          if (!eventLine || !dataLine) continue;
+          const evType = eventLine.slice(6).trim();
+          const dataRaw = dataLine.slice(5).trim();
+          if (evType === "token") {
+            const parsed = JSON.parse(dataRaw) as { text?: string };
+            if (typeof parsed.text === "string") {
+              lines.push(parsed.text);
+              setStreamPreview(lines.join("\n"));
+            }
+          } else if (evType === "result") {
+            const parsed = JSON.parse(dataRaw) as ChatResult;
+            setChatResult(parsed);
+            receivedResult = true;
+          }
+        }
+      }
+      if (!receivedResult) {
+        const fb = await fetch(`${API_BASE_URL}/api/v1/assistant/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bodyPayload,
+        });
+        const json = await fb.json();
+        if (!fb.ok) throw new Error(json.detail ?? `HTTP ${fb.status}`);
+        setChatResult(json.data);
+      }
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Assistant request failed.");
     } finally {
@@ -192,10 +248,20 @@ export default function AssistantPage() {
             </button>
           </form>
 
+          {loading && streamPreview && !chatResult && (
+            <pre className="whitespace-pre-wrap rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4 font-sans text-xs leading-relaxed text-[#98a4b8]">
+              {streamPreview}
+            </pre>
+          )}
+
           {chatResult && (
             <div className="space-y-4 border-t border-[#232b3b] pt-4 text-xs">
               <div className="flex flex-wrap gap-2">
                 <StatusBadge label={`Mode: ${chatResult.grounding_mode}`} tone="ok" />
+                <StatusBadge label={`Provider: ${chatResult.provider_used}`} tone="neutral" />
+                {chatResult.fallback_reason && (
+                  <StatusBadge label={`Fallback: ${chatResult.fallback_reason}`} tone="warn" />
+                )}
                 <StatusBadge
                   label={
                     chatResult.numeric_verification.verified

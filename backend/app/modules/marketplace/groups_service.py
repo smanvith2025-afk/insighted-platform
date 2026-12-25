@@ -124,6 +124,7 @@ async def create_group_buy(
 
     bom_serialized: list[dict[str, Any]] = [
         {
+            "variant_id": str(it.variant_id) if it.variant_id is not None else None,
             "title": it.title.strip(),
             "model_number": it.model_number,
             "quantity": it.quantity,

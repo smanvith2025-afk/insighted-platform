@@ -19,6 +19,11 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.modules.ai_assistant.providers import (
+    LLMProvider,
+    LLMProviderError,
+    build_llm_provider,
+)
 from app.modules.ai_assistant.schemas import (
     AssistantChatResponseDTO,
     BomGenerateResponseDTO,
@@ -98,6 +103,50 @@ def _format_inr_clean(val: str | Decimal | None) -> str | None:
     return f"{d:,.0f}" if d == int(d) else f"{d:,.2f}"
 
 
+def get_provider_status() -> dict[str, Any]:
+    """Return non-secret configuration status for the S9 AI Companion provider."""
+    provider = build_llm_provider(settings)
+    return {
+        "configured_provider": settings.llm_provider,
+        "model": provider.model,
+        "gemini_configured": bool(settings.gemini_api_key.strip()),
+        "ollama_enabled": bool(settings.ollama_enabled),
+        "live_synthesis_active": provider.is_configured(),
+        "timeout_seconds": settings.llm_timeout_seconds,
+        "max_retries": settings.llm_max_retries,
+        "fallback_mode": "retrieved_evidence_only",
+    }
+
+
+def _build_grounding_prompt(
+    *,
+    clean_msg: str,
+    citations: list[EvidenceCitationDTO],
+    detected_sw: list[str],
+    eff_budget: Decimal | None,
+) -> tuple[str, str]:
+    system_prompt = (
+        "You are InsightEd's engineering student shopping companion. "
+        "ONLY cite products, model numbers, prices, and compatibility verdicts present in the "
+        "provided JSON evidence. NEVER invent products, prices, discounts, stock status, or specs. "
+        "Explicitly disclose missing prices as unavailable. Keep answers concise."
+    )
+    evidence_lines = [
+        f"- {c.title} | model={c.model_number or 'unknown'} | "
+        f"price={f'₹{_format_inr_clean(c.price_inr)}' if c.price_inr else 'unavailable'} "
+        f"({c.price_state}) | compat={c.compatibility_verdict or 'not_checked'} | source={c.source_note}"
+        for c in citations
+    ]
+    budget_line = f"₹{_format_inr_clean(eff_budget)}" if eff_budget is not None else "unspecified"
+    user_prompt = (
+        f"Student question: {clean_msg}\n"
+        f"Detected workloads: {', '.join(detected_sw) if detected_sw else 'none'}\n"
+        f"Budget cap: {budget_line}\n"
+        f"Retrieved evidence:\n" + ("\n".join(evidence_lines) if evidence_lines else "(none)")
+    )
+    return system_prompt, user_prompt
+
+
 async def run_grounded_chat(
     db: AsyncSession,
     *,
@@ -105,6 +154,7 @@ async def run_grounded_chat(
     software_slugs: list[str] | None = None,
     max_budget_inr: Decimal | None = None,
     include_unpriced: bool = True,
+    provider: LLMProvider | None = None,
 ) -> AssistantChatResponseDTO:
     clean_msg, inj_detected = sanitize_untrusted_web_text(message, max_len=1200)
     intent = understand_query(clean_msg)
@@ -223,18 +273,41 @@ async def run_grounded_chat(
                 )
             )
 
-    answer_text = "\n".join(answer_lines)
-    verification = verify_numeric_grounding(answer_text, allowed_numbers)
+    deterministic_answer = "\n".join(answer_lines)
+    verification = verify_numeric_grounding(deterministic_answer, allowed_numbers)
+    active_provider = provider if provider is not None else build_llm_provider(settings)
 
-    provider_label = (
-        f"{settings.llm_provider}-fallback-grounded"
-        if not (settings.llm_provider == "gemini" and settings.gemini_api_key)
-        else "grounded-evidence-synthesizer"
-    )
+    final_answer = deterministic_answer
+    grounding_mode: str = "retrieved_evidence_only"
+    provider_label = f"{active_provider.provider_name}-fallback-grounded"
+    fallback_reason: str | None = "provider_not_configured"
+
+    if active_provider.is_configured():
+        sys_p, usr_p = _build_grounding_prompt(
+            clean_msg=clean_msg,
+            citations=citations,
+            detected_sw=detected_sw,
+            eff_budget=eff_budget,
+        )
+        try:
+            llm_text = (await active_provider.generate_text(system_prompt=sys_p, user_prompt=usr_p)).strip()
+            llm_ver = verify_numeric_grounding(llm_text, allowed_numbers)
+            if llm_text and llm_ver.verified:
+                final_answer = llm_text
+                verification = llm_ver
+                grounding_mode = "llm_grounded"
+                provider_label = f"{active_provider.provider_name}:{active_provider.model}"
+                fallback_reason = None
+            else:
+                fallback_reason = "llm_numeric_grounding_failed"
+        except LLMProviderError as exc:
+            fallback_reason = f"provider_error:{exc.code}"
+
     return AssistantChatResponseDTO(
         provider_used=provider_label,
-        answer=answer_text,
-        grounding_mode="retrieved_evidence_only",
+        answer=final_answer,
+        grounding_mode=grounding_mode,  # type: ignore[arg-type]
+        fallback_reason=fallback_reason,
         citations=citations,
         compatibility_summary=compat_summary,
         missing_information=missing_info,

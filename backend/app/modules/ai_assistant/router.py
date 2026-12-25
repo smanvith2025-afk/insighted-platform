@@ -40,6 +40,14 @@ def _envelope(data: Any, request: Request) -> dict[str, Any]:
     }
 
 
+@router.get(
+    "/provider-status",
+    summary="Non-secret status of configured AI provider and grounding fallback mode",
+)
+async def assistant_provider_status(request: Request) -> dict[str, Any]:
+    return _envelope(service.get_provider_status(), request)
+
+
 @router.post(
     "/chat",
     summary="Grounded student recommendation chat with compatibility checks and numeric verification",

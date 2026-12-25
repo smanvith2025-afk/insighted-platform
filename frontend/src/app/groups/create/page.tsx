@@ -7,6 +7,7 @@ import { listCollegesApi } from "@/lib/academic-api";
 import { createGroupBuy } from "@/lib/ecosystem-api";
 
 interface DraftBomItem {
+  variant_id?: string | null;
   title: string;
   model_number?: string | null;
   quantity: number;
@@ -46,7 +47,11 @@ function CreateGroupForm() {
         if (raw) {
           const parsed = JSON.parse(raw) as { goal?: string; items?: DraftBomItem[] };
           if (parsed.goal && !title) setTitle(`BOM Group: ${parsed.goal}`);
-          if (Array.isArray(parsed.items)) setBomItems(parsed.items);
+          if (Array.isArray(parsed.items)) {
+            setBomItems(parsed.items);
+            const firstVariant = parsed.items.find((it) => Boolean(it.variant_id))?.variant_id;
+            if (firstVariant && !variantId) setVariantId(firstVariant);
+          }
         }
       } catch {
         /* ignore draft read errors */
@@ -74,6 +79,7 @@ function CreateGroupForm() {
               title,
               variant_id: variantId.trim() || null,
               bom_items: bomItems.map((b) => ({
+                variant_id: b.variant_id || null,
                 title: b.title,
                 model_number: b.model_number || null,
                 quantity: b.quantity || 1,

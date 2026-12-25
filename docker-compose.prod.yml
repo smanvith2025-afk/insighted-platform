@@ -4,7 +4,7 @@
 
 services:
   postgres:
-    ports: []
+    ports: !reset []
     restart: always
     command:
       - postgres
@@ -20,7 +20,7 @@ services:
       - log_disconnections=on
 
   redis:
-    ports: []
+    ports: !reset []
     restart: always
     command:
       - redis-server
@@ -32,7 +32,7 @@ services:
       - "yes"
 
   backend:
-    ports: []
+    ports: !reset []
     restart: always
     environment:
       APP_ENV: production
@@ -65,7 +65,7 @@ services:
       APP_DEBUG: "false"
 
   frontend:
-    ports: []
+    ports: !reset []
     restart: always
     environment:
       NODE_ENV: production

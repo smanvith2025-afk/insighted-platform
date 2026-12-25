@@ -375,6 +375,7 @@ GroupStatus = Literal[
 
 
 class BomGroupItemInput(BaseModel):
+    variant_id: uuid.UUID | None = None
     title: str = Field(min_length=2, max_length=220)
     model_number: str | None = Field(default=None, max_length=120)
     quantity: int = Field(default=1, ge=1, le=500)
