@@ -1,4 +1,4 @@
-"""Tests verifying exact 58-table schema (4C-A remediation), extensions, constraints, Redis, and Celery."""
+"""Tests verifying exact 62-table schema (Open-World Discovery), extensions, constraints, Redis, and Celery."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from app.core.ids import new_uuid7
 from app.core.redis import check_redis_connection
 
 
-def test_orm_metadata_has_exact_58_tables() -> None:
-    assert len(Base.metadata.tables) == 58
+def test_orm_metadata_has_exact_62_tables() -> None:
+    assert len(Base.metadata.tables) == 62
 
 
-async def test_postgres_has_exact_58_tables_and_extensions() -> None:
+async def test_postgres_has_exact_62_tables_and_extensions() -> None:
     async with async_session_factory() as session:
         table_rows = await session.execute(
             text(
@@ -30,7 +30,7 @@ async def test_postgres_has_exact_58_tables_and_extensions() -> None:
         )
         db_tables = {row[0] for row in table_rows.all()}
         orm_tables = set(Base.metadata.tables.keys())
-        assert len(db_tables) == 58
+        assert len(db_tables) == 62
         assert db_tables == orm_tables
 
         ext_rows = await session.execute(

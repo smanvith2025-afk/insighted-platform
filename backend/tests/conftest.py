@@ -8,13 +8,15 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from app.core.database import engine
+from app.core.redis import close_redis
 from app.main import app
 
 
 @pytest_asyncio.fixture(autouse=True)
 async def _dispose_db_pool() -> AsyncGenerator[None, None]:
-    """Ensure asyncpg connections never cross pytest-asyncio per-test event loops."""
+    """Ensure asyncpg and Redis connections never cross pytest-asyncio per-test event loops."""
     yield
+    await close_redis()
     await engine.dispose()
 
 
