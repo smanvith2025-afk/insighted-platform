@@ -10,12 +10,14 @@ from typing import Any, Literal, cast
 import structlog
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import async_session_factory
 from app.core.email import EmailMessage, get_email_provider
 from app.core.ids import new_uuid7
 from app.core.rate_limit import enforce_rate_limit
+from app.core.redis import get_redis
 from app.core.security import hash_ip
 from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
@@ -42,6 +44,60 @@ from app.modules.pricing import repository as pricing_repo
 from app.modules.pricing.fx import MAX_INR_AMOUNT, ensure_finite_decimal, quantize_inr
 
 logger = structlog.get_logger(__name__)
+
+PRICE_ALERT_SWEEP_CURSOR_KEY = "cursor:price_alerts:after_id"
+PRICE_ALERT_SWEEP_CURSOR_TTL_SECONDS = 86400
+_fallback_sweep_cursor: uuid.UUID | None = None
+
+
+def reset_sweep_cursor_fallback() -> None:
+    """Reset the in-process Redis-outage fallback cursor (used in tests)."""
+    global _fallback_sweep_cursor
+    _fallback_sweep_cursor = None
+
+
+async def _load_sweep_cursor() -> uuid.UUID | None:
+    global _fallback_sweep_cursor
+    try:
+        raw = await get_redis().get(PRICE_ALERT_SWEEP_CURSOR_KEY)
+    except Exception as exc:
+        logger.warning(
+            "price_alert_cursor_redis_unavailable",
+            operation="get",
+            error_type=type(exc).__name__,
+        )
+        return _fallback_sweep_cursor
+    if not raw:
+        return None
+    try:
+        parsed = uuid.UUID(str(raw).strip())
+    except ValueError:
+        logger.warning("price_alert_cursor_invalid_reset")
+        _fallback_sweep_cursor = None
+        return None
+    _fallback_sweep_cursor = parsed
+    return parsed
+
+
+async def _save_sweep_cursor(after_id: uuid.UUID | None) -> None:
+    global _fallback_sweep_cursor
+    _fallback_sweep_cursor = after_id
+    try:
+        redis = get_redis()
+        if after_id is None:
+            await redis.delete(PRICE_ALERT_SWEEP_CURSOR_KEY)
+        else:
+            await redis.set(
+                PRICE_ALERT_SWEEP_CURSOR_KEY,
+                str(after_id),
+                ex=PRICE_ALERT_SWEEP_CURSOR_TTL_SECONDS,
+            )
+    except Exception as exc:
+        logger.warning(
+            "price_alert_cursor_redis_unavailable",
+            operation="set" if after_id is not None else "delete",
+            error_type=type(exc).__name__,
+        )
 
 
 def _ensure_utc(dt: datetime | None) -> datetime:
@@ -535,67 +591,89 @@ async def evaluate_due_price_alerts_batch(
         return {
             "scanned": 0,
             "triggered": 0,
+            "failed": 0,
             "notifications_created": 0,
             "emails_sent": 0,
             "emails_failed": 0,
             "last_id": None,
         }
 
+    # Capture plain UUID string before the loop so a rolled-back savepoint cannot expire it.
+    last_locked_id = str(locked_rows[-1][0].id)
     variant_ids = {variant.id for _a, _u, variant, _p in locked_rows}
     offers_by_variant = await repo.load_candidate_offers_for_variants(db, variant_ids)
 
     triggered = 0
+    failed = 0
     notifications_created = 0
     pending_emails: list[EmailMessage] = []
     email_alert_ids: list[uuid.UUID] = []
 
     for alert, user, variant, product in locked_rows:
-        decision = evaluate_alert_against_offers(
-            alert,
-            offers_by_variant.get(variant.id, []),
-            product_title=product.title,
-            variant_label=variant.variant_label,
-            ref_now=ref_now,
-        )
-        if decision is None:
-            continue
-
-        triggered += 1
-        alert.last_triggered_at = ref_now
-        alert.last_triggered_price_inr = decision.candidate.eval_price_inr
-        alert.last_triggered_offer_id = decision.candidate.offer_id
-        alert.trigger_count = int(alert.trigger_count) + 1
-        alert.updated_at = ref_now
-
-        if alert.channel_in_app:
-            db.add(
-                Notification(
-                    id=new_uuid7(),
-                    user_id=user.id,
-                    notif_type="price_drop_alert",
-                    title=decision.title,
-                    body=decision.body,
-                    payload=decision.payload,
-                    channel="in_app",
-                    read_at=None,
-                    created_at=ref_now,
+        alert_id = alert.id
+        alert_id_str = str(alert_id)
+        notif_added = False
+        email_msg: EmailMessage | None = None
+        try:
+            async with db.begin_nested():
+                decision = evaluate_alert_against_offers(
+                    alert,
+                    offers_by_variant.get(variant.id, []),
+                    product_title=product.title,
+                    variant_label=variant.variant_label,
+                    ref_now=ref_now,
                 )
-            )
-            notifications_created += 1
+                if decision is None:
+                    continue
 
-        if alert.channel_email and user.email and not user.email.endswith("@erased.invalid"):
-            pending_emails.append(
-                EmailMessage(
-                    to=user.email,
-                    subject=decision.title,
-                    body_text=(
-                        f"{decision.body}\n\n"
-                        "You received this email because you opted in to email price alerts on InsightEd."
-                    ),
-                    category="price_drop_alert",
-                )
+                alert.last_triggered_at = ref_now
+                alert.last_triggered_price_inr = decision.candidate.eval_price_inr
+                alert.last_triggered_offer_id = decision.candidate.offer_id
+                alert.trigger_count = int(alert.trigger_count) + 1
+                alert.updated_at = ref_now
+
+                if alert.channel_in_app:
+                    db.add(
+                        Notification(
+                            id=new_uuid7(),
+                            user_id=user.id,
+                            notif_type="price_drop_alert",
+                            title=decision.title,
+                            body=decision.body,
+                            payload=decision.payload,
+                            channel="in_app",
+                            read_at=None,
+                            created_at=ref_now,
+                        )
+                    )
+                    notif_added = True
+                await db.flush()
+
+                if alert.channel_email and user.email and not user.email.endswith("@erased.invalid"):
+                    email_msg = EmailMessage(
+                        to=user.email,
+                        subject=decision.title,
+                        body_text=(
+                            f"{decision.body}\n\n"
+                            "You received this email because you opted in to email price alerts on InsightEd."
+                        ),
+                        category="price_drop_alert",
+                    )
+            triggered += 1
+            if notif_added:
+                notifications_created += 1
+            if email_msg is not None:
+                pending_emails.append(email_msg)
+                email_alert_ids.append(alert_id)
+        except (OperationalError, InterfaceError, DisconnectionError, TimeoutError, OSError):
+            raise
+        except Exception as exc:
+            failed += 1
+            logger.warning(
+                "price_alert_evaluation_failed",
+                alert_id=alert_id_str,
+                error_type=type(exc).__name__,
             )
-            email_alert_ids.append(alert.id)
 
     await db.commit()
 
@@ -605,10 +683,11 @@ async def evaluate_due_price_alerts_batch(
     return {
         "scanned": len(locked_rows),
         "triggered": triggered,
+        "failed": failed,
         "notifications_created": notifications_created,
         "emails_sent": emails_sent,
         "emails_failed": emails_failed,
-        "last_id": str(locked_rows[-1][0].id),
+        "last_id": last_locked_id,
     }
 
 
@@ -618,17 +697,21 @@ async def evaluate_all_due_price_alerts(
     max_batches: int = 50,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Drain due active alerts in bounded `SKIP LOCKED` batches (zero external provider calls)."""
+    """Drain due active alerts in bounded `SKIP LOCKED` batches with a resumable sweep cursor."""
     ref_now = _ensure_utc(now)
     totals: dict[str, int] = {
         "batches": 0,
         "scanned": 0,
         "triggered": 0,
+        "failed": 0,
         "notifications_created": 0,
         "emails_sent": 0,
         "emails_failed": 0,
     }
-    after_id: uuid.UUID | None = None
+    after_id: uuid.UUID | None = await _load_sweep_cursor()
+    wrapped = False
+    sweep_finished = False
+
     for _ in range(max_batches):
         async with async_session_factory() as session:
             batch_res = await evaluate_due_price_alerts_batch(
@@ -639,18 +722,36 @@ async def evaluate_all_due_price_alerts(
             )
         scanned = int(batch_res["scanned"])
         if scanned == 0:
+            if totals["batches"] == 0 and after_id is not None and not wrapped:
+                # Cursor pointed at/past the last due alert (or deleted tail): wrap around now.
+                after_id = None
+                wrapped = True
+                await _save_sweep_cursor(None)
+                continue
+            sweep_finished = True
             break
         totals["batches"] += 1
         totals["scanned"] += scanned
         totals["triggered"] += int(batch_res["triggered"])
+        totals["failed"] += int(batch_res["failed"])
         totals["notifications_created"] += int(batch_res["notifications_created"])
         totals["emails_sent"] += int(batch_res["emails_sent"])
         totals["emails_failed"] += int(batch_res["emails_failed"])
         last_id_str = batch_res["last_id"]
         if not last_id_str or scanned < batch_size:
+            sweep_finished = True
             break
         after_id = uuid.UUID(str(last_id_str))
-    status_val: Literal["completed", "batch_cap_reached"] = (
-        "batch_cap_reached" if totals["batches"] >= max_batches else "completed"
-    )
-    return {"status": status_val, **totals}
+
+    if not sweep_finished and after_id is not None:
+        await _save_sweep_cursor(after_id)
+        return {
+            "status": "batch_cap_reached",
+            "next_cursor": str(after_id),
+            "wrapped": wrapped,
+            **totals,
+        }
+
+    await _save_sweep_cursor(None)
+    status_val: Literal["completed", "batch_cap_reached"] = "completed"
+    return {"status": status_val, "next_cursor": None, "wrapped": wrapped, **totals}
