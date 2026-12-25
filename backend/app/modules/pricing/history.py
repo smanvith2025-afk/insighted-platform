@@ -564,6 +564,7 @@ async def validate_lineage_chain(
         visited.add(candidate_child_id)
 
     chain: list[PriceHistory] = []
+    expected_identity: tuple[uuid.UUID, uuid.UUID, str] | None = None
     current_id: uuid.UUID | None = start_id
     while current_id is not None:
         if current_id in visited:
@@ -580,6 +581,13 @@ async def validate_lineage_chain(
         ).scalar_one_or_none()
         if row is None:
             raise PriceHistoryNotFoundError(f"Referenced price_history row {current_id} not found.")
+        row_identity = (row.variant_id, row.seller_id, row.item_condition)
+        if expected_identity is None:
+            expected_identity = row_identity
+        elif row_identity != expected_identity:
+            raise PriceHistoryValidationError(
+                "Lineage chain crosses variant, seller, or item_condition boundary."
+            )
         chain.append(row)
         current_id = row.supersedes_history_id
     return chain
@@ -635,7 +643,7 @@ async def _lock_and_validate_supersede_target(
             select(SourceProvenance.source_type).where(SourceProvenance.id == target.provenance_id)
         )
     ).scalar_one_or_none()
-    return target, str(prov_source_type or "manual_admin")
+    return target, str(prov_source_type or "admin_curated")
 
 
 async def append_history_correction(
@@ -1060,7 +1068,7 @@ def _downsample_daily_min_max(points: list[ComputedPricePoint]) -> list[Computed
     for day_key in sorted(by_day):
         day_pts = by_day[day_key]
         min_pt = min(day_pts, key=lambda p: (p.amount_inr, _ensure_utc(p.observed_at), str(p.id)))
-        max_pt = max(day_pts, key=lambda p: (p.amount_inr, -_ensure_utc(p.observed_at).timestamp()))
+        max_pt = min(day_pts, key=lambda p: (-p.amount_inr, _ensure_utc(p.observed_at), str(p.id)))
         if min_pt.id == max_pt.id:
             kept.append(min_pt)
         else:
