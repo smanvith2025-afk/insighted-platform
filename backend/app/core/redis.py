@@ -25,6 +25,12 @@ async def close_redis() -> None:
         _redis_client = None
 
 
+def reset_redis_after_fork() -> None:
+    """Drop inherited async Redis client reference in a forked child without closing parent sockets."""
+    global _redis_client
+    _redis_client = None
+
+
 async def check_redis_connection() -> tuple[bool, str | None]:
     """Verify Redis connectivity via PING."""
     try:

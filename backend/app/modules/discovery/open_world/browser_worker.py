@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -85,7 +87,7 @@ async def validate_browser_request_url(
 
 
 class BrowserExtractionPool:
-    """Lazy, concurrency-bounded Playwright Chromium browser manager."""
+    """Lazy, process- and event-loop-affine Playwright Chromium browser manager."""
 
     def __init__(
         self,
@@ -93,40 +95,124 @@ class BrowserExtractionPool:
         max_concurrency: int | None = None,
         timeout_seconds: float | None = None,
         max_page_bytes: int | None = None,
+        playwright_factory: Callable[[], Any] | None = None,
     ) -> None:
         self._max_concurrency = max_concurrency or settings.open_world_browser_max_concurrency
         self._timeout_seconds = timeout_seconds or settings.open_world_browser_timeout_seconds
         self._max_page_bytes = max_page_bytes or settings.open_world_max_page_bytes
-        self._semaphore = asyncio.Semaphore(self._max_concurrency)
-        self._lock = asyncio.Lock()
+        self._playwright_factory = playwright_factory
+        self._pid: int = os.getpid()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._lock: asyncio.Lock | None = None
+        self._semaphore: asyncio.Semaphore | None = None
         self._playwright: Any = None
         self._browser: Any = None
         self._last_used: float = 0.0
 
-    async def _ensure_browser(self) -> Any:
-        async with self._lock:
-            if self._browser is not None:
+    @property
+    def bound_loop(self) -> asyncio.AbstractEventLoop | None:
+        return self._loop
+
+    @property
+    def owner_pid(self) -> int:
+        return self._pid
+
+    def reset_after_fork(self) -> None:
+        """Detach inherited browser/loop state in a forked child without touching parent sockets."""
+        self._browser = None
+        self._playwright = None
+        self._loop = None
+        self._lock = None
+        self._semaphore = None
+        self._pid = os.getpid()
+
+    def _is_browser_connected(self) -> bool:
+        if self._browser is None:
+            return False
+        if hasattr(self._browser, "is_connected"):
+            return bool(self._browser.is_connected())
+        return True
+
+    def _ensure_loop_primitives(
+        self,
+    ) -> tuple[asyncio.AbstractEventLoop, asyncio.Lock, asyncio.Semaphore]:
+        running_loop = asyncio.get_running_loop()
+        if self._pid != os.getpid():
+            self.reset_after_fork()
+        if self._loop is not None and self._loop is not running_loop:
+            if self._browser is not None or self._playwright is not None:
+                if self._loop.is_closed():
+                    logger.warning("playwright_pool_detached_closed_loop")
+                    self._browser = None
+                    self._playwright = None
+                else:
+                    raise RuntimeError(
+                        "BrowserExtractionPool cannot be reused across different active event loops."
+                    )
+            self._loop = None
+            self._lock = None
+            self._semaphore = None
+        if self._loop is None or self._lock is None or self._semaphore is None:
+            self._loop = running_loop
+            self._lock = asyncio.Lock()
+            self._semaphore = asyncio.Semaphore(self._max_concurrency)
+        return running_loop, self._lock, self._semaphore
+
+    async def _close_unlocked(self) -> None:
+        if self._browser is not None:
+            with contextlib.suppress(Exception):
+                await self._browser.close()
+            self._browser = None
+        if self._playwright is not None:
+            with contextlib.suppress(Exception):
+                await self._playwright.stop()
+            self._playwright = None
+
+    async def _ensure_browser(
+        self,
+        running_loop: asyncio.AbstractEventLoop | None = None,
+        lock: asyncio.Lock | None = None,
+    ) -> Any:
+        if running_loop is None or lock is None:
+            running_loop, lock, _ = self._ensure_loop_primitives()
+        async with lock:
+            if self._browser is not None and self._loop is running_loop and self._is_browser_connected():
                 return self._browser
+            if self._browser is not None or self._playwright is not None:
+                await self._close_unlocked()
+            pw_factory = self._playwright_factory
+            if pw_factory is None:
+                try:
+                    from playwright.async_api import async_playwright
+                except ImportError as exc:
+                    raise BrowserExtractionError(
+                        "Playwright is not installed in runtime environment.",
+                        classification="source_unavailable",
+                    ) from exc
+                pw_factory = async_playwright
             try:
-                from playwright.async_api import async_playwright
-            except ImportError as exc:
-                raise BrowserExtractionError(
-                    "Playwright is not installed in runtime environment.",
-                    classification="source_unavailable",
-                ) from exc
-            self._playwright = await async_playwright().start()
-            self._browser = await self._playwright.chromium.launch(
-                headless=True,
-                args=[
-                    "--no-sandbox",
-                    "--disable-setuid-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--disable-gpu",
-                    "--disable-extensions",
-                ],
-            )
+                self._playwright = await pw_factory().start()
+                self._browser = await self._playwright.chromium.launch(
+                    headless=True,
+                    args=[
+                        "--no-sandbox",
+                        "--disable-setuid-sandbox",
+                        "--disable-dev-shm-usage",
+                        "--disable-gpu",
+                        "--disable-extensions",
+                    ],
+                )
+            except Exception:
+                await self._close_unlocked()
+                raise
+            self._loop = running_loop
+            self._pid = os.getpid()
             self._last_used = time.monotonic()
-            logger.info("playwright_browser_started", max_concurrency=self._max_concurrency)
+            logger.info(
+                "playwright_browser_started",
+                max_concurrency=self._max_concurrency,
+                pid=self._pid,
+            )
             return self._browser
 
     async def fetch_rendered_html(
@@ -151,8 +237,9 @@ class BrowserExtractionPool:
         eff_max_bytes = max_page_bytes or self._max_page_bytes
         start = time.monotonic()
 
-        async with self._semaphore:
-            browser = await self._ensure_browser()
+        running_loop, lock, semaphore = self._ensure_loop_primitives()
+        async with semaphore:
+            browser = await self._ensure_browser(running_loop, lock)
             context = await browser.new_context(
                 user_agent=settings.discovery_bot_user_agent,
                 java_script_enabled=True,
@@ -221,6 +308,9 @@ class BrowserExtractionPool:
             except Exception as exc:
                 msg = str(exc)
                 cls = "timeout" if "timeout" in msg.lower() else "browser_error"
+                if not self._is_browser_connected():
+                    async with lock:
+                        await self._close_unlocked()
                 raise BrowserExtractionError(f"Browser error: {type(exc).__name__}", classification=cls) from exc
             finally:
                 if page is not None:
@@ -240,20 +330,38 @@ class BrowserExtractionPool:
         return {
             "enabled": settings.open_world_browser_enabled,
             "playwright_installed": installed,
-            "browser_running": self._browser is not None,
+            "browser_running": self._is_browser_connected(),
             "max_concurrency": self._max_concurrency,
         }
 
     async def close(self) -> None:
-        async with self._lock:
-            if self._browser is not None:
-                with contextlib.suppress(Exception):
-                    await self._browser.close()
+        if self._pid != os.getpid():
+            self.reset_after_fork()
+            return
+        if self._browser is None and self._playwright is None:
+            self._loop = None
+            self._lock = None
+            self._semaphore = None
+            return
+        running_loop = asyncio.get_running_loop()
+        if self._loop is not None and self._loop is not running_loop:
+            if self._loop.is_closed():
+                logger.warning("playwright_pool_detached_closed_loop_on_close")
                 self._browser = None
-            if self._playwright is not None:
-                with contextlib.suppress(Exception):
-                    await self._playwright.stop()
                 self._playwright = None
+                self._loop = None
+                self._lock = None
+                self._semaphore = None
+                return
+            raise RuntimeError("BrowserExtractionPool.close() must run on its owning event loop.")
+        if self._lock is not None:
+            async with self._lock:
+                await self._close_unlocked()
+        else:
+            await self._close_unlocked()
+        self._loop = None
+        self._lock = None
+        self._semaphore = None
 
 
 browser_pool = BrowserExtractionPool()
