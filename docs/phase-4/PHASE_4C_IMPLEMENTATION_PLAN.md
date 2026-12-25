@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Implementation Plan & Checkpoints
 
-**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Formally Closed (`79e12e9`, PASS) · Phase 4C-C Authorized  
+**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Authorized  
 **Date**: `2026-12-25`  
 **Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
 **Current Migration Head**: `20261224_0006` (`58` application tables; `0/11` providers enabled)  
@@ -146,3 +146,22 @@ flowchart LR
   - Providers: **`0/11` enabled** (all remain disabled).
   - Main branch: untouched at **`50bcea1`**.
   - Risk status: **`R-19` remains HIGH** (must not be downgraded).
+
+### Phase 4C-C — Accepted (`PASS`)
+- **Formal Verdict**: **PHASE 4C-C: ACCEPTED**
+- **Accepted HEAD**: `db123e50341e71cce81beb3d5e5a95bbaf74b420` (remediation commits `5251509`, `392774a`, `db123e5`; initial implementation `a115ed8`, `49f360e`)
+- **Independent Re-Audit Verdict**: **PASS**
+- **Resolved Findings**: `CC-01` through `CC-07` (**RESOLVED** — source-bucket isolation, 9-field dedup hash + forward `A → B → A` preservation, FX coherence in corrections, date-range `end_date` anchoring, `"admin_curated"` provenance fallback, explicit lineage ancestor identity invariants, symmetric UUID-deterministic downsampling tie-breaks & docs sync).
+- **Finding Counts**: `0` CRITICAL · `0` HIGH · `0` MEDIUM · `2` new non-blocking LOW deferred.
+- **Deferred Non-Blocking LOW Observations (4C-C)**:
+  - `CC-08`: Direct out-of-order replay of a non-root observation `B` after newer `C` in the same UTC minute bypasses `H(B, id_A)` once via `H(B, NONE)`; unreachable through production `normalize_and_upsert_offer()` because `obs_at < existing.last_verified_at` is dropped early with `ignored_stale=True`.
+  - `CC-09`: `append_history_correction()` allows nullable `fx_observed_at=None` when converting an INR observation to a foreign currency.
+- **Previously Deferred LOW Observations (4C-B)** *(remain deferred)*: `CB-10`, `CB-11`, `CB-12`.
+- **Verification Snapshot**:
+  - Backend tests: **`153 passed`** (1 pre-existing deferred `CB-11` Starlette deprecation warning).
+  - Static checks: **Ruff passed** · **strict mypy passed** (`133` source files).
+  - Database: **`58` application tables**, Alembic revision **`20261224_0006`**.
+  - Docker services: all **`6`** healthy.
+  - Providers: **`0/11` enabled** (all remain disabled).
+  - Main branch: untouched at **`50bcea1`** (no merge performed).
+  - Risk status: **`R-19` remains HIGH** and is a production-readiness prerequisite.

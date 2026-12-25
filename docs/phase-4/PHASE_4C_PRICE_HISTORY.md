@@ -1,7 +1,8 @@
 # InsightEd — Phase 4C Price History & Trend Intelligence
 
-**Document Status**: Implemented & Remediated (`CC-01`–`CC-07`) — Awaiting Independent Read-Only Acceptance Audit  
+**Document Status**: Formally Accepted (`PASS`) — Accepted at commit `db123e50341e71cce81beb3d5e5a95bbaf74b420`  
 **Date**: `2026-12-25`  
+**Acceptance Summary**: **PHASE 4C-C: ACCEPTED** · `CC-01`–`CC-07` **RESOLVED** · `0` CRITICAL/HIGH/MEDIUM · Deferred LOW: `CC-08` (direct non-root out-of-order replay, unreachable via `normalize_and_upsert_offer`), `CC-09` (nullable `fx_observed_at` on manual INR→non-INR correction), plus prior `CB-10`–`CB-12` · `R-19` remains **HIGH** · `153 passed`, Ruff & strict mypy clean, `58` tables @ `20261224_0006`, all `6` Docker services healthy, `0/11` providers enabled, `main` @ `50bcea1`.  
 **Implementation**: `backend/app/modules/pricing/{history,normalizer,repository,schemas,service,router}.py`  
 **Database Migration**: Reuses `price_history` @ `20261224_0006` (`58` application tables; zero new migrations)
 
