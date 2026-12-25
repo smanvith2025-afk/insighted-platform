@@ -75,13 +75,17 @@ class FxConversionResult:
     fx_snapshot_id: uuid.UUID | None
 
 
-def quantize_inr(value: Decimal) -> Decimal:
+def quantize_inr(value: Decimal, *, allow_zero: bool = True) -> Decimal:
     """Round a finite, bounded INR monetary Decimal using ROUND_HALF_UP to 2 decimal places."""
-    checked = ensure_finite_decimal(value, "amount_inr", allow_zero=True, max_value=MAX_INR_AMOUNT)
+    checked = ensure_finite_decimal(value, "amount_inr", allow_zero=allow_zero, max_value=MAX_INR_AMOUNT)
     try:
         quantized = checked.quantize(INR_QUANT, rounding=ROUND_HALF_UP)
     except (InvalidOperation, Overflow) as exc:
         raise ValueError(f"amount_inr could not be quantized within supported precision: {exc}") from exc
+    if not allow_zero and quantized <= Decimal("0"):
+        raise ValueError(
+            f"amount_inr is below minimum supported precision ({INR_QUANT}) and quantizes to zero."
+        )
     if quantized > MAX_INR_AMOUNT:
         raise ValueError(f"amount_inr exceeds maximum supported value ({MAX_INR_AMOUNT}).")
     return quantized

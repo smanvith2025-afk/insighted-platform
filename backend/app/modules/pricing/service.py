@@ -952,7 +952,7 @@ async def compare_variant_offers(
                 allow_zero=False,
                 max_value=fx_service.MAX_INR_AMOUNT,
             )
-            budget_q = fx_service.quantize_inr(checked_budget)
+            budget_q = fx_service.quantize_inr(checked_budget, allow_zero=False)
         except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1371,13 +1371,22 @@ async def submit_community_offer_report(
         observed_q = fx_service.quantize_inr(
             fx_service.ensure_finite_decimal(
                 payload.observed_price_inr, "observed_price_inr", allow_zero=False
-            )
+            ),
+            allow_zero=False,
         )
+        mrp_q: Decimal | None = None
         if payload.mrp_inr is not None:
-            fx_service.ensure_finite_decimal(payload.mrp_inr, "mrp_inr", allow_zero=False)
+            mrp_q = fx_service.quantize_inr(
+                fx_service.ensure_finite_decimal(payload.mrp_inr, "mrp_inr", allow_zero=False),
+                allow_zero=False,
+            )
+        ship_q: Decimal | None = None
         if payload.shipping_charge_inr is not None:
-            fx_service.ensure_finite_decimal(
-                payload.shipping_charge_inr, "shipping_charge_inr", allow_zero=True
+            ship_q = fx_service.quantize_inr(
+                fx_service.ensure_finite_decimal(
+                    payload.shipping_charge_inr, "shipping_charge_inr", allow_zero=True
+                ),
+                allow_zero=True,
             )
     except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -1447,8 +1456,8 @@ async def submit_community_offer_report(
                     seller_url=safe_url,
                     current_price=observed_q,
                     currency="INR",
-                    mrp=payload.mrp_inr,
-                    shipping_charge=payload.shipping_charge_inr,
+                    mrp=mrp_q,
+                    shipping_charge=ship_q,
                     platform_fee=Decimal("0.00"),
                     other_charges=Decimal("0.00"),
                     tax_status=payload.tax_status,

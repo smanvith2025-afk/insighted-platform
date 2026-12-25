@@ -2085,3 +2085,153 @@ async def test_c14_fx_snapshot_validation_duplicate_vs_other_constraint(
         await _cleanup_fixture_catalog(
             cat_id, prod_id, var_id, [seller_id], [prov_id], extra_user_ids=[admin_id]
         )
+
+
+# ---------------------------------------------------------------------------
+# CB-01: Sub-Paisa Positive INR Post-Quantization Validation
+# ---------------------------------------------------------------------------
+
+
+async def test_cb01_sub_paisa_inr_validation_and_zero_preservation(client: AsyncClient) -> None:
+    """Reject sub-paisa INR inputs when allow_zero=False; preserve valid 0.00 and ROUND_HALF_UP."""
+    # Unit checks: allow_zero=False vs allow_zero=True
+    for tiny in (Decimal("0.001"), Decimal("0.004")):
+        with pytest.raises(ValueError, match="quantizes to zero"):
+            quantize_inr(tiny, allow_zero=False)
+        assert quantize_inr(tiny, allow_zero=True) == Decimal("0.00")
+
+    assert quantize_inr(Decimal("0.005"), allow_zero=False) == Decimal("0.01")
+    assert quantize_inr(Decimal("0.01"), allow_zero=False) == Decimal("0.01")
+    assert quantize_inr(Decimal("0"), allow_zero=True) == Decimal("0.00")
+    assert quantize_inr(Decimal("-0"), allow_zero=True) == Decimal("0.00")
+
+    for invalid in (
+        Decimal("0"),
+        Decimal("-0"),
+        Decimal("-0.01"),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        MAX_INR_AMOUNT + Decimal("0.01"),
+    ):
+        with pytest.raises(ValueError):
+            quantize_inr(invalid, allow_zero=False)
+
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    stu_id, _, stu_tok = await _mk_user(
+        client,
+        "cb01stu",
+        role="student",
+        verification_status="email_verified",
+        verification_expires_at=datetime.now(UTC) + timedelta(days=30),
+    )
+    extra_seller_ids: list[uuid.UUID] = []
+    extra_prov_ids: list[uuid.UUID] = []
+    redis = get_redis()
+    try:
+        # /compare rejects sub-paisa budgets (400) and writes ZERO Redis cache keys
+        for bad_budget in ("0.001", "0.004"):
+            r_cmp = await client.get(f"/api/v1/variants/{var_id}/compare?budget_cap_inr={bad_budget}")
+            assert r_cmp.status_code == 400, r_cmp.text
+            assert "quantizes to zero" in r_cmp.text
+        assert [str(k) async for k in redis.scan_iter(match=f"cache:compare:{var_id}:*")] == []
+
+        # 0.005 rounds half-up to 0.01 and succeeds cleanly
+        r_cmp_ok = await client.get(f"/api/v1/variants/{var_id}/compare?budget_cap_inr=0.005")
+        assert r_cmp_ok.status_code == 200, r_cmp_ok.text
+
+        # community-report rejects sub-paisa observed_price_inr and mrp_inr with 422 (never 500)
+        tag = uuid.uuid4().hex[:6]
+        for bad_payload in (
+            {
+                "variant_id": str(var_id),
+                "seller_name": f"CB01 Bad {tag}",
+                "seller_url": f"https://cb01-{tag}.example.org/p1",
+                "observed_price_inr": "0.001",
+            },
+            {
+                "variant_id": str(var_id),
+                "seller_name": f"CB01 Bad {tag}",
+                "seller_url": f"https://cb01-{tag}.example.org/p2",
+                "observed_price_inr": "0.004",
+            },
+            {
+                "variant_id": str(var_id),
+                "seller_name": f"CB01 Bad {tag}",
+                "seller_url": f"https://cb01-{tag}.example.org/p3",
+                "observed_price_inr": "100.00",
+                "mrp_inr": "0.004",
+            },
+        ):
+            r_bad = await client.post(
+                "/api/v1/offers/community-report",
+                headers={"Authorization": f"Bearer {stu_tok}"},
+                json=bad_payload,
+            )
+            assert r_bad.status_code == 422, r_bad.text
+            assert "quantizes to zero" in r_bad.text
+
+        # Verify zero offers/confirmations/sellers/provenances created by rejected reports
+        async with async_session_factory() as session:
+            assert (
+                await session.execute(select(func.count(Offer.id)).where(Offer.variant_id == var_id))
+            ).scalar_one() == 0
+            assert (
+                await session.execute(
+                    select(func.count(Seller.id)).where(Seller.name == f"CB01 Bad {tag}")
+                )
+            ).scalar_one() == 0
+
+        # Valid 0.005 price (rounds to 0.01) + legitimate 0.00 shipping succeeds (201)
+        r_ok = await client.post(
+            "/api/v1/offers/community-report",
+            headers={"Authorization": f"Bearer {stu_tok}"},
+            json={
+                "variant_id": str(var_id),
+                "seller_name": f"CB01 Good {tag}",
+                "seller_url": f"https://cb01-{tag}.example.org/good",
+                "observed_price_inr": "0.005",
+                "shipping_charge_inr": "0.00",
+                "tax_status": "included",
+                "item_condition": "new",
+                "availability": "in_stock",
+            },
+        )
+        assert r_ok.status_code == 201, r_ok.text
+        created_offer_id = uuid.UUID(r_ok.json()["data"]["offer_id"])
+
+        async with async_session_factory() as session:
+            o = await session.get(Offer, created_offer_id)
+            assert o is not None
+            assert o.current_price == Decimal("0.01")
+            assert o.shipping_charge == Decimal("0.00")
+            extra_seller_ids.append(o.seller_id)
+            extra_prov_ids.append(o.provenance_id)
+
+            # Direct DB CHECK constraint protection on offer_confirmations.reported_price_inr > 0
+            with pytest.raises(IntegrityError):
+                async with session.begin_nested():
+                    session.add(
+                        OfferConfirmation(
+                            id=new_uuid7(),
+                            offer_id=created_offer_id,
+                            user_id=stu_id,
+                            provenance_id=o.provenance_id,
+                            reported_price_inr=Decimal("0.00"),
+                        )
+                    )
+                    await session.flush()
+            await session.rollback()
+    finally:
+        keys = [str(k) async for k in redis.scan_iter(match=f"cache:compare:{var_id}*")]
+        if keys:
+            await redis.delete(*keys)
+        await _cleanup_fixture_catalog(
+            cat_id,
+            prod_id,
+            var_id,
+            [seller_id, *extra_seller_ids],
+            [prov_id, *extra_prov_ids],
+            extra_user_ids=[stu_id],
+        )
