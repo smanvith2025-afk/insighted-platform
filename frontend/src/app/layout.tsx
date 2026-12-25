@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { AppShell } from "@/components/app-shell";
 import { AuthProvider } from "@/components/auth-provider";
+import { MotionProvider } from "@/components/motion/motion-primitives";
 import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 
@@ -38,10 +39,12 @@ export default function RootLayout({
           Skip to main content
         </a>
         <ThemeProvider>
-          <AuthProvider>
-            <AppShell />
-            {children}
-          </AuthProvider>
+          <MotionProvider>
+            <AuthProvider>
+              <AppShell />
+              {children}
+            </AuthProvider>
+          </MotionProvider>
         </ThemeProvider>
       </body>
     </html>

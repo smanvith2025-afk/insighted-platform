@@ -10,10 +10,10 @@ export function PaginationControls({
   onPageChange: (nextPage: number) => void;
 }) {
   return (
-    <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#232b3b] pt-4 text-xs text-[#98a4b8]">
+    <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--text-secondary)]">
       <span>
-        Page <strong className="text-[#e6ecf5]">{page}</strong> of{" "}
-        <strong className="text-[#e6ecf5]">{totalPages}</strong> · {total} total result
+        Page <strong className="text-[var(--text-primary)]">{page}</strong> of{" "}
+        <strong className="text-[var(--text-primary)]">{totalPages}</strong> · {total} total result
         {total === 1 ? "" : "s"}
       </span>
       <div className="flex items-center gap-2">
@@ -21,7 +21,7 @@ export function PaginationControls({
           type="button"
           disabled={page <= 1}
           onClick={() => onPageChange(page - 1)}
-          className="rounded-md border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5] disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           Previous
         </button>
@@ -29,7 +29,7 @@ export function PaginationControls({
           type="button"
           disabled={page >= totalPages}
           onClick={() => onPageChange(page + 1)}
-          className="rounded-md border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5] disabled:cursor-not-allowed disabled:opacity-40"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           Next
         </button>

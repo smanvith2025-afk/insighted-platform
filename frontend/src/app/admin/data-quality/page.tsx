@@ -56,7 +56,7 @@ export default function AdminDataQualityPage() {
 
   if (authLoading) {
     return (
-      <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[#98a4b8]">Checking session…</main>
+      <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[var(--text-secondary)]">Checking session…</main>
     );
   }
 
@@ -89,10 +89,10 @@ export default function AdminDataQualityPage() {
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold text-[#e6ecf5]">
+        <h1 className="text-2xl font-semibold text-[var(--text-primary)]">
           Data Quality &amp; Discovery Coverage
         </h1>
-        <p className="text-sm text-[#98a4b8]">
+        <p className="text-sm text-[var(--text-secondary)]">
           Directly measured PostgreSQL counts for canonical identity, specifications, pricing
           freshness, review evidence, quarantine backlog, and source coverage.
         </p>
@@ -113,64 +113,64 @@ export default function AdminDataQualityPage() {
       )}
 
       {loading || !summary ? (
-        <div className="h-40 animate-pulse rounded-xl border border-[#232b3b] bg-[#121721]" />
+        <div className="h-40 animate-pulse rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
       ) : (
         <>
-          <div className="rounded-lg border border-[#232b3b] bg-[#121721] px-4 py-2.5 text-[11px] text-[#98a4b8]">
-            <strong className="text-[#e6ecf5]">Measured (not estimated):</strong>{" "}
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[11px] text-[var(--text-secondary)]">
+            <strong className="text-[var(--text-primary)]">Measured (not estimated):</strong>{" "}
             {summary.measurement_basis} Last measured:{" "}
-            <span className="font-mono text-[#e6ecf5]">
+            <span className="font-mono text-[var(--text-primary)]">
               {new Date(summary.measured_at).toLocaleString()}
             </span>
           </div>
 
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-4">
-              <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
                 Canonical Products
               </div>
-              <div className="mt-1 font-mono text-2xl font-semibold text-[#e6ecf5]">
+              <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
                 {summary.products_total}
               </div>
-              <div className="mt-1 text-[11px] text-[#98a4b8]">
+              <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Demo: {summary.products_demo_seed} · Open-World: {summary.products_open_world}
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-4">
-              <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
                 Canonical Variants
               </div>
-              <div className="mt-1 font-mono text-2xl font-semibold text-[#e6ecf5]">
+              <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
                 {summary.variants_total}
               </div>
-              <div className="mt-1 text-[11px] text-[#98a4b8]">
+              <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Exact model #: {summary.variants_with_model_number} · MPN/ISBN:{" "}
                 {summary.variants_with_mpn_or_isbn} · GTIN: {summary.variants_with_gtin}
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-4">
-              <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
                 Specifications
               </div>
-              <div className="mt-1 font-mono text-2xl font-semibold text-[#e6ecf5]">
+              <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
                 {summary.specifications_total}
               </div>
-              <div className="mt-1 text-[11px] text-[#98a4b8]">
+              <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Verified: {summary.specifications_verified} · Conflicted:{" "}
                 {summary.specifications_conflicted}
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-4">
-              <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
                 Review Evidence
               </div>
-              <div className="mt-1 font-mono text-2xl font-semibold text-[#e6ecf5]">
+              <div className="mt-1 font-mono text-2xl font-semibold text-[var(--text-primary)]">
                 {summary.reviews_total + summary.student_experiences_total}
               </div>
-              <div className="mt-1 text-[11px] text-[#98a4b8]">
+              <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Reviews: {summary.reviews_total} · Student exp.:{" "}
                 {summary.student_experiences_total}
               </div>
@@ -178,16 +178,16 @@ export default function AdminDataQualityPage() {
           </section>
 
           <section className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-2 rounded-xl border border-[#232b3b] bg-[#121721] p-5 text-xs">
-              <h2 className="text-sm font-semibold text-[#e6ecf5]">
+            <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 Active Offer Price-State Distribution ({summary.active_offers_total})
               </h2>
-              <p className="text-[11px] text-[#98a4b8]">
+              <p className="text-[11px] text-[var(--text-secondary)]">
                 Anomaly-flagged active offers: {summary.active_offers_anomaly_flagged}
               </p>
               <div className="flex flex-wrap gap-2 pt-1">
                 {Object.entries(summary.active_offers_by_price_state).length === 0 ? (
-                  <span className="text-[#98a4b8]">No active offers currently stored.</span>
+                  <span className="text-[var(--text-secondary)]">No active offers currently stored.</span>
                 ) : (
                   Object.entries(summary.active_offers_by_price_state).map(([state, count]) => (
                     <StatusBadge key={state} label={`${state}: ${count}`} tone="neutral" />
@@ -196,8 +196,8 @@ export default function AdminDataQualityPage() {
               </div>
             </div>
 
-            <div className="space-y-2 rounded-xl border border-[#232b3b] bg-[#121721] p-5 text-xs">
-              <h2 className="text-sm font-semibold text-[#e6ecf5]">
+            <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 Discovery Source Activation Coverage
               </h2>
               <div className="flex flex-wrap gap-2 pt-1">
@@ -210,7 +210,7 @@ export default function AdminDataQualityPage() {
                     />
                   ))}
               </div>
-              <p className="text-[11px] text-[#98a4b8]">
+              <p className="text-[11px] text-[var(--text-secondary)]">
                 Quarantined open-world candidates: {coverage?.quarantined_candidates ?? 0}
               </p>
             </div>
@@ -219,22 +219,22 @@ export default function AdminDataQualityPage() {
       )}
 
       {/* Quarantine Queue */}
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">
           Quarantined Seller Mappings ({quarantine.length})
         </h2>
         {quarantine.length === 0 ? (
-          <p className="text-xs text-[#98a4b8]">No ambiguous mappings awaiting review.</p>
+          <p className="text-xs text-[var(--text-secondary)]">No ambiguous mappings awaiting review.</p>
         ) : (
           <div className="space-y-2">
             {quarantine.map((q) => (
               <div
                 key={q.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-4 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-xs"
               >
                 <div>
-                  <div className="font-medium text-[#e6ecf5]">{q.raw_title}</div>
-                  <div className="font-mono text-[10px] text-[#98a4b8]">
+                  <div className="font-medium text-[var(--text-primary)]">{q.raw_title}</div>
+                  <div className="font-mono text-[10px] text-[var(--text-secondary)]">
                     {q.provider_key} · {q.seller_name} · ID: {q.external_item_id}
                   </div>
                 </div>
@@ -259,16 +259,16 @@ export default function AdminDataQualityPage() {
       </section>
 
       {/* Conflicts */}
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-[#e6ecf5]">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
             Conflicts &amp; Price Anomalies ({conflicts.length})
           </h2>
           <select
             aria-label="Conflict status filter"
             value={conflictFilter}
             onChange={(e) => setConflictFilter(e.target.value)}
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)]"
           >
             <option value="pending">Pending</option>
             <option value="confirmed">Confirmed</option>
@@ -278,19 +278,19 @@ export default function AdminDataQualityPage() {
         </div>
 
         {conflicts.length === 0 ? (
-          <p className="text-xs text-[#98a4b8]">No conflicts match the selected filter.</p>
+          <p className="text-xs text-[var(--text-secondary)]">No conflicts match the selected filter.</p>
         ) : (
           <div className="space-y-2">
             {conflicts.map((c) => (
               <div
                 key={c.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-4 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-xs"
               >
                 <div>
-                  <div className="font-medium text-[#e6ecf5]">
+                  <div className="font-medium text-[var(--text-primary)]">
                     {c.conflict_type} · Status: {c.resolved_status}
                   </div>
-                  <div className="font-mono text-[10px] text-[#98a4b8]">
+                  <div className="font-mono text-[10px] text-[var(--text-secondary)]">
                     Variant {c.variant_id.slice(0, 8)} · Delta: {c.delta_pct ?? "—"}% ·{" "}
                     {new Date(c.detected_at).toLocaleString()}
                   </div>
@@ -315,7 +315,7 @@ export default function AdminDataQualityPage() {
                         setActionMsg(`Conflict ${c.id.slice(0, 8)} dismissed.`);
                         void loadAll();
                       }}
-                      className="rounded-md border border-[#232b3b] px-2.5 py-1 text-[11px] text-[#98a4b8]"
+                      className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
                     >
                       Dismiss
                     </button>

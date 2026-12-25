@@ -12,13 +12,15 @@ export function EmptyState({
   actionHref?: string;
 }) {
   return (
-    <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-10 text-center">
-      <h2 className="text-sm font-semibold text-[#e6ecf5]">{title}</h2>
-      <p className="mx-auto mt-2 max-w-md text-xs text-[#98a4b8]">{description}</p>
+    <div className="ie-surface rounded-xl px-6 py-12 text-center">
+      <h2 className="text-sm font-medium tracking-tight text-[var(--text-primary)]">{title}</h2>
+      <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
+        {description}
+      </p>
       {actionLabel && actionHref && (
         <Link
           href={actionHref}
-          className="mt-4 inline-block rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14]"
+          className="ie-btn-primary mt-5 inline-flex items-center rounded-lg px-4 py-2 text-xs"
         >
           {actionLabel}
         </Link>

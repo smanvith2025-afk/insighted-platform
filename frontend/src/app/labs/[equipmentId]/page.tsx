@@ -35,24 +35,24 @@ export default function LabEquipmentDetailPage() {
   }, [params.equipmentId]);
 
   if (!item) {
-    return <main className="mx-auto max-w-4xl px-6 py-12 text-sm text-[#98a4b8]">{err || "Loading…"}</main>;
+    return <main className="mx-auto max-w-4xl px-6 py-12 text-sm text-[var(--text-secondary)]">{err || "Loading…"}</main>;
   }
 
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-6 py-8 text-xs">
-      <Link href="/labs" className="text-[#38bdf8] hover:underline">← Back to Lab Directory</Link>
+      <Link href="/labs" className="text-[var(--accent)] hover:underline">← Back to Lab Directory</Link>
       {err && <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-rose-200">{err}</div>}
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-6">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div className="flex flex-wrap gap-2">
           <StatusBadge label={item.operating_condition} tone={item.operating_condition === "operational" ? "ok" : "warn"} />
           <StatusBadge label={`Maintenance: ${item.maintenance_status}`} tone="neutral" />
         </div>
-        <h1 className="text-xl font-semibold text-[#e6ecf5]">{item.name}</h1>
-        <p className="text-[#98a4b8]">
+        <h1 className="text-xl font-semibold text-[var(--text-primary)]">{item.name}</h1>
+        <p className="text-[var(--text-secondary)]">
           {[item.manufacturer, item.model_number, item.location].filter(Boolean).join(" · ")}
         </p>
         {item.usage_requirements && (
-          <div className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-[#e6ecf5]">
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[var(--text-primary)]">
             <strong>Usage Requirements:</strong> {item.usage_requirements}
           </div>
         )}
@@ -66,9 +66,9 @@ export default function LabEquipmentDetailPage() {
         )}
         {slots.length > 0 && (
           <div className="space-y-1">
-            <div className="font-semibold text-[#e6ecf5]">Occupied / Maintenance Slots:</div>
+            <div className="font-semibold text-[var(--text-primary)]">Occupied / Maintenance Slots:</div>
             {slots.map((s) => (
-              <div key={s.booking_id} className="font-mono text-[#98a4b8]">
+              <div key={s.booking_id} className="font-mono text-[var(--text-secondary)]">
                 {new Date(s.start_at).toLocaleString()} → {new Date(s.end_at).toLocaleString()} ({s.status})
               </div>
             ))}
@@ -96,22 +96,22 @@ export default function LabEquipmentDetailPage() {
               setSubmitting(false);
             }
           }}
-          className="space-y-4 rounded-xl border border-[#232b3b] bg-[#121721] p-6"
+          className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6"
         >
-          <h2 className="text-sm font-semibold text-[#e6ecf5]">Request Lab Slot (Max {item.max_weekly_hours_per_student}h/week)</h2>
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">Request Lab Slot (Max {item.max_weekly_hours_per_student}h/week)</h2>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1">
-              <span className="text-[#98a4b8]">Start Time</span>
-              <input required type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-2 text-[#e6ecf5]" />
+              <span className="text-[var(--text-secondary)]">Start Time</span>
+              <input required type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[var(--text-primary)]" />
             </label>
             <label className="space-y-1">
-              <span className="text-[#98a4b8]">End Time</span>
-              <input required type="datetime-local" value={endAt} onChange={(e) => setEndAt(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-2 text-[#e6ecf5]" />
+              <span className="text-[var(--text-secondary)]">End Time</span>
+              <input required type="datetime-local" value={endAt} onChange={(e) => setEndAt(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[var(--text-primary)]" />
             </label>
           </div>
           <label className="block space-y-1">
-            <span className="text-[#98a4b8]">Academic Purpose</span>
-            <textarea required minLength={5} rows={2} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="Course code / lab experiment / capstone prototype…" className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] p-2 text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Academic Purpose</span>
+            <textarea required minLength={5} rows={2} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="Course code / lab experiment / capstone prototype…" className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-[var(--text-primary)]" />
           </label>
           {item.safety_prerequisites.length > 0 && (
             <label className="flex items-start gap-2 text-amber-200">
@@ -119,12 +119,12 @@ export default function LabEquipmentDetailPage() {
               <span>I have completed and acknowledge all mandatory safety prerequisites listed above.</span>
             </label>
           )}
-          <button disabled={submitting} type="submit" className="rounded-lg bg-[#38bdf8] px-4 py-2 font-semibold text-[#0b0e14]">
+          <button disabled={submitting} type="submit" className="rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 font-semibold text-[var(--btn-primary-ink)]">
             {submitting ? "Submitting…" : "Request Slot"}
           </button>
         </form>
       ) : (
-        <p className="text-[#98a4b8]">Sign in to request a lab equipment booking.</p>
+        <p className="text-[var(--text-secondary)]">Sign in to request a lab equipment booking.</p>
       )}
     </main>
   );

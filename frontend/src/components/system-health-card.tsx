@@ -50,12 +50,12 @@ export function SystemHealthDashboard() {
     <div className="space-y-8">
       <section
         aria-label="Live infrastructure readiness"
-        className="rounded-lg border border-[#232b3b] bg-[#121721] p-5"
+        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
       >
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <Server className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-sm font-semibold tracking-wide text-[#e6ecf5] uppercase">
+            <Server className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+            <h2 className="text-sm font-semibold tracking-wide text-[var(--text-primary)] uppercase">
               Infrastructure Readiness
             </h2>
             <StatusBadge label={overallLabel} tone={overallTone} />
@@ -64,7 +64,7 @@ export function SystemHealthDashboard() {
             type="button"
             onClick={() => void loadStatus()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#232b3b] bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[#e6ecf5] transition-colors hover:border-[#38bdf8]/50 hover:text-[#38bdf8] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--accent)] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
             Refresh
@@ -78,9 +78,9 @@ export function SystemHealthDashboard() {
         )}
 
         <div className="grid gap-3 sm:grid-cols-3">
-          <div className="rounded-md border border-[#232b3b] bg-[#0b0e14]/70 p-3.5">
+          <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5">
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs text-[#98a4b8]">
+              <span className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
                 <Database className="h-3.5 w-3.5" aria-hidden="true" /> PostgreSQL 16
               </span>
               <StatusBadge
@@ -88,25 +88,25 @@ export function SystemHealthDashboard() {
                 tone={readiness?.checks.postgres.status === "ok" ? "ok" : error ? "error" : "neutral"}
               />
             </div>
-            <p className="mt-2 font-mono text-[11px] text-[#98a4b8]">
+            <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">
               Revision: {readiness?.checks.postgres.alembic_revision ?? "—"}
             </p>
           </div>
 
-          <div className="rounded-md border border-[#232b3b] bg-[#0b0e14]/70 p-3.5">
+          <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-[#98a4b8]">Redis 7</span>
+              <span className="text-xs text-[var(--text-secondary)]">Redis 7</span>
               <StatusBadge
                 label={readiness?.checks.redis.status ?? (loading ? "…" : "unknown")}
                 tone={readiness?.checks.redis.status === "ok" ? "ok" : error ? "error" : "neutral"}
               />
             </div>
-            <p className="mt-2 font-mono text-[11px] text-[#98a4b8]">Cache &amp; broker store</p>
+            <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">Cache &amp; broker store</p>
           </div>
 
-          <div className="rounded-md border border-[#232b3b] bg-[#0b0e14]/70 p-3.5">
+          <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-[#98a4b8]">Celery Broker</span>
+              <span className="text-xs text-[var(--text-secondary)]">Celery Broker</span>
               <StatusBadge
                 label={readiness?.checks.celery_broker.status ?? (loading ? "…" : "unknown")}
                 tone={
@@ -114,19 +114,19 @@ export function SystemHealthDashboard() {
                 }
               />
             </div>
-            <p className="mt-2 font-mono text-[11px] text-[#98a4b8]">Worker + Beat queue</p>
+            <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">Worker + Beat queue</p>
           </div>
         </div>
       </section>
 
       <section
         aria-label="Registered modular monolith boundaries"
-        className="rounded-lg border border-[#232b3b] bg-[#121721] p-5"
+        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
       >
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Layers className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-sm font-semibold tracking-wide text-[#e6ecf5] uppercase">
+            <Layers className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+            <h2 className="text-sm font-semibold tracking-wide text-[var(--text-primary)] uppercase">
               Registered Domain Modules
             </h2>
           </div>
@@ -134,7 +134,7 @@ export function SystemHealthDashboard() {
         </div>
 
         {modules.length === 0 ? (
-          <p className="text-sm text-[#98a4b8]">
+          <p className="text-sm text-[var(--text-secondary)]">
             {loading
               ? "Loading module registry from backend…"
               : "No modules loaded. Ensure the FastAPI backend is running on port 8000."}
@@ -144,14 +144,14 @@ export function SystemHealthDashboard() {
             {modules.map((mod) => (
               <article
                 key={mod.code}
-                className="rounded-md border border-[#232b3b] bg-[#0b0e14]/70 p-3.5"
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-semibold text-[#38bdf8]">{mod.code}</span>
+                  <span className="font-mono text-xs font-semibold text-[var(--accent)]">{mod.code}</span>
                   <StatusBadge label={`Phase ${mod.target_phase} · ${mod.status}`} tone="neutral" />
                 </div>
-                <h3 className="mt-1.5 text-sm font-medium text-[#e6ecf5]">{mod.name}</h3>
-                <p className="mt-1 text-xs leading-relaxed text-[#98a4b8]">{mod.summary}</p>
+                <h3 className="mt-1.5 text-sm font-medium text-[var(--text-primary)]">{mod.name}</h3>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">{mod.summary}</p>
               </article>
             ))}
           </div>

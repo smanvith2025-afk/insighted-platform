@@ -57,12 +57,12 @@ export default function RegisterPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-md px-6 py-14">
-      <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-7">
-        <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7">
+        <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
           Student Account
         </p>
-        <h1 className="mt-2 text-2xl font-semibold text-[#e6ecf5]">Create your InsightEd account</h1>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <h1 className="mt-2 text-2xl font-semibold text-[var(--text-primary)]">Create your InsightEd account</h1>
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Privacy-first registration under DPDP Act 2023. No phone number or Aadhaar required.
         </p>
 
@@ -85,7 +85,7 @@ export default function RegisterPage() {
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
           <div>
-            <label htmlFor="fullName" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="fullName" className="block text-xs font-medium text-[var(--text-primary)]">
               Full name
             </label>
             <input
@@ -96,13 +96,13 @@ export default function RegisterPage() {
               required
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               placeholder="Aarav Sharma"
             />
           </div>
 
           <div>
-            <label htmlFor="email" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="email" className="block text-xs font-medium text-[var(--text-primary)]">
               Email address
             </label>
             <input
@@ -113,13 +113,13 @@ export default function RegisterPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               placeholder="student@college.ac.in"
             />
           </div>
 
           <div>
-            <label htmlFor="password" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="password" className="block text-xs font-medium text-[var(--text-primary)]">
               Password
             </label>
             <input
@@ -130,13 +130,13 @@ export default function RegisterPage() {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               placeholder="At least 10 characters"
             />
           </div>
 
           <div>
-            <label htmlFor="confirmPassword" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="confirmPassword" className="block text-xs font-medium text-[var(--text-primary)]">
               Confirm password
             </label>
             <input
@@ -147,19 +147,19 @@ export default function RegisterPage() {
               required
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               placeholder="Re-enter password"
             />
           </div>
 
-          <label className="flex cursor-pointer items-start gap-2.5 pt-1 text-xs leading-relaxed text-[#98a4b8]">
+          <label className="flex cursor-pointer items-start gap-2.5 pt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
             <input
               id="dpdpConsent"
               name="dpdpConsent"
               type="checkbox"
               checked={dpdpConsent}
               onChange={(e) => setDpdpConsent(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-[#232b3b] bg-[#0b0e14] accent-[#38bdf8]"
+              className="mt-0.5 h-4 w-4 rounded border-[var(--border-subtle)] bg-[var(--bg-canvas)] accent-[var(--accent)]"
             />
             <span>
               I consent to InsightEd processing my account details solely for academic resource
@@ -171,15 +171,15 @@ export default function RegisterPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-[#38bdf8] px-4 py-2.5 text-sm font-semibold text-[#0b0e14] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+            className="w-full rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--btn-primary-ink)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting ? "Creating account…" : "Create account"}
           </button>
         </form>
 
-        <p className="mt-6 text-center text-xs text-[#98a4b8]">
+        <p className="mt-6 text-center text-xs text-[var(--text-secondary)]">
           Already have an account?{" "}
-          <Link href="/login" className="font-medium text-[#38bdf8] hover:underline">
+          <Link href="/login" className="font-medium text-[var(--accent)] hover:underline">
             Sign in
           </Link>
         </p>

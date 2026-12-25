@@ -45,8 +45,8 @@ export default function MarketplacePage() {
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold text-[#e6ecf5]">Student Marketplace</h1>
-          <p className="text-sm text-[#98a4b8]">
+          <h1 className="text-2xl font-semibold text-[var(--text-primary)]">Student Marketplace</h1>
+          <p className="text-sm text-[var(--text-secondary)]">
             Non-custodial peer exchange for used engineering gear. Student-listed prices are always
             distinguished from verified retail offers.
           </p>
@@ -54,13 +54,13 @@ export default function MarketplacePage() {
         <div className="flex gap-2">
           <Link
             href="/marketplace/my-listings"
-            className="rounded-lg border border-[#232b3b] bg-[#121721] px-3 py-2 text-xs text-[#e6ecf5] hover:border-[#38bdf8]/50"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] hover:border-[var(--accent)]/50"
           >
             My Listings &amp; Saved
           </Link>
           <Link
             href="/marketplace/create"
-            className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14]"
+            className="rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-ink)]"
           >
             + Post Listing
           </Link>
@@ -77,20 +77,20 @@ export default function MarketplacePage() {
           e.preventDefault();
           void load();
         }}
-        className="grid gap-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4 sm:grid-cols-6"
+        className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-6"
       >
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Search model, title, brand…"
           aria-label="Search marketplace"
-          className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5] sm:col-span-2"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] sm:col-span-2"
         />
         <select
           value={condition}
           onChange={(e) => setCondition(e.target.value)}
           aria-label="Condition grade"
-          className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All Grades</option>
           <option value="A">Grade A (Like New)</option>
@@ -105,20 +105,20 @@ export default function MarketplacePage() {
           onChange={(e) => setMaxPrice(e.target.value)}
           placeholder="Max ₹"
           aria-label="Maximum price"
-          className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         />
         <input
           value={location}
           onChange={(e) => setLocation(e.target.value)}
           placeholder="Campus / Area"
           aria-label="Coarse location"
-          className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         />
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value)}
           aria-label="Sort listings"
-          className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="newest">Newest</option>
           <option value="price_asc">Price: Low to High</option>
@@ -133,20 +133,20 @@ export default function MarketplacePage() {
       )}
 
       {loading ? (
-        <p className="text-sm text-[#98a4b8]">Loading marketplace listings…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading marketplace listings…</p>
       ) : items.length === 0 ? (
-        <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-8 text-center text-sm text-[#98a4b8]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-sm text-[var(--text-secondary)]">
           No student listings match your filters yet. Be the first to post an item.
         </div>
       ) : (
         <div className="space-y-2">
-          <div className="text-xs text-[#98a4b8]">{total} listing(s)</div>
+          <div className="text-xs text-[var(--text-secondary)]">{total} listing(s)</div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {items.map((item) => (
               <Link
                 key={item.id}
                 href={`/marketplace/${item.id}`}
-                className="flex flex-col justify-between space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4 transition-colors hover:border-[#38bdf8]/60"
+                className="flex flex-col justify-between space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 transition-colors hover:border-[var(--accent)]/60"
               >
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -156,22 +156,22 @@ export default function MarketplacePage() {
                       <StatusBadge label="Review flagged" tone="error" />
                     )}
                   </div>
-                  <h2 className="text-sm font-semibold text-[#e6ecf5]">{item.title}</h2>
-                  <p className="text-xs text-[#98a4b8]">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">{item.title}</h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
                     {[item.brand_name, item.model_number].filter(Boolean).join(" · ") || item.category_name || "Equipment"}
                   </p>
                 </div>
-                <div className="space-y-1 border-t border-[#232b3b] pt-2 text-xs">
-                  <div className="font-mono text-sm font-semibold text-[#e6ecf5]">
+                <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-xs">
+                  <div className="font-mono text-sm font-semibold text-[var(--text-primary)]">
                     {formatINR(Number(item.price_inr))}
                   </div>
-                  <div className="text-[11px] text-[#98a4b8]">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
                     Retail:{" "}
                     {item.retail_price_inr
                       ? `${formatINR(Number(item.retail_price_inr))} (${item.retail_price_state})`
                       : "Unavailable"}
                   </div>
-                  <div className="text-[11px] text-[#98a4b8]">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
                     {item.seller_display_name} · {item.seller_verification_status.replace(/_/g, " ")}
                     {item.coarse_location ? ` · ${item.coarse_location}` : ""}
                   </div>

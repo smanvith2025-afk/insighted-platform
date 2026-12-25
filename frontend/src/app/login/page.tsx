@@ -45,12 +45,12 @@ export default function LoginPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-md px-6 py-14">
-      <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-7">
-        <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7">
+        <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
           Sign In
         </p>
-        <h1 className="mt-2 text-2xl font-semibold text-[#e6ecf5]">Welcome back</h1>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <h1 className="mt-2 text-2xl font-semibold text-[var(--text-primary)]">Welcome back</h1>
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Access tokens stay strictly in memory with rotating HttpOnly refresh cookies.
         </p>
 
@@ -65,7 +65,7 @@ export default function LoginPage() {
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
           <div>
-            <label htmlFor="email" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="email" className="block text-xs font-medium text-[var(--text-primary)]">
               Email address
             </label>
             <input
@@ -76,17 +76,17 @@ export default function LoginPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
               placeholder="student@college.ac.in"
             />
           </div>
 
           <div>
             <div className="flex items-center justify-between">
-              <label htmlFor="password" className="block text-xs font-medium text-[#e6ecf5]">
+              <label htmlFor="password" className="block text-xs font-medium text-[var(--text-primary)]">
                 Password
               </label>
-              <Link href="/forgot-password" className="text-xs text-[#38bdf8] hover:underline">
+              <Link href="/forgot-password" className="text-xs text-[var(--accent)] hover:underline">
                 Forgot password?
               </Link>
             </div>
@@ -98,22 +98,22 @@ export default function LoginPage() {
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-[#38bdf8] px-4 py-2.5 text-sm font-semibold text-[#0b0e14] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+            className="w-full rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--btn-primary-ink)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
 
-        <p className="mt-6 text-center text-xs text-[#98a4b8]">
+        <p className="mt-6 text-center text-xs text-[var(--text-secondary)]">
           New to InsightEd?{" "}
-          <Link href="/register" className="font-medium text-[#38bdf8] hover:underline">
+          <Link href="/register" className="font-medium text-[var(--accent)] hover:underline">
             Create an account
           </Link>
         </p>

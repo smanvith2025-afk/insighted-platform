@@ -7,7 +7,14 @@ export function DemoDataBanner({
 }) {
   if (compact) {
     return (
-      <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-300">
+      <span
+        style={{
+          backgroundColor: "var(--warn-bg)",
+          borderColor: "var(--warn-border)",
+          color: "var(--warn-text)",
+        }}
+        className="inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium"
+      >
         Demo / Unverified
       </span>
     );
@@ -15,12 +22,16 @@ export function DemoDataBanner({
   return (
     <div
       role="note"
-      className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+      style={{
+        backgroundColor: "var(--warn-bg)",
+        borderColor: "var(--warn-border)",
+        color: "var(--warn-text)",
+      }}
+      className="rounded-xl border px-4 py-3 text-xs leading-relaxed"
     >
-      <strong className="font-semibold text-amber-300">{label}.</strong> These entries illustrate
-      configurable Indian engineering college structures (autonomous, state university, and
-      national institute archetypes) and are <strong>not</strong> official verified university
-      syllabi.
+      <strong className="font-semibold">{label}.</strong> These entries illustrate configurable
+      Indian engineering college structures (autonomous, state university, and national institute
+      archetypes) and are <strong>not</strong> official verified university syllabi.
     </div>
   );
 }

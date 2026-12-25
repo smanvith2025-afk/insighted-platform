@@ -83,7 +83,7 @@ export default function ChecklistPage() {
   if (authLoading || loading) {
     return (
       <main id="main-content" className="mx-auto max-w-5xl px-6 py-12">
-        <p className="text-sm text-[#98a4b8]">Loading semester checklist…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading semester checklist…</p>
       </main>
     );
   }
@@ -103,15 +103,15 @@ export default function ChecklistPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-5xl space-y-6 px-6 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232b3b] pb-6">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+          <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
             Semester Checklist
           </p>
-          <h1 className="mt-1 text-2xl font-semibold text-[#e6ecf5]">
+          <h1 className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
             Equipment &amp; Resource Readiness
           </h1>
-          <p className="mt-1 text-xs text-[#98a4b8]">
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {checklist?.counts.readiness_pct ?? 0}% mandatory readiness ·{" "}
             {checklist?.counts.mandatory_ready ?? 0}/{checklist?.counts.mandatory_total ?? 0}{" "}
             mandatory items covered
@@ -121,7 +121,7 @@ export default function ChecklistPage() {
           type="button"
           disabled={syncing}
           onClick={handleSync}
-          className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14] disabled:opacity-60"
+          className="rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-ink)] disabled:opacity-60"
         >
           {syncing ? "Syncing…" : "Sync from profile"}
         </button>
@@ -158,21 +158,21 @@ export default function ChecklistPage() {
           {checklist.groups.map((group) => (
             <section
               key={group.course_id}
-              className="rounded-xl border border-[#232b3b] bg-[#121721] p-5"
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
             >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#232b3b] pb-3">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
                 <div>
-                  <span className="font-mono text-xs text-[#38bdf8]">{group.subject_code}</span>
-                  <h2 className="text-sm font-semibold text-[#e6ecf5]">{group.subject_title}</h2>
+                  <span className="font-mono text-xs text-[var(--accent)]">{group.subject_code}</span>
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">{group.subject_title}</h2>
                 </div>
                 <div className="flex items-center gap-2">
                   {group.has_demo_items && <DemoDataBanner compact />}
-                  <span className="font-mono text-[11px] text-[#98a4b8]">
+                  <span className="font-mono text-[11px] text-[var(--text-secondary)]">
                     Sem {group.semester_number}
                   </span>
                 </div>
               </div>
-              <ul className="divide-y divide-[#232b3b]">
+              <ul className="divide-y divide-[var(--border-subtle)]">
                 {group.items.map((item) => (
                   <li
                     key={item.id}
@@ -180,13 +180,13 @@ export default function ChecklistPage() {
                   >
                     <div className="max-w-xl">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-[#e6ecf5]">{item.title}</span>
+                        <span className="font-medium text-[var(--text-primary)]">{item.title}</span>
                         <StatusBadge
                           label={item.requirement_level}
                           tone={item.requirement_level === "mandatory" ? "ok" : "neutral"}
                         />
                       </div>
-                      <p className="mt-1 text-[11px] text-[#98a4b8]">{item.academic_rationale}</p>
+                      <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{item.academic_rationale}</p>
                     </div>
                     <select
                       aria-label={`Status for ${item.title}`}
@@ -195,7 +195,7 @@ export default function ChecklistPage() {
                       onChange={(e) =>
                         handleStatusChange(item.id, e.target.value as ChecklistStatus)
                       }
-                      className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-1.5 text-xs capitalize text-[#e6ecf5]"
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs capitalize text-[var(--text-primary)]"
                     >
                       {STATUS_OPTIONS.map((opt) => (
                         <option key={opt} value={opt}>

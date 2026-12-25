@@ -64,14 +64,14 @@ export default function CollegesPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-6xl space-y-6 px-6 py-10">
-      <header className="border-b border-[#232b3b] pb-6">
-        <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+      <header className="border-b border-[var(--border-subtle)] pb-6">
+        <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
           Academic Catalogue
         </p>
-        <h1 className="mt-1 text-2xl font-semibold text-[#e6ecf5]">
+        <h1 className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
           Supported Engineering Colleges
         </h1>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Configurable multi-college architecture supporting autonomous, state university, and
           national institute curriculum models across India.
         </p>
@@ -79,7 +79,7 @@ export default function CollegesPage() {
 
       {hasDemo && <DemoDataBanner />}
 
-      <div className="grid gap-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4 sm:grid-cols-3">
+      <div className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-3">
         <input
           aria-label="Search colleges"
           placeholder="Search name, city, or system…"
@@ -88,7 +88,7 @@ export default function CollegesPage() {
             setPage(1);
             setQ(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         />
         <input
           aria-label="Filter by state"
@@ -98,7 +98,7 @@ export default function CollegesPage() {
             setPage(1);
             setStateFilter(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         />
         <select
           aria-label="Filter by college type"
@@ -107,7 +107,7 @@ export default function CollegesPage() {
             setPage(1);
             setCollegeType(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All college types</option>
           <option value="autonomous">Autonomous</option>
@@ -128,7 +128,7 @@ export default function CollegesPage() {
       )}
 
       {loading ? (
-        <p className="text-sm text-[#98a4b8]">Loading colleges…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading colleges…</p>
       ) : colleges.length === 0 ? (
         <EmptyState
           title="No colleges match your filters"
@@ -139,7 +139,7 @@ export default function CollegesPage() {
           {colleges.map((c) => (
             <article
               key={c.id}
-              className="flex flex-col justify-between rounded-xl border border-[#232b3b] bg-[#121721] p-5"
+              className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
             >
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -149,20 +149,20 @@ export default function CollegesPage() {
                     tone={c.is_verified ? "ok" : "neutral"}
                   />
                 </div>
-                <h2 className="mt-3 text-sm font-semibold text-[#e6ecf5]">{c.name}</h2>
-                <p className="mt-1 text-xs text-[#98a4b8]">
+                <h2 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">{c.name}</h2>
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
                   {c.city}
                   {c.state ? `, ${c.state}` : ""} ·{" "}
                   {c.college_type ? c.college_type.replace(/_/g, " ") : "other"}
                 </p>
-                <p className="mt-2 font-mono text-[11px] text-[#98a4b8]">
+                <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">
                   Version: {c.curriculum_version} · {c.branch_count} branches
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => handleInspect(c.id)}
-                className="mt-4 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] py-2 text-xs font-medium text-[#38bdf8] hover:border-[#38bdf8]/60"
+                className="mt-4 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 text-xs font-medium text-[var(--accent)] hover:border-[var(--accent)]/60"
               >
                 View branches &amp; degrees
               </button>
@@ -179,14 +179,14 @@ export default function CollegesPage() {
       />
 
       {selected && (
-        <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
+        <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-[#e6ecf5]">{selected.name}</h2>
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">{selected.name}</h2>
                 {selected.is_demo_seed && <DemoDataBanner compact />}
               </div>
-              <p className="mt-1 text-xs text-[#98a4b8]">
+              <p className="mt-1 text-xs text-[var(--text-secondary)]">
                 {selected.university_system || "Custom university structure"} · Domain:{" "}
                 <span className="font-mono">{selected.email_domain || "—"}</span>
               </p>
@@ -194,33 +194,33 @@ export default function CollegesPage() {
             <button
               type="button"
               onClick={() => setSelected(null)}
-              className="text-xs text-[#98a4b8] hover:text-[#e6ecf5]"
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               Close
             </button>
           </div>
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             <div>
-              <h3 className="text-xs font-semibold text-[#e6ecf5]">
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
                 Mapped Branches ({selected.branches.length})
               </h3>
-              <ul className="mt-2 space-y-1.5 text-xs text-[#98a4b8]">
+              <ul className="mt-2 space-y-1.5 text-xs text-[var(--text-secondary)]">
                 {selected.branches.map((b) => (
                   <li key={b.id}>
-                    <span className="font-mono text-[#38bdf8]">{b.code}</span> — {b.name}
+                    <span className="font-mono text-[var(--accent)]">{b.code}</span> — {b.name}
                   </li>
                 ))}
               </ul>
             </div>
             <div>
-              <h3 className="text-xs font-semibold text-[#e6ecf5]">
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
                 Degree Programmes &amp; Versions
               </h3>
-              <p className="mt-2 text-xs text-[#98a4b8]">
+              <p className="mt-2 text-xs text-[var(--text-secondary)]">
                 Degrees:{" "}
                 {selected.degree_programmes.map((d) => d.code).join(", ") || "Not mapped yet"}
               </p>
-              <p className="mt-1 font-mono text-[11px] text-[#98a4b8]">
+              <p className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
                 Versions: {selected.curriculum_versions.join(", ") || selected.curriculum_version}
               </p>
             </div>

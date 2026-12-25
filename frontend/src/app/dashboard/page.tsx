@@ -57,7 +57,7 @@ export default function DashboardPage() {
   if (authLoading || loading) {
     return (
       <main id="main-content" className="mx-auto max-w-6xl px-6 py-12">
-        <p className="text-sm text-[#98a4b8]">Loading academic dashboard…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading academic dashboard…</p>
       </main>
     );
   }
@@ -83,15 +83,15 @@ export default function DashboardPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-6xl space-y-6 px-6 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232b3b] pb-6">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+          <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
             Student Dashboard
           </p>
-          <h1 className="mt-1 text-2xl font-semibold text-[#e6ecf5]">
+          <h1 className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
             Welcome{user.full_name ? `, ${user.full_name}` : ""}
           </h1>
-          <p className="mt-1 text-xs text-[#98a4b8]">
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {profile?.profile.current_semester
               ? `Semester ${profile.profile.current_semester} · Budget cap ₹${profile.profile.semester_budget_inr}`
               : "Academic profile incomplete — finish onboarding to sync checklist requirements."}
@@ -109,7 +109,7 @@ export default function DashboardPage() {
           />
           <Link
             href="/onboarding"
-            className="rounded-lg border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5] hover:border-[#38bdf8]/60"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--accent)]/60"
           >
             {profileIncomplete ? "Complete onboarding" : "Update academic context"}
           </Link>
@@ -137,40 +137,40 @@ export default function DashboardPage() {
       ) : (
         <>
           <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-              <p className="text-xs text-[#98a4b8]">Mandatory Readiness</p>
-              <p className="mt-2 font-mono text-3xl font-semibold text-[#38bdf8]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+              <p className="text-xs text-[var(--text-secondary)]">Mandatory Readiness</p>
+              <p className="mt-2 font-mono text-3xl font-semibold text-[var(--accent)]">
                 {checklist?.counts.readiness_pct ?? 0}%
               </p>
-              <p className="mt-1 text-[11px] text-[#98a4b8]">
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 {checklist?.counts.mandatory_ready ?? 0} of {checklist?.counts.mandatory_total ?? 0}{" "}
                 mandatory items ready
               </p>
             </div>
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-              <p className="text-xs text-[#98a4b8]">Items Still Needed</p>
-              <p className="mt-2 font-mono text-3xl font-semibold text-[#e6ecf5]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+              <p className="text-xs text-[var(--text-secondary)]">Items Still Needed</p>
+              <p className="mt-2 font-mono text-3xl font-semibold text-[var(--text-primary)]">
                 {checklist?.counts.needed ?? 0}
               </p>
-              <p className="mt-1 text-[11px] text-[#98a4b8]">
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 Across {checklist?.groups.length ?? 0} mapped course(s)
               </p>
             </div>
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-              <p className="text-xs text-[#98a4b8]">Owned / Purchased / Rented</p>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+              <p className="text-xs text-[var(--text-secondary)]">Owned / Purchased / Rented</p>
               <p className="mt-2 font-mono text-3xl font-semibold text-emerald-300">
                 {(checklist?.counts.owned ?? 0) +
                   (checklist?.counts.purchased ?? 0) +
                   (checklist?.counts.rented ?? 0)}
               </p>
-              <p className="mt-1 text-[11px] text-[#98a4b8]">Tracked inside your checklist</p>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">Tracked inside your checklist</p>
             </div>
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-              <p className="text-xs text-[#98a4b8]">Semester Requirements</p>
-              <p className="mt-2 font-mono text-3xl font-semibold text-[#e6ecf5]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+              <p className="text-xs text-[var(--text-secondary)]">Semester Requirements</p>
+              <p className="mt-2 font-mono text-3xl font-semibold text-[var(--text-primary)]">
                 {reqs?.total_resources ?? 0}
               </p>
-              <p className="mt-1 text-[11px] text-[#98a4b8]">
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 {reqs?.mandatory.length ?? 0} mandatory · {reqs?.recommended.length ?? 0} rec ·{" "}
                 {reqs?.optional.length ?? 0} opt
               </p>
@@ -178,10 +178,10 @@ export default function DashboardPage() {
           </section>
 
           <section className="grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[#e6ecf5]">Mandatory Requirements</h2>
-                <Link href="/checklist" className="text-xs text-[#38bdf8] hover:underline">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">Mandatory Requirements</h2>
+                <Link href="/checklist" className="text-xs text-[var(--accent)] hover:underline">
                   Open checklist
                 </Link>
               </div>
@@ -190,55 +190,55 @@ export default function DashboardPage() {
                   {reqs.mandatory.slice(0, 5).map((item) => (
                     <li
                       key={item.id}
-                      className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs"
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium text-[#e6ecf5]">{item.title}</span>
+                        <span className="font-medium text-[var(--text-primary)]">{item.title}</span>
                         {item.is_demo_seed && <DemoDataBanner compact />}
                       </div>
-                      <p className="mt-1 text-[11px] text-[#98a4b8]">
+                      <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                         {item.subject_code} · {item.resource_category.replace(/_/g, " ")}
                       </p>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p className="mt-3 text-xs text-[#98a4b8]">
+                <p className="mt-3 text-xs text-[var(--text-secondary)]">
                   No mandatory resources mapped for your current selection yet.
                 </p>
               )}
             </div>
 
-            <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
-              <h2 className="text-sm font-semibold text-[#e6ecf5]">Quick Academic Navigation</h2>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">Quick Academic Navigation</h2>
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <Link
                   href="/academic/colleges"
-                  className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs hover:border-[#38bdf8]/60"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs hover:border-[var(--accent)]/60"
                 >
-                  <p className="font-semibold text-[#e6ecf5]">Colleges</p>
-                  <p className="mt-1 text-[#98a4b8]">Browse autonomous, state &amp; national models</p>
+                  <p className="font-semibold text-[var(--text-primary)]">Colleges</p>
+                  <p className="mt-1 text-[var(--text-secondary)]">Browse autonomous, state &amp; national models</p>
                 </Link>
                 <Link
                   href="/academic/subjects"
-                  className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs hover:border-[#38bdf8]/60"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs hover:border-[var(--accent)]/60"
                 >
-                  <p className="font-semibold text-[#e6ecf5]">Subjects</p>
-                  <p className="mt-1 text-[#98a4b8]">Search syllabus catalogue by branch &amp; sem</p>
+                  <p className="font-semibold text-[var(--text-primary)]">Subjects</p>
+                  <p className="mt-1 text-[var(--text-secondary)]">Search syllabus catalogue by branch &amp; sem</p>
                 </Link>
                 <Link
                   href="/academic/resources"
-                  className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs hover:border-[#38bdf8]/60"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs hover:border-[var(--accent)]/60"
                 >
-                  <p className="font-semibold text-[#e6ecf5]">Resources</p>
-                  <p className="mt-1 text-[#98a4b8]">Filter kits, textbooks, tools &amp; PPE</p>
+                  <p className="font-semibold text-[var(--text-primary)]">Resources</p>
+                  <p className="mt-1 text-[var(--text-secondary)]">Filter kits, textbooks, tools &amp; PPE</p>
                 </Link>
                 <Link
                   href="/checklist"
-                  className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs hover:border-[#38bdf8]/60"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs hover:border-[var(--accent)]/60"
                 >
-                  <p className="font-semibold text-[#e6ecf5]">Checklist</p>
-                  <p className="mt-1 text-[#98a4b8]">Track owned, rented &amp; needed items</p>
+                  <p className="font-semibold text-[var(--text-primary)]">Checklist</p>
+                  <p className="mt-1 text-[var(--text-secondary)]">Track owned, rented &amp; needed items</p>
                 </Link>
               </div>
             </div>

@@ -71,19 +71,19 @@ export default function SubjectsPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-6xl space-y-6 px-6 py-10">
-      <header className="border-b border-[#232b3b] pb-6">
-        <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+      <header className="border-b border-[var(--border-subtle)] pb-6">
+        <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
           Subject Catalogue
         </p>
-        <h1 className="mt-1 text-2xl font-semibold text-[#e6ecf5]">Browse Subjects &amp; Labs</h1>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <h1 className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">Browse Subjects &amp; Labs</h1>
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Trigram fuzzy search across theory, laboratory, project, and elective subjects.
         </p>
       </header>
 
       {hasDemo && <DemoDataBanner />}
 
-      <div className="grid gap-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-2 lg:grid-cols-5">
         <input
           aria-label="Search subjects"
           placeholder="Search title or code…"
@@ -92,7 +92,7 @@ export default function SubjectsPage() {
             setPage(1);
             setQ(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         />
         <select
           aria-label="Filter by category"
@@ -101,7 +101,7 @@ export default function SubjectsPage() {
             setPage(1);
             setCategory(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All categories</option>
           <option value="theory">Theory</option>
@@ -116,7 +116,7 @@ export default function SubjectsPage() {
             setPage(1);
             setCollegeId(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All colleges</option>
           {colleges.map((c) => (
@@ -132,7 +132,7 @@ export default function SubjectsPage() {
             setPage(1);
             setBranchId(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All branches</option>
           {branches.map((b) => (
@@ -148,7 +148,7 @@ export default function SubjectsPage() {
             setPage(1);
             setSemesterNo(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All semesters</option>
           {Array.from({ length: 10 }, (_, idx) => idx + 1).map((n) => (
@@ -169,16 +169,16 @@ export default function SubjectsPage() {
       )}
 
       {loading ? (
-        <p className="text-sm text-[#98a4b8]">Searching subjects…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Searching subjects…</p>
       ) : subjects.length === 0 ? (
         <EmptyState
           title="No subjects found"
           description="Try broadening your search keyword or clearing college/branch filters."
         />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-[#232b3b] bg-[#121721]">
+        <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#232b3b] text-[11px] text-[#98a4b8] uppercase">
+            <thead className="border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] uppercase">
               <tr>
                 <th className="px-4 py-3">Code</th>
                 <th className="px-4 py-3">Subject Title</th>
@@ -187,13 +187,13 @@ export default function SubjectsPage() {
                 <th className="px-4 py-3">Provenance</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#232b3b]">
+            <tbody className="divide-y divide-[var(--border-subtle)]">
               {subjects.map((s) => (
                 <tr key={s.id} className="hover:bg-[#171d2a]/60">
-                  <td className="px-4 py-3 font-mono text-[#38bdf8]">{s.code}</td>
-                  <td className="px-4 py-3 font-medium text-[#e6ecf5]">{s.title}</td>
-                  <td className="px-4 py-3 capitalize text-[#98a4b8]">{s.category}</td>
-                  <td className="px-4 py-3 font-mono text-[#98a4b8]">{s.credits ?? "—"}</td>
+                  <td className="px-4 py-3 font-mono text-[var(--accent)]">{s.code}</td>
+                  <td className="px-4 py-3 font-medium text-[var(--text-primary)]">{s.title}</td>
+                  <td className="px-4 py-3 capitalize text-[var(--text-secondary)]">{s.category}</td>
+                  <td className="px-4 py-3 font-mono text-[var(--text-secondary)]">{s.credits ?? "—"}</td>
                   <td className="px-4 py-3">
                     {s.is_demo_seed ? (
                       <DemoDataBanner compact />

@@ -48,12 +48,12 @@ function ResetPasswordForm() {
   };
 
   return (
-    <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-7">
-      <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7">
+      <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
         Account Recovery
       </p>
-      <h1 className="mt-2 text-2xl font-semibold text-[#e6ecf5]">Choose a new password</h1>
-      <p className="mt-1 text-xs text-[#98a4b8]">
+      <h1 className="mt-2 text-2xl font-semibold text-[var(--text-primary)]">Choose a new password</h1>
+      <p className="mt-1 text-xs text-[var(--text-secondary)]">
         Confirming a reset revokes all active sessions across your devices.
       </p>
 
@@ -79,7 +79,7 @@ function ResetPasswordForm() {
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
         <div>
-          <label htmlFor="token" className="block text-xs font-medium text-[#e6ecf5]">
+          <label htmlFor="token" className="block text-xs font-medium text-[var(--text-primary)]">
             Reset token
           </label>
           <input
@@ -89,13 +89,13 @@ function ResetPasswordForm() {
             required
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 font-mono text-xs text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+            className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             placeholder="Paste token from email"
           />
         </div>
 
         <div>
-          <label htmlFor="newPassword" className="block text-xs font-medium text-[#e6ecf5]">
+          <label htmlFor="newPassword" className="block text-xs font-medium text-[var(--text-primary)]">
             New password
           </label>
           <input
@@ -106,13 +106,13 @@ function ResetPasswordForm() {
             required
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+            className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             placeholder="At least 10 characters"
           />
         </div>
 
         <div>
-          <label htmlFor="confirmPassword" className="block text-xs font-medium text-[#e6ecf5]">
+          <label htmlFor="confirmPassword" className="block text-xs font-medium text-[var(--text-primary)]">
             Confirm new password
           </label>
           <input
@@ -123,14 +123,14 @@ function ResetPasswordForm() {
             required
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] outline-none focus:border-[#38bdf8]"
+            className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
           />
         </div>
 
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-lg bg-[#38bdf8] px-4 py-2.5 text-sm font-semibold text-[#0b0e14] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          className="w-full rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--btn-primary-ink)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {submitting ? "Updating…" : "Update password"}
         </button>
@@ -144,7 +144,7 @@ export default function ResetPasswordPage() {
     <main id="main-content" className="mx-auto max-w-md px-6 py-14">
       <Suspense
         fallback={
-          <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-7 text-xs text-[#98a4b8]">
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 text-xs text-[var(--text-secondary)]">
             Loading reset form…
           </div>
         }

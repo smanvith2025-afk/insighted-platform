@@ -144,10 +144,10 @@ export default function CompatibilityPage() {
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold text-[#e6ecf5]">
+        <h1 className="text-2xl font-semibold text-[var(--text-primary)]">
           Engineering Compatibility Solver
         </h1>
-        <p className="text-sm text-[#98a4b8]">
+        <p className="text-sm text-[var(--text-secondary)]">
           Deterministic OS, CPU architecture, RAM, storage, CUDA compute-capability, and
           electrical logic-level compatibility checks with zero guesswork.
         </p>
@@ -159,8 +159,8 @@ export default function CompatibilityPage() {
         </div>
       )}
 
-      <section className="space-y-4 rounded-xl border border-[#232b3b] bg-[#121721] p-6">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">
+      <section className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">
           Laptop / Workstation vs. Engineering Software
         </h2>
         <div className="flex flex-wrap gap-2">
@@ -171,8 +171,8 @@ export default function CompatibilityPage() {
               onClick={() => toggleSlug(p.slug)}
               className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
                 selectedSlugs.includes(p.slug)
-                  ? "border-[#38bdf8] bg-[#171d2a] text-[#38bdf8]"
-                  : "border-[#232b3b] bg-[#0b0e14] text-[#98a4b8]"
+                  ? "border-[var(--accent)] bg-[#171d2a] text-[var(--accent)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
               }`}
             >
               {p.name} {p.version}
@@ -185,36 +185,36 @@ export default function CompatibilityPage() {
             value={osVal}
             onChange={(e) => setOsVal(e.target.value)}
             placeholder="OS (e.g., Windows 11)"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             value={cpuVal}
             onChange={(e) => setCpuVal(e.target.value)}
             placeholder="CPU"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             value={ramVal}
             onChange={(e) => setRamVal(e.target.value)}
             placeholder="RAM (e.g., 16 GB)"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             value={storageVal}
             onChange={(e) => setStorageVal(e.target.value)}
             placeholder="Storage (e.g., 512 GB)"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             value={gpuVal}
             onChange={(e) => setGpuVal(e.target.value)}
             placeholder="GPU (e.g., RTX 4060)"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <div className="sm:col-span-5">
             <button
               type="submit"
-              className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14]"
+              className="rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-ink)]"
             >
               Evaluate Compatibility
             </button>
@@ -222,8 +222,8 @@ export default function CompatibilityPage() {
         </form>
 
         {overall && (
-          <div className="space-y-3 border-t border-[#232b3b] pt-4">
-            <div className="flex items-center gap-2 text-xs text-[#98a4b8]">
+          <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
               <span>Overall Verdict:</span>
               <StatusBadge label={overall.replace(/_/g, " ")} tone={VERDICT_TONE[overall] ?? "neutral"} />
             </div>
@@ -231,10 +231,10 @@ export default function CompatibilityPage() {
               {evalResults.map((ev) => (
                 <div
                   key={ev.software_slug}
-                  className="space-y-2 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4 text-xs"
+                  className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold text-[#e6ecf5]">
+                    <div className="font-semibold text-[var(--text-primary)]">
                       {ev.software_name} {ev.software_version}
                     </div>
                     <StatusBadge
@@ -244,13 +244,13 @@ export default function CompatibilityPage() {
                   </div>
                   <ul className="space-y-1">
                     {ev.checks.map((c) => (
-                      <li key={c.rule_id} className="text-[11px] text-[#98a4b8]">
-                        <strong className="uppercase text-[#e6ecf5]">{c.status}</strong>{" "}
+                      <li key={c.rule_id} className="text-[11px] text-[var(--text-secondary)]">
+                        <strong className="uppercase text-[var(--text-primary)]">{c.status}</strong>{" "}
                         {c.rule_id}: {c.explanation}
                       </li>
                     ))}
                   </ul>
-                  <p className="text-[10px] text-[#98a4b8]">{ev.provenance_note}</p>
+                  <p className="text-[10px] text-[var(--text-secondary)]">{ev.provenance_note}</p>
                 </div>
               ))}
             </div>
@@ -258,8 +258,8 @@ export default function CompatibilityPage() {
         )}
       </section>
 
-      <section className="space-y-4 rounded-xl border border-[#232b3b] bg-[#121721] p-6">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">
+      <section className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">
           Hardware Logic-Voltage &amp; Current Checker
         </h2>
         <form onSubmit={handleEvaluateHardware} className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -267,7 +267,7 @@ export default function CompatibilityPage() {
             value={srcName}
             onChange={(e) => setSrcName(e.target.value)}
             placeholder="Source board"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             type="number"
@@ -275,13 +275,13 @@ export default function CompatibilityPage() {
             value={srcV}
             onChange={(e) => setSrcV(e.target.value)}
             placeholder="Source V"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             value={tgtName}
             onChange={(e) => setTgtName(e.target.value)}
             placeholder="Target module"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             type="number"
@@ -289,26 +289,26 @@ export default function CompatibilityPage() {
             value={tgtV}
             onChange={(e) => setTgtV(e.target.value)}
             placeholder="Target V"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             type="number"
             value={srcMa}
             onChange={(e) => setSrcMa(e.target.value)}
             placeholder="Max mA"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <input
             type="number"
             value={tgtMa}
             onChange={(e) => setTgtMa(e.target.value)}
             placeholder="Draw mA"
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1.5 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
           />
           <div className="sm:col-span-3 lg:col-span-6">
             <button
               type="submit"
-              className="rounded-lg border border-[#38bdf8]/50 bg-[#171d2a] px-4 py-2 text-xs font-semibold text-[#38bdf8]"
+              className="rounded-lg border border-[var(--accent)]/50 bg-[#171d2a] px-4 py-2 text-xs font-semibold text-[var(--accent)]"
             >
               Check Electrical Pair
             </button>
@@ -316,7 +316,7 @@ export default function CompatibilityPage() {
         </form>
 
         {hwResult && (
-          <div className="space-y-2 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4 text-xs">
+          <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs">
             <StatusBadge
               label={hwResult.verdict.replace(/_/g, " ")}
               tone={VERDICT_TONE[hwResult.verdict] ?? "neutral"}
@@ -329,7 +329,7 @@ export default function CompatibilityPage() {
               </ul>
             )}
             {hwResult.required_accessories.length > 0 && (
-              <div className="text-[#e6ecf5]">
+              <div className="text-[var(--text-primary)]">
                 <strong>Required accessories:</strong> {hwResult.required_accessories.join(" · ")}
               </div>
             )}

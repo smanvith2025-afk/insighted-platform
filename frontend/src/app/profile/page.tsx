@@ -246,7 +246,7 @@ export default function ProfilePage() {
   if (authLoading || loadingData) {
     return (
       <main id="main-content" className="mx-auto max-w-4xl px-6 py-12">
-        <p className="text-sm text-[#98a4b8]">Loading profile…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading profile…</p>
       </main>
     );
   }
@@ -254,14 +254,14 @@ export default function ProfilePage() {
   if (!user) {
     return (
       <main id="main-content" className="mx-auto max-w-md px-6 py-16 text-center">
-        <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-8">
-          <h1 className="text-xl font-semibold text-[#e6ecf5]">Sign in required</h1>
-          <p className="mt-2 text-xs text-[#98a4b8]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8">
+          <h1 className="text-xl font-semibold text-[var(--text-primary)]">Sign in required</h1>
+          <p className="mt-2 text-xs text-[var(--text-secondary)]">
             Please sign in to manage your profile, sessions, and student verification.
           </p>
           <Link
             href="/login"
-            className="mt-5 inline-block rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14]"
+            className="mt-5 inline-block rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-ink)]"
           >
             Go to sign in
           </Link>
@@ -272,11 +272,11 @@ export default function ProfilePage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-4xl space-y-6 px-6 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232b3b] pb-6">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <h1 className="text-2xl font-semibold text-[#e6ecf5]">Profile &amp; Account Security</h1>
-          <p className="mt-1 text-xs text-[#98a4b8]">
-            {user.email} · Role: <span className="font-mono text-[#e6ecf5]">{user.role}</span>
+          <h1 className="text-2xl font-semibold text-[var(--text-primary)]">Profile &amp; Account Security</h1>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            {user.email} · Role: <span className="font-mono text-[var(--text-primary)]">{user.role}</span>
           </p>
         </div>
         <StatusBadge
@@ -304,29 +304,29 @@ export default function ProfilePage() {
       )}
 
       {/* Profile Editor */}
-      <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">Student Profile</h2>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">Student Profile</h2>
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Need to change college, branch, degree, or academic year?{" "}
-          <Link href="/onboarding" className="text-[#38bdf8] hover:underline">
+          <Link href="/onboarding" className="text-[var(--accent)] hover:underline">
             Update academic onboarding
           </Link>
           .
         </p>
         <form onSubmit={handleSaveProfile} className="mt-4 grid gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="profFullName" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="profFullName" className="block text-xs font-medium text-[var(--text-primary)]">
               Full name
             </label>
             <input
               id="profFullName"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             />
           </div>
           <div>
-            <label htmlFor="profBudget" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="profBudget" className="block text-xs font-medium text-[var(--text-primary)]">
               Semester budget (INR)
             </label>
             <input
@@ -336,11 +336,11 @@ export default function ProfilePage() {
               step="0.01"
               value={budgetInr}
               onChange={(e) => setBudgetInr(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             />
           </div>
           <div>
-            <label htmlFor="profSem" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="profSem" className="block text-xs font-medium text-[var(--text-primary)]">
               Current semester (1–10)
             </label>
             <input
@@ -350,11 +350,11 @@ export default function ProfilePage() {
               max="10"
               value={semester}
               onChange={(e) => setSemester(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             />
           </div>
           <div>
-            <label htmlFor="profGrad" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="profGrad" className="block text-xs font-medium text-[var(--text-primary)]">
               Expected graduation year
             </label>
             <input
@@ -364,11 +364,11 @@ export default function ProfilePage() {
               max="2040"
               value={gradYear}
               onChange={(e) => setGradYear(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             />
           </div>
           <div className="sm:col-span-2">
-            <label htmlFor="profBio" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="profBio" className="block text-xs font-medium text-[var(--text-primary)]">
               Short bio / focus areas
             </label>
             <textarea
@@ -377,39 +377,39 @@ export default function ProfilePage() {
               maxLength={500}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             />
           </div>
           <div className="sm:col-span-2">
             <button
               type="submit"
               disabled={savingProfile}
-              className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14] disabled:opacity-60"
+              className="rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-semibold text-[var(--btn-primary-ink)] disabled:opacity-60"
             >
               {savingProfile ? "Saving…" : "Save profile"}
             </button>
           </div>
         </form>
         {bundle?.user.dpdp_consent_at && (
-          <p className="mt-3 text-[11px] text-[#98a4b8]">
+          <p className="mt-3 text-[11px] text-[var(--text-secondary)]">
             DPDP consent recorded: {new Date(bundle.user.dpdp_consent_at).toLocaleString()}
           </p>
         )}
       </section>
 
       {/* Verification */}
-      <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">Student Verification</h2>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">Student Verification</h2>
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Current status:{" "}
-          <span className="font-mono text-[#e6ecf5]">
+          <span className="font-mono text-[var(--text-primary)]">
             {verifStatus?.verification_status ?? user.verification_status}
           </span>
           {verifStatus?.latest_id_request && (
             <>
               {" "}
               · Latest ID request:{" "}
-              <span className="font-mono text-[#e6ecf5]">
+              <span className="font-mono text-[var(--text-primary)]">
                 {verifStatus.latest_id_request.status}
               </span>{" "}
               (file retained: {verifStatus.latest_id_request.document_retained ? "yes (max 7d)" : "purged"})
@@ -418,13 +418,13 @@ export default function ProfilePage() {
         </p>
 
         <div className="mt-5 grid gap-6 md:grid-cols-2">
-          <form onSubmit={handleRequestOtp} className="space-y-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4">
-            <h3 className="text-xs font-semibold text-[#e6ecf5]">Tier 1 · Institutional Email OTP</h3>
+          <form onSubmit={handleRequestOtp} className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+            <h3 className="text-xs font-semibold text-[var(--text-primary)]">Tier 1 · Institutional Email OTP</h3>
             <select
               aria-label="College for email verification"
               value={collegeId}
               onChange={(e) => setCollegeId(e.target.value)}
-              className="w-full rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5]"
+              className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
               required
             >
               <option value="">Select college…</option>
@@ -439,30 +439,30 @@ export default function ProfilePage() {
               placeholder="you@college.ac.in"
               value={instEmail}
               onChange={(e) => setInstEmail(e.target.value)}
-              className="w-full rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5]"
+              className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
               required
             />
             <button
               type="submit"
-              className="rounded bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[#38bdf8] hover:bg-[#1f283b]"
+              className="rounded bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[#1f283b]"
             >
               Send 6-digit OTP
             </button>
           </form>
 
-          <form onSubmit={handleConfirmOtp} className="space-y-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4">
-            <h3 className="text-xs font-semibold text-[#e6ecf5]">Confirm OTP Code</h3>
+          <form onSubmit={handleConfirmOtp} className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+            <h3 className="text-xs font-semibold text-[var(--text-primary)]">Confirm OTP Code</h3>
             <input
               placeholder="6-digit code"
               maxLength={6}
               value={otpCode}
               onChange={(e) => setOtpCode(e.target.value)}
-              className="w-full rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 font-mono text-xs text-[#e6ecf5]"
+              className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)]"
               required
             />
             <button
               type="submit"
-              className="rounded bg-[#38bdf8] px-3 py-1.5 text-xs font-semibold text-[#0b0e14]"
+              className="rounded bg-[var(--btn-primary-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--btn-primary-ink)]"
             >
               Verify email
             </button>
@@ -470,9 +470,9 @@ export default function ProfilePage() {
 
           <form
             onSubmit={handleUploadId}
-            className="space-y-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4 md:col-span-2"
+            className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 md:col-span-2"
           >
-            <h3 className="text-xs font-semibold text-[#e6ecf5]">
+            <h3 className="text-xs font-semibold text-[var(--text-primary)]">
               Tier 2 · Ephemeral College ID Upload (AES-256-GCM encrypted, deleted after decision)
             </h3>
             <div className="grid gap-3 sm:grid-cols-3">
@@ -480,7 +480,7 @@ export default function ProfilePage() {
                 aria-label="College for ID upload"
                 value={idCollegeId}
                 onChange={(e) => setIdCollegeId(e.target.value)}
-                className="rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5]"
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
                 required
               >
                 <option value="">Select college…</option>
@@ -494,20 +494,20 @@ export default function ProfilePage() {
                 placeholder="ID reference number (hashed only)"
                 value={idNumber}
                 onChange={(e) => setIdNumber(e.target.value)}
-                className="rounded border border-[#232b3b] bg-[#121721] px-3 py-1.5 text-xs text-[#e6ecf5]"
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
                 required
               />
               <input
                 type="file"
                 accept="image/jpeg,image/png,application/pdf"
                 onChange={(e) => setIdFile(e.target.files?.[0] ?? null)}
-                className="text-xs text-[#98a4b8]"
+                className="text-xs text-[var(--text-secondary)]"
                 required
               />
             </div>
             <button
               type="submit"
-              className="rounded bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[#38bdf8] hover:bg-[#1f283b]"
+              className="rounded bg-[#171d2a] px-3 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[#1f283b]"
             >
               Submit encrypted ID for review
             </button>
@@ -516,36 +516,36 @@ export default function ProfilePage() {
       </section>
 
       {/* Active Sessions */}
-      <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-[#e6ecf5]">Active Sessions</h2>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">Active Sessions</h2>
           <button
             type="button"
             onClick={async () => {
               await logoutAll();
               router.push("/login");
             }}
-            className="rounded border border-[#232b3b] px-3 py-1 text-xs text-[#e6ecf5] hover:border-red-400/60 hover:text-red-300"
+            className="rounded border border-[var(--border-subtle)] px-3 py-1 text-xs text-[var(--text-primary)] hover:border-red-400/60 hover:text-red-300"
           >
             Sign out all devices
           </button>
         </div>
         {sessions.length === 0 ? (
-          <p className="mt-3 text-xs text-[#98a4b8]">No active refresh sessions recorded.</p>
+          <p className="mt-3 text-xs text-[var(--text-secondary)]">No active refresh sessions recorded.</p>
         ) : (
-          <ul className="mt-4 divide-y divide-[#232b3b]">
+          <ul className="mt-4 divide-y divide-[var(--border-subtle)]">
             {sessions.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
                 <div>
-                  <p className="text-[#e6ecf5]">
+                  <p className="text-[var(--text-primary)]">
                     {s.user_agent || "Browser session"}{" "}
                     {s.is_current && (
-                      <span className="ml-1 rounded bg-[#38bdf8]/15 px-1.5 py-0.5 text-[10px] text-[#38bdf8]">
+                      <span className="ml-1 rounded bg-[var(--btn-primary-bg)]/15 px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                         Current
                       </span>
                     )}
                   </p>
-                  <p className="text-[11px] text-[#98a4b8]">
+                  <p className="text-[11px] text-[var(--text-secondary)]">
                     Started {new Date(s.created_at).toLocaleString()} · Expires{" "}
                     {new Date(s.expires_at).toLocaleDateString()}
                   </p>
@@ -553,7 +553,7 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() => handleRevokeSession(s.id)}
-                  className="rounded border border-[#232b3b] px-2.5 py-1 text-[11px] text-[#98a4b8] hover:border-red-400/60 hover:text-red-300"
+                  className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-red-400/60 hover:text-red-300"
                 >
                   Revoke
                 </button>
@@ -564,15 +564,15 @@ export default function ProfilePage() {
       </section>
 
       {/* Change Password */}
-      <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-6">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">Change Password</h2>
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">Change Password</h2>
         <form onSubmit={handleChangePassword} className="mt-4 grid gap-3 sm:grid-cols-2">
           <input
             type="password"
             placeholder="Current password"
             value={currentPassword}
             onChange={(e) => setCurrentPassword(e.target.value)}
-            className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             required
           />
           <input
@@ -580,14 +580,14 @@ export default function ProfilePage() {
             placeholder="New password (min 10 chars)"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             required
           />
           <div className="sm:col-span-2">
             <button
               type="submit"
               disabled={changingPwd}
-              className="rounded-lg bg-[#171d2a] px-4 py-2 text-xs font-medium text-[#38bdf8] disabled:opacity-60"
+              className="rounded-lg bg-[#171d2a] px-4 py-2 text-xs font-medium text-[var(--accent)] disabled:opacity-60"
             >
               {changingPwd ? "Updating…" : "Update password"}
             </button>
@@ -596,16 +596,16 @@ export default function ProfilePage() {
       </section>
 
       {/* DPDP Erasure */}
-      <section className="rounded-xl border border-red-500/30 bg-[#121721] p-6">
+      <section className="rounded-xl border border-red-500/30 bg-[var(--bg-surface)] p-6">
         <h2 className="text-base font-semibold text-red-200">
           Danger Zone · DPDP Right to Erasure
         </h2>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Irreversibly anonymizes your email, name, profile data, purges any pending verification
           files, and revokes all active sessions.
         </p>
         <form onSubmit={handleEraseAccount} className="mt-4 space-y-3">
-          <label className="flex items-center gap-2 text-xs text-[#98a4b8]">
+          <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <input
               type="checkbox"
               checked={confirmDeleteChecked}
@@ -620,7 +620,7 @@ export default function ProfilePage() {
               placeholder="Confirm with current password"
               value={deletePassword}
               onChange={(e) => setDeletePassword(e.target.value)}
-              className="w-64 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+              className="w-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
             />
             <button
               type="submit"

@@ -25,25 +25,25 @@ export default function MyLabBookingsPage() {
   }, [load]);
 
   if (!user) {
-    return <main className="mx-auto max-w-5xl px-6 py-12 text-sm text-[#98a4b8]">Please sign in to view your lab bookings.</main>;
+    return <main className="mx-auto max-w-5xl px-6 py-12 text-sm text-[var(--text-secondary)]">Please sign in to view your lab bookings.</main>;
   }
 
   return (
     <main className="mx-auto max-w-5xl space-y-6 px-6 py-8 text-xs">
-      <h1 className="text-2xl font-semibold text-[#e6ecf5]">My Lab Equipment Bookings</h1>
+      <h1 className="text-2xl font-semibold text-[var(--text-primary)]">My Lab Equipment Bookings</h1>
       {err && <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-rose-200">{err}</div>}
       {bookings.length === 0 ? (
-        <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-8 text-center text-[#98a4b8]">No lab bookings yet.</div>
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-[var(--text-secondary)]">No lab bookings yet.</div>
       ) : (
         <div className="space-y-3">
           {bookings.map((b) => (
-            <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4">
+            <div key={b.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
               <div className="space-y-1">
-                <div className="text-sm font-semibold text-[#e6ecf5]">{b.lab_asset_name}</div>
-                <div className="font-mono text-[#98a4b8]">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">{b.lab_asset_name}</div>
+                <div className="font-mono text-[var(--text-secondary)]">
                   {new Date(b.start_at).toLocaleString()} → {new Date(b.end_at).toLocaleString()}
                 </div>
-                {b.purpose && <div className="text-[#98a4b8]">Purpose: {b.purpose}</div>}
+                {b.purpose && <div className="text-[var(--text-secondary)]">Purpose: {b.purpose}</div>}
               </div>
               <div className="flex items-center gap-2">
                 <StatusBadge label={b.status} tone={b.status === "approved" ? "ok" : b.status === "rejected" ? "error" : "neutral"} />

@@ -7,17 +7,34 @@ interface StatusBadgeProps {
   tone?: BadgeTone;
 }
 
-const TONE_CLASSES: Record<BadgeTone, string> = {
-  ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  warn: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  error: "border-rose-500/30 bg-rose-500/10 text-rose-300",
-  neutral: "border-slate-700 bg-slate-800/70 text-slate-300",
+const TONE_STYLES: Record<BadgeTone, React.CSSProperties> = {
+  ok: {
+    backgroundColor: "var(--ok-bg)",
+    borderColor: "var(--ok-border)",
+    color: "var(--ok-text)",
+  },
+  warn: {
+    backgroundColor: "var(--warn-bg)",
+    borderColor: "var(--warn-border)",
+    color: "var(--warn-text)",
+  },
+  error: {
+    backgroundColor: "var(--error-bg)",
+    borderColor: "var(--error-border)",
+    color: "var(--error-text)",
+  },
+  neutral: {
+    backgroundColor: "var(--bg-elevated)",
+    borderColor: "var(--border-subtle)",
+    color: "var(--text-secondary)",
+  },
 };
 
 export function StatusBadge({ label, tone = "neutral" }: StatusBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-medium ${TONE_CLASSES[tone]}`}
+      style={TONE_STYLES[tone]}
+      className="inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium leading-tight tracking-tight"
     >
       {label}
     </span>

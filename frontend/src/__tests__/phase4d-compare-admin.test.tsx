@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import AdminDataQualityPage from "@/app/admin/data-quality/page";
 import AdminProvidersPage from "@/app/admin/providers/page";
@@ -279,6 +279,12 @@ describe("Phase 4D compare & admin screens", () => {
       expect(screen.getByText("150 mm")).toBeInTheDocument();
       expect(screen.getByText("200 mm")).toBeInTheDocument();
     });
+    // Verify expandable comparison category header collapses and re-expands
+    const toggleBtn = screen.getByRole("button", { name: /Dimensions/i });
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
   });
 
   it("blocks non-admin access on /admin/providers", () => {

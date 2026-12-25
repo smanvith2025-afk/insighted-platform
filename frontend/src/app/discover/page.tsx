@@ -3,16 +3,25 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import { ArrowRight, Search, SlidersHorizontal, X } from "lucide-react";
 import {
   FEATURE_OPTIONS,
   FeaturePreferencePicker,
   OptionalBudgetInput,
   QUICK_START_CHIPS,
 } from "@/components/discovery/discovery-controls";
+import { ResearchProgressPanel } from "@/components/discovery/research-progress-panel";
 import {
   type UnifiedDiscoveryCardData,
   UnifiedProductCard,
 } from "@/components/discovery/unified-product-card";
+import {
+  EASE_APPLE,
+  ExpandableSection,
+  StaggerItem,
+  StaggerList,
+} from "@/components/motion/motion-primitives";
 import {
   listProductCategories,
   runUnifiedDiscovery,
@@ -94,7 +103,6 @@ function DiscoverExperience() {
       const cleanMin = opts.budgetMin.replace(/[₹,\s]/g, "");
       try {
         if (!opts.q.trim() && !opts.category && opts.features.length === 0) {
-          // Browsing mode with no query yet: show representative engineering gear cleanly
           const browse = await searchProducts({
             q: "",
             sort: "relevance",
@@ -108,7 +116,8 @@ function DiscoverExperience() {
             slug: it.slug,
             title: it.title,
             brand: it.brand_name,
-            variant_label: it.variant_count > 1 ? `${it.variant_count} configurations` : "Standard configuration",
+            variant_label:
+              it.variant_count > 1 ? `${it.variant_count} configurations` : "Standard configuration",
             model_number: null,
             is_demo_seed: it.is_demo_seed,
             origin: it.is_demo_seed ? "demo_seed" : "open_world_discovered",
@@ -144,21 +153,21 @@ function DiscoverExperience() {
     [],
   );
 
-  // Run initial search when URL loads
   useEffect(() => {
     void executeSearch({ q: query, category, budgetMax, budgetMin, features, sort });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-run cleanly whenever user applies controls via explicit helper
-  const applyAndSearch = (patch: Partial<{
-    q: string;
-    category: string;
-    budgetMax: string;
-    budgetMin: string;
-    features: string[];
-    sort: SortMode;
-  }>) => {
+  const applyAndSearch = (
+    patch: Partial<{
+      q: string;
+      category: string;
+      budgetMax: string;
+      budgetMin: string;
+      features: string[];
+      sort: SortMode;
+    }>,
+  ) => {
     const next = {
       q: patch.q ?? query,
       category: patch.category ?? category,
@@ -194,7 +203,8 @@ function DiscoverExperience() {
     applyAndSearch({ q: "", category: "", budgetMax: "", budgetMin: "", features: [], sort: "relevance" });
   };
 
-  const featureLabel = (key: string) => FEATURE_OPTIONS.find((f) => f.key === key)?.label ?? key.replace(/_/g, " ");
+  const featureLabel = (key: string) =>
+    FEATURE_OPTIONS.find((f) => f.key === key)?.label ?? key.replace(/_/g, " ");
   const hasFilters = Boolean(query.trim() || category || budgetMax || budgetMin || features.length > 0);
   const externalFailures =
     metaInfo?.source_status_summary.filter(
@@ -202,25 +212,25 @@ function DiscoverExperience() {
     ) ?? [];
 
   return (
-    <main id="main-content" className="mx-auto max-w-7xl space-y-6 px-5 py-8 pb-24">
-      {/* Header & Unified Search Bar */}
+    <main id="main-content" className="mx-auto max-w-7xl space-y-6 px-5 py-8 pb-28">
+      {/* Header & Command Search Bar */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-semibold tracking-[-0.025em] text-[var(--text-primary)] sm:text-3xl">
               Discover engineering tech
             </h1>
             <p className="text-sm text-[var(--text-secondary)]">
-              One unified search combining our curated catalogue and authorized external discovery.
+              Unified open-world discovery across verified specs, benchmarks, reviews, and Indian seller pricing.
             </p>
           </div>
           {hasFilters && (
             <button
               type="button"
               onClick={clearAll}
-              className="text-xs font-medium text-[var(--accent)] hover:underline"
+              className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline"
             >
-              Clear all filters
+              Reset filters
             </button>
           )}
         </div>
@@ -230,32 +240,44 @@ function DiscoverExperience() {
             e.preventDefault();
             applyAndSearch({ q: query });
           }}
-          className="ie-surface space-y-4 rounded-2xl p-4"
+          className="ie-surface space-y-3 rounded-xl p-3 sm:p-3.5"
         >
-          <div className="flex flex-col gap-2.5 sm:flex-row">
-            <input
-              type="text"
-              aria-label="Search products"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Describe what you're looking for... e.g. lightweight gaming laptop for coding"
-              className="ie-input flex-1 rounded-xl px-4 py-2.5 text-sm"
-            />
-            <button type="submit" className="ie-btn-primary rounded-xl px-6 py-2.5 text-sm whitespace-nowrap">
-              Search
-            </button>
-            <button
-              type="button"
-              aria-expanded={showFilters}
-              onClick={() => setShowFilters((v) => !v)}
-              className="ie-btn-secondary rounded-xl px-4 py-2.5 text-xs font-medium whitespace-nowrap"
-            >
-              {showFilters ? "Hide budget & filters" : "Budget & filters"}
-            </button>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex flex-1 items-center">
+              <Search
+                className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--text-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                aria-label="Search products"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Describe what you're looking for... e.g. lightweight gaming laptop for coding"
+                className="ie-input w-full rounded-lg py-2.5 pr-3 pl-9 text-sm"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="ie-btn-primary rounded-lg px-5 py-2.5 text-sm whitespace-nowrap"
+              >
+                Search
+              </button>
+              <button
+                type="button"
+                aria-expanded={showFilters}
+                onClick={() => setShowFilters((v) => !v)}
+                className="ie-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2.5 text-xs font-medium whitespace-nowrap"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                {showFilters ? "Hide filters" : "Budget & filters"}
+              </button>
+            </div>
           </div>
 
-          {/* Quick chips */}
-          <div className="flex flex-wrap gap-1.5">
+          {/* Quick-start chips */}
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
             {QUICK_START_CHIPS.slice(0, 9).map((chip) => (
               <button
                 key={chip.label}
@@ -267,15 +289,14 @@ function DiscoverExperience() {
                     features: chip.features ?? [],
                   })
                 }
-                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               >
                 {chip.label}
               </button>
             ))}
           </div>
 
-          {/* Expandable budget & feature controls */}
-          {showFilters && (
+          <ExpandableSection isOpen={showFilters}>
             <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4">
               <OptionalBudgetInput
                 compact
@@ -285,29 +306,34 @@ function DiscoverExperience() {
                 onChangeMin={(val) => setBudgetMin(val)}
               />
               <div className="space-y-2">
-                <div className="text-xs font-medium text-[var(--text-secondary)]">Prioritize features</div>
+                <div className="text-xs font-medium text-[var(--text-secondary)]">
+                  Prioritize features
+                </div>
                 <FeaturePreferencePicker compact selected={features} onToggle={toggleFeature} />
               </div>
               <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={() => applyAndSearch({ budgetMax, budgetMin })}
-                  className="ie-btn-primary rounded-xl px-4 py-2 text-xs"
+                  className="ie-btn-primary rounded-lg px-4 py-2 text-xs"
                 >
                   Apply budget &amp; filters
                 </button>
               </div>
             </div>
-          )}
+          </ExpandableSection>
         </form>
       </div>
 
-      {/* Controls Bar: Category, Sort, Summary, Budget Explanation */}
-      <div className="space-y-3">
+      {/* Genuine Backend Research Progress / Evidence Summary */}
+      <ResearchProgressPanel loading={loading} metaInfo={metaInfo} results={results} />
+
+      {/* Controls Bar */}
+      <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm text-[var(--text-secondary)]">
+          <div className="text-xs text-[var(--text-secondary)] sm:text-sm">
             {loading
-              ? "Searching matching options…"
+              ? "Evaluating matching configurations…"
               : metaInfo?.search_summary ?? `Showing ${results.length} product(s).`}
           </div>
 
@@ -340,14 +366,25 @@ function DiscoverExperience() {
           </div>
         </div>
 
-        {/* Budget resolution explanation banner */}
+        {/* Budget resolution notice */}
         {metaInfo?.budget_resolution && metaInfo.budget_resolution.source !== "none" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs text-[var(--text-primary)]">
             <span>{metaInfo.budget_resolution.explanation}</span>
             <button
               type="button"
-              onClick={() => applyAndSearch({ budgetMax: "", budgetMin: "", q: query.replace(/\b(under|below|within)\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?\s*(?:lakh|lakhs|lac|lacs|l|k)?\b/gi, "").trim() })}
-              className="font-semibold text-[var(--accent)] hover:underline"
+              onClick={() =>
+                applyAndSearch({
+                  budgetMax: "",
+                  budgetMin: "",
+                  q: query
+                    .replace(
+                      /\b(under|below|within)\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?\s*(?:lakh|lakhs|lac|lacs|l|k)?\b/gi,
+                      "",
+                    )
+                    .trim(),
+                })
+              }
+              className="font-medium text-[var(--accent)] hover:underline"
             >
               Remove budget limit
             </button>
@@ -363,9 +400,10 @@ function DiscoverExperience() {
                 key={f}
                 type="button"
                 onClick={() => toggleFeature(f)}
-                className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)]"
               >
-                {featureLabel(f)} ✕
+                {featureLabel(f)}
+                <X className="h-2.5 w-2.5" aria-hidden="true" />
               </button>
             ))}
           </div>
@@ -374,76 +412,119 @@ function DiscoverExperience() {
 
       {/* Error */}
       {error && (
-        <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+        <div
+          role="alert"
+          style={{
+            backgroundColor: "var(--error-bg)",
+            borderColor: "var(--error-border)",
+            color: "var(--error-text)",
+          }}
+          className="rounded-xl border px-4 py-3 text-sm"
+        >
           {error}
         </div>
       )}
 
       {/* Results Grid */}
       {loading ? (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3, 4, 5, 6].map((i) => (
-            <div key={i} className="ie-surface h-64 animate-pulse rounded-2xl opacity-60" />
+            <div
+              key={i}
+              className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+            >
+              <div className="ie-skeleton aspect-[16/9.5] w-full" />
+              <div className="space-y-3 p-4">
+                <div className="ie-skeleton h-3 w-20 rounded" />
+                <div className="ie-skeleton h-4 w-3/4 rounded" />
+                <div className="ie-skeleton h-12 w-full rounded-lg" />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="ie-skeleton h-9 rounded-md" />
+                  <div className="ie-skeleton h-9 rounded-md" />
+                </div>
+              </div>
+            </div>
           ))}
         </div>
       ) : results.length === 0 ? (
-        <div className="ie-surface space-y-3 rounded-2xl p-10 text-center">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">
+        <div className="ie-surface space-y-3 rounded-xl p-12 text-center">
+          <h2 className="text-base font-medium text-[var(--text-primary)]">
             No matching candidates found
           </h2>
-          <p className="mx-auto max-w-lg text-sm text-[var(--text-secondary)]">
+          <p className="mx-auto max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
             We could not find products matching those exact constraints.
             {externalFailures.length > 0
               ? ` Note: ${externalFailures.length} external source(s) were unavailable or require credentials.`
               : " Try removing a budget cap, broadening keywords, or exploring via quick chips."}
           </p>
-          <button type="button" onClick={clearAll} className="ie-btn-primary rounded-xl px-4 py-2 text-xs">
+          <button
+            type="button"
+            onClick={clearAll}
+            className="ie-btn-primary rounded-lg px-4 py-2 text-xs"
+          >
             Reset search
           </button>
         </div>
       ) : (
-        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        <StaggerList className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
           {results.map((item) => (
-            <UnifiedProductCard
-              key={item.variant_id}
-              item={item}
-              selectedForCompare={compareIds.includes(item.variant_id)}
-              onToggleCompare={toggleCompare}
-            />
+            <StaggerItem key={item.variant_id}>
+              <UnifiedProductCard
+                item={item}
+                selectedForCompare={compareIds.includes(item.variant_id)}
+                onToggleCompare={toggleCompare}
+              />
+            </StaggerItem>
           ))}
-        </div>
+        </StaggerList>
       )}
 
-      {/* Sticky Compare Bar */}
-      {compareIds.length > 0 && (
-        <div className="fixed right-4 bottom-4 left-4 z-30 mx-auto flex max-w-2xl items-center justify-between gap-4 rounded-2xl border border-[var(--accent)] bg-[var(--bg-surface)] px-5 py-3 shadow-2xl">
-          <div className="text-sm font-medium text-[var(--text-primary)]">
-            {compareIds.length} product{compareIds.length === 1 ? "" : "s"} selected for comparison
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setCompareIds([])}
-              className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              Clear
-            </button>
-            <Link
-              href={`/compare?ids=${encodeURIComponent(compareIds.join(","))}`}
-              className="ie-btn-primary rounded-xl px-4 py-2 text-xs"
-            >
-              Compare now →
-            </Link>
-          </div>
-        </div>
-      )}
+      {/* Floating Compare Dock */}
+      <AnimatePresence>
+        {compareIds.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.97 }}
+            transition={{ duration: 0.24, ease: EASE_APPLE }}
+            style={{ boxShadow: "var(--shadow-float)" }}
+            className="fixed right-4 bottom-5 left-4 z-30 mx-auto flex max-w-xl items-center justify-between gap-4 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-5 py-3 backdrop-blur-xl"
+          >
+            <div className="tabular-nums text-[13px] font-medium text-[var(--text-primary)]">
+              {compareIds.length} product{compareIds.length === 1 ? "" : "s"} selected for comparison
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setCompareIds([])}
+                className="text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                Clear
+              </button>
+              <Link
+                href={`/compare?ids=${encodeURIComponent(compareIds.join(","))}`}
+                className="ie-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs"
+              >
+                Compare now
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </main>
   );
 }
 
 export default function DiscoverPage() {
   return (
-    <Suspense fallback={<main className="mx-auto max-w-7xl px-5 py-12 text-sm text-[var(--text-muted)]">Loading discovery…</main>}>
+    <Suspense
+      fallback={
+        <main className="mx-auto max-w-7xl px-5 py-12 text-sm text-[var(--text-muted)]">
+          Loading discovery…
+        </main>
+      }
+    >
       <DiscoverExperience />
     </Suspense>
   );

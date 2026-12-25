@@ -58,7 +58,7 @@ export default function WatchlistPage() {
 
   if (authLoading) {
     return (
-      <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[#98a4b8]">Checking session…</main>
+      <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[var(--text-secondary)]">Checking session…</main>
     );
   }
 
@@ -79,8 +79,8 @@ export default function WatchlistPage() {
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-[#e6ecf5]">Watchlist &amp; Price Alerts</h1>
-          <p className="text-sm text-[#98a4b8]">
+          <h1 className="text-2xl font-semibold text-[var(--text-primary)]">Watchlist &amp; Price Alerts</h1>
+          <p className="text-sm text-[var(--text-secondary)]">
             Private student tracking for exact product variants, target prices, and notifications.
           </p>
         </div>
@@ -93,12 +93,12 @@ export default function WatchlistPage() {
         </div>
       )}
 
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-[#e6ecf5]">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
             Watched Variants ({watchlist.length})
           </h2>
-          <label className="inline-flex items-center gap-2 text-xs text-[#98a4b8]">
+          <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <input
               type="checkbox"
               checked={underTargetOnly}
@@ -109,7 +109,7 @@ export default function WatchlistPage() {
         </div>
 
         {loading ? (
-          <p className="text-xs text-[#98a4b8]">Loading watchlist…</p>
+          <p className="text-xs text-[var(--text-secondary)]">Loading watchlist…</p>
         ) : watchlist.length === 0 ? (
           <EmptyState
             title="No watched variants yet"
@@ -122,18 +122,18 @@ export default function WatchlistPage() {
             {watchlist.map((item) => (
               <div
                 key={item.id}
-                className="flex flex-col justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-4"
+                className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4"
               >
                 <div className="space-y-1">
                   <Link
                     href={`/products/${encodeURIComponent(item.product_id)}`}
-                    className="text-sm font-medium text-[#e6ecf5] hover:text-[#38bdf8]"
+                    className="text-sm font-medium text-[var(--text-primary)] hover:text-[var(--accent)]"
                   >
                     {item.product_title}
                   </Link>
-                  <p className="text-xs text-[#98a4b8]">{item.variant_label}</p>
+                  <p className="text-xs text-[var(--text-secondary)]">{item.variant_label}</p>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#232b3b] pt-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
                   <div className="space-y-1">
                     {item.price_state && (
                       <PriceFreshnessBadge
@@ -141,7 +141,7 @@ export default function WatchlistPage() {
                         freshnessTier={item.freshness_tier}
                       />
                     )}
-                    <div className="font-mono text-[#e6ecf5]">
+                    <div className="font-mono text-[var(--text-primary)]">
                       {item.comparable_total_inr
                         ? formatINR(Number(item.comparable_total_inr))
                         : item.base_known_cost_inr
@@ -149,7 +149,7 @@ export default function WatchlistPage() {
                           : "No active offer"}
                     </div>
                     {item.target_budget_inr && (
-                      <div className="text-[11px] text-[#98a4b8]">
+                      <div className="text-[11px] text-[var(--text-secondary)]">
                         Target: {formatINR(Number(item.target_budget_inr))}
                       </div>
                     )}
@@ -171,10 +171,10 @@ export default function WatchlistPage() {
         )}
       </section>
 
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">Price Alerts ({alerts.length})</h2>
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">Price Alerts ({alerts.length})</h2>
         {alerts.length === 0 ? (
-          <p className="text-xs text-[#98a4b8]">
+          <p className="text-xs text-[var(--text-secondary)]">
             No price alerts configured yet. Set a target price on any product page.
           </p>
         ) : (
@@ -182,13 +182,13 @@ export default function WatchlistPage() {
             {alerts.map((alert) => (
               <div
                 key={alert.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-4 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-xs"
               >
                 <div>
-                  <div className="font-medium text-[#e6ecf5]">
+                  <div className="font-medium text-[var(--text-primary)]">
                     {alert.product_title} · {alert.variant_label}
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-[#98a4b8]">
+                  <div className="mt-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
                     Target:{" "}
                     {alert.target_price_inr ? formatINR(Number(alert.target_price_inr)) : "—"}{" "}
                     · Cooldown: {alert.cooldown_hours}h · Triggered: {alert.trigger_count}x
@@ -205,7 +205,7 @@ export default function WatchlistPage() {
                       await updatePriceAlert(alert.id, { is_active: !alert.is_active });
                       void loadAll();
                     }}
-                    className="rounded-md border border-[#232b3b] px-2.5 py-1 text-[11px] text-[#e6ecf5]"
+                    className="rounded-md border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-primary)]"
                   >
                     {alert.is_active ? "Pause" : "Resume"}
                   </button>
@@ -226,9 +226,9 @@ export default function WatchlistPage() {
         )}
       </section>
 
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-[#e6ecf5]">Notification Inbox</h2>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">Notification Inbox</h2>
           {unreadCount > 0 && (
             <button
               type="button"
@@ -236,14 +236,14 @@ export default function WatchlistPage() {
                 await markAllNotificationsRead();
                 void loadAll();
               }}
-              className="text-xs text-[#38bdf8] hover:underline"
+              className="text-xs text-[var(--accent)] hover:underline"
             >
               Mark all read
             </button>
           )}
         </div>
         {notifications.length === 0 ? (
-          <p className="text-xs text-[#98a4b8]">Your inbox is clear.</p>
+          <p className="text-xs text-[var(--text-secondary)]">Your inbox is clear.</p>
         ) : (
           <div className="space-y-2">
             {notifications.map((n) => (
@@ -251,8 +251,8 @@ export default function WatchlistPage() {
                 key={n.id}
                 className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${
                   n.read_at
-                    ? "border-[#232b3b] bg-[#0b0e14] text-[#98a4b8]"
-                    : "border-[#38bdf8]/40 bg-[#171d2a] text-[#e6ecf5]"
+                    ? "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+                    : "border-[var(--accent)]/40 bg-[#171d2a] text-[var(--text-primary)]"
                 }`}
               >
                 <div>
@@ -266,7 +266,7 @@ export default function WatchlistPage() {
                       await markNotificationRead(n.id);
                       void loadAll();
                     }}
-                    className="text-[11px] text-[#38bdf8] hover:underline"
+                    className="text-[11px] text-[var(--accent)] hover:underline"
                   >
                     Mark read
                   </button>

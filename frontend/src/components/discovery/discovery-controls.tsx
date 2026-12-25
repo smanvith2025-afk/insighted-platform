@@ -96,7 +96,7 @@ export function OptionalBudgetInput({
           htmlFor={compact ? "discover-budget-max" : "home-budget-max"}
           className="text-xs font-medium text-[var(--text-secondary)]"
         >
-          What&apos;s your budget? <span className="text-[var(--text-muted)]">(Optional)</span>
+          What&apos;s your budget? <span className="font-normal text-[var(--text-muted)]">(Optional)</span>
         </label>
         {(budgetMax || budgetMin) && (
           <button
@@ -113,7 +113,7 @@ export function OptionalBudgetInput({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[200px]">
+        <div className="relative min-w-[200px] flex-1">
           <span
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-[var(--text-muted)]"
@@ -126,12 +126,12 @@ export function OptionalBudgetInput({
             inputMode="numeric"
             value={budgetMax}
             onChange={(e) => onChangeMax(e.target.value.replace(/[^0-9,]/g, ""))}
-            placeholder="Enter your budget, e.g. 150000"
-            className="ie-input w-full rounded-xl py-2 pr-3 pl-7 text-sm"
+            placeholder="e.g. 90,000 or 1,50,000"
+            className="ie-input tabular-nums w-full rounded-lg py-2 pr-3 pl-7 text-sm"
           />
         </div>
         {formatted && (
-          <span className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-xs font-medium text-[var(--accent)]">
+          <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-xs font-medium text-[var(--accent)]">
             Max {formatted}
           </span>
         )}
@@ -188,7 +188,7 @@ export function FeaturePreferencePicker({
               className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                 active
                   ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
             >
               {opt.label}
@@ -201,16 +201,30 @@ export function FeaturePreferencePicker({
             type="button"
             aria-pressed={active}
             onClick={() => onToggle(opt.key)}
-            className={`rounded-xl border p-3 text-left transition-all ${
+            className={`group rounded-xl border p-3.5 text-left transition-all duration-150 ${
               active
                 ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
             }`}
           >
-            <div className={`text-sm font-semibold ${active ? "text-[var(--accent)]" : "text-[var(--text-primary)]"}`}>
-              {opt.label}
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className={`text-[13px] font-medium tracking-tight ${
+                  active ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </div>
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full transition-colors ${
+                  active ? "bg-[var(--accent)]" : "bg-[var(--border-strong)] group-hover:bg-[var(--text-muted)]"
+                }`}
+              />
             </div>
-            <div className="mt-1 text-xs leading-snug text-[var(--text-muted)]">{opt.summary}</div>
+            <div className="mt-1.5 text-[11px] leading-snug text-[var(--text-muted)]">
+              {opt.summary}
+            </div>
           </button>
         );
       })}

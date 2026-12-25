@@ -61,12 +61,12 @@ function CreateGroupForm() {
   }, []);
 
   if (!user) {
-    return <main className="mx-auto max-w-3xl px-6 py-12 text-sm text-[#98a4b8]">Please sign in to start a group purchase.</main>;
+    return <main className="mx-auto max-w-3xl px-6 py-12 text-sm text-[var(--text-secondary)]">Please sign in to start a group purchase.</main>;
   }
 
   return (
     <main className="mx-auto max-w-3xl space-y-6 px-6 py-8 text-xs">
-      <h1 className="text-2xl font-semibold text-[#e6ecf5]">Start Student Group Purchase</h1>
+      <h1 className="text-2xl font-semibold text-[var(--text-primary)]">Start Student Group Purchase</h1>
       {err && <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-rose-200">{err}</div>}
       <form
         onSubmit={async (e) => {
@@ -99,47 +99,47 @@ function CreateGroupForm() {
             setSubmitting(false);
           }
         }}
-        className="space-y-4 rounded-xl border border-[#232b3b] bg-[#121721] p-6"
+        className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6"
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 sm:col-span-2">
-            <span className="text-[#98a4b8]">Group Title</span>
-            <input required minLength={4} value={title} onChange={(e) => setTitle(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Group Title</span>
+            <input required minLength={4} value={title} onChange={(e) => setTitle(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]" />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">College</span>
-            <select value={collegeId} onChange={(e) => setCollegeId(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]">
+            <span className="text-[var(--text-secondary)]">College</span>
+            <select value={collegeId} onChange={(e) => setCollegeId(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]">
               {colleges.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Target Variant ID (optional if BOM attached)</span>
-            <input value={variantId} onChange={(e) => setVariantId(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 font-mono text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Target Variant ID (optional if BOM attached)</span>
+            <input value={variantId} onChange={(e) => setVariantId(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[var(--text-primary)]" />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Target Quantity (MOQ)</span>
-            <input required type="number" min="2" value={moq} onChange={(e) => setMoq(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Target Quantity (MOQ)</span>
+            <input required type="number" min="2" value={moq} onChange={(e) => setMoq(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]" />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Max Participants</span>
-            <input required type="number" min="2" value={maxParticipants} onChange={(e) => setMaxParticipants(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Max Participants</span>
+            <input required type="number" min="2" value={maxParticipants} onChange={(e) => setMaxParticipants(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]" />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Estimated Unit ₹ (unconfirmed)</span>
-            <input type="number" min="0" step="0.01" value={estimatedPrice} onChange={(e) => setEstimatedPrice(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Estimated Unit ₹ (unconfirmed)</span>
+            <input type="number" min="0" step="0.01" value={estimatedPrice} onChange={(e) => setEstimatedPrice(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]" />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Participation Deadline</span>
-            <input required type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]" />
+            <span className="text-[var(--text-secondary)]">Participation Deadline</span>
+            <input required type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]" />
           </label>
         </div>
         {bomItems.length > 0 && (
-          <div className="rounded-lg border border-[#38bdf8]/30 bg-[#0b0e14] p-3">
-            <div className="font-semibold text-[#38bdf8]">Imported {bomItems.length} requirement item(s):</div>
-            {bomItems.map((b, i) => <div key={i} className="text-[#98a4b8]">{b.quantity}× {b.title}</div>)}
+          <div className="rounded-lg border border-[var(--accent)]/30 bg-[var(--bg-canvas)] p-3">
+            <div className="font-semibold text-[var(--accent)]">Imported {bomItems.length} requirement item(s):</div>
+            {bomItems.map((b, i) => <div key={i} className="text-[var(--text-secondary)]">{b.quantity}× {b.title}</div>)}
           </div>
         )}
-        <button disabled={submitting} type="submit" className="rounded-lg bg-[#38bdf8] px-5 py-2.5 font-semibold text-[#0b0e14]">
+        <button disabled={submitting} type="submit" className="rounded-lg bg-[var(--btn-primary-bg)] px-5 py-2.5 font-semibold text-[var(--btn-primary-ink)]">
           {submitting ? "Creating…" : "Create Group Purchase"}
         </button>
       </form>
@@ -149,7 +149,7 @@ function CreateGroupForm() {
 
 export default function GroupsCreatePage() {
   return (
-    <Suspense fallback={<main className="p-8 text-sm text-[#98a4b8]">Loading…</main>}>
+    <Suspense fallback={<main className="p-8 text-sm text-[var(--text-secondary)]">Loading…</main>}>
       <CreateGroupForm />
     </Suspense>
   );

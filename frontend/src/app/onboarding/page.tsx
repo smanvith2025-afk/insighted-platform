@@ -146,7 +146,7 @@ export default function OnboardingPage() {
   if (authLoading || loading) {
     return (
       <main id="main-content" className="mx-auto max-w-2xl px-6 py-12">
-        <p className="text-sm text-[#98a4b8]">Loading onboarding options…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading onboarding options…</p>
       </main>
     );
   }
@@ -166,14 +166,14 @@ export default function OnboardingPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-2xl space-y-6 px-6 py-10">
-      <header className="border-b border-[#232b3b] pb-6">
-        <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+      <header className="border-b border-[var(--border-subtle)] pb-6">
+        <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
           Academic Onboarding
         </p>
-        <h1 className="mt-2 text-2xl font-semibold text-[#e6ecf5]">
+        <h1 className="mt-2 text-2xl font-semibold text-[var(--text-primary)]">
           Set up your engineering context
         </h1>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Select your college, branch, degree, and current semester to automatically sync your
           semester equipment checklist.
         </p>
@@ -200,10 +200,10 @@ export default function OnboardingPage() {
 
       <form
         onSubmit={handleSubmit}
-        className="space-y-5 rounded-xl border border-[#232b3b] bg-[#121721] p-6"
+        className="space-y-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6"
       >
         <div>
-          <label htmlFor="onbCollege" className="block text-xs font-medium text-[#e6ecf5]">
+          <label htmlFor="onbCollege" className="block text-xs font-medium text-[var(--text-primary)]">
             College / Institute
           </label>
           <select
@@ -211,7 +211,7 @@ export default function OnboardingPage() {
             value={collegeId}
             onChange={(e) => setCollegeId(e.target.value)}
             required
-            className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+            className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
           >
             <option value="">Select a college…</option>
             {colleges.map((c) => (
@@ -224,7 +224,7 @@ export default function OnboardingPage() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="onbBranch" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="onbBranch" className="block text-xs font-medium text-[var(--text-primary)]">
               Engineering Branch
             </label>
             <select
@@ -233,7 +233,7 @@ export default function OnboardingPage() {
               onChange={(e) => setBranchId(e.target.value)}
               required
               disabled={!collegeId}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] disabled:opacity-50"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)] disabled:opacity-50"
             >
               <option value="">
                 {collegeId ? "Select branch…" : "Select a college first"}
@@ -247,7 +247,7 @@ export default function OnboardingPage() {
           </div>
 
           <div>
-            <label htmlFor="onbSemester" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="onbSemester" className="block text-xs font-medium text-[var(--text-primary)]">
               Current Semester
             </label>
             <select
@@ -255,7 +255,7 @@ export default function OnboardingPage() {
               value={semesterNo}
               onChange={(e) => setSemesterNo(e.target.value)}
               required
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             >
               <option value="">Select semester…</option>
               {semesters.map((s) => (
@@ -269,14 +269,14 @@ export default function OnboardingPage() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor="onbDegree" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="onbDegree" className="block text-xs font-medium text-[var(--text-primary)]">
               Degree Programme
             </label>
             <select
               id="onbDegree"
               value={degreeId}
               onChange={(e) => setDegreeId(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             >
               <option value="">Optional…</option>
               {degrees.map((d) => (
@@ -288,14 +288,14 @@ export default function OnboardingPage() {
           </div>
 
           <div>
-            <label htmlFor="onbYear" className="block text-xs font-medium text-[#e6ecf5]">
+            <label htmlFor="onbYear" className="block text-xs font-medium text-[var(--text-primary)]">
               Academic Year
             </label>
             <select
               id="onbYear"
               value={yearId}
               onChange={(e) => setYearId(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
             >
               <option value="">Optional…</option>
               {years.map((y) => (
@@ -309,7 +309,7 @@ export default function OnboardingPage() {
         </div>
 
         <div>
-          <label htmlFor="onbBudget" className="block text-xs font-medium text-[#e6ecf5]">
+          <label htmlFor="onbBudget" className="block text-xs font-medium text-[var(--text-primary)]">
             Semester Equipment Budget (INR)
           </label>
           <input
@@ -319,18 +319,18 @@ export default function OnboardingPage() {
             step="100"
             value={budgetInr}
             onChange={(e) => setBudgetInr(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5]"
+            className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--text-primary)]"
           />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <Link href="/dashboard" className="text-xs text-[#98a4b8] hover:text-[#e6ecf5]">
+          <Link href="/dashboard" className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
             Back to dashboard
           </Link>
           <button
             type="submit"
             disabled={saving}
-            className="rounded-lg bg-[#38bdf8] px-5 py-2.5 text-xs font-semibold text-[#0b0e14] disabled:opacity-60"
+            className="rounded-lg bg-[var(--btn-primary-bg)] px-5 py-2.5 text-xs font-semibold text-[var(--btn-primary-ink)] disabled:opacity-60"
           >
             {saving ? "Saving & syncing…" : "Save profile & sync checklist"}
           </button>

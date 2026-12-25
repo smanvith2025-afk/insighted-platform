@@ -84,7 +84,7 @@ export default function AdminVerificationsPage() {
   if (authLoading || loading) {
     return (
       <main id="main-content" className="mx-auto max-w-5xl px-6 py-12">
-        <p className="text-sm text-[#98a4b8]">Loading verification queue…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading verification queue…</p>
       </main>
     );
   }
@@ -92,14 +92,14 @@ export default function AdminVerificationsPage() {
   if (!user || !isAdmin) {
     return (
       <main id="main-content" className="mx-auto max-w-md px-6 py-16 text-center">
-        <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-8">
-          <h1 className="text-xl font-semibold text-[#e6ecf5]">Admin access required</h1>
-          <p className="mt-2 text-xs text-[#98a4b8]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8">
+          <h1 className="text-xl font-semibold text-[var(--text-primary)]">Admin access required</h1>
+          <p className="mt-2 text-xs text-[var(--text-secondary)]">
             This queue is restricted to college and platform administrators.
           </p>
           <Link
             href="/profile"
-            className="mt-5 inline-block rounded-lg border border-[#232b3b] px-4 py-2 text-xs text-[#e6ecf5]"
+            className="mt-5 inline-block rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-xs text-[var(--text-primary)]"
           >
             Back to profile
           </Link>
@@ -110,15 +110,15 @@ export default function AdminVerificationsPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-5xl space-y-6 px-6 py-10">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232b3b] pb-6">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-6">
         <div>
-          <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+          <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
             DPDP Moderated Queue
           </p>
-          <h1 className="mt-1 text-2xl font-semibold text-[#e6ecf5]">
+          <h1 className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
             Student ID Verification Review
           </h1>
-          <p className="mt-1 text-xs text-[#98a4b8]">
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
             Every document preview is audit-logged. Approving or rejecting deletes the encrypted
             file immediately.
           </p>
@@ -127,7 +127,7 @@ export default function AdminVerificationsPage() {
           aria-label="Filter verification status"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-[#232b3b] bg-[#121721] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="pending">Pending</option>
           <option value="approved">Approved</option>
@@ -155,7 +155,7 @@ export default function AdminVerificationsPage() {
       )}
 
       {items.length === 0 ? (
-        <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-10 text-center text-xs text-[#98a4b8]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center text-xs text-[var(--text-secondary)]">
           No verification requests found for status &ldquo;{statusFilter}&rdquo;.
         </div>
       ) : (
@@ -163,11 +163,11 @@ export default function AdminVerificationsPage() {
           {items.map((item) => (
             <div
               key={item.id}
-              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#232b3b] bg-[#121721] p-5"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
             >
               <div className="space-y-1 text-xs">
                 <div className="flex items-center gap-2">
-                  <span className="font-semibold text-[#e6ecf5]">
+                  <span className="font-semibold text-[var(--text-primary)]">
                     {item.user_full_name || item.user_email}
                   </span>
                   <StatusBadge
@@ -181,8 +181,8 @@ export default function AdminVerificationsPage() {
                     }
                   />
                 </div>
-                <p className="text-[#98a4b8]">{item.user_email}</p>
-                <p className="font-mono text-[11px] text-[#98a4b8]">
+                <p className="text-[var(--text-secondary)]">{item.user_email}</p>
+                <p className="font-mono text-[11px] text-[var(--text-secondary)]">
                   College: {item.college_id} · File retained:{" "}
                   {item.document_retained ? "yes (encrypted)" : "purged"}
                 </p>
@@ -192,7 +192,7 @@ export default function AdminVerificationsPage() {
                   <button
                     type="button"
                     onClick={() => handlePreview(item.id)}
-                    className="rounded border border-[#232b3b] bg-[#171d2a] px-3 py-1.5 text-xs text-[#38bdf8]"
+                    className="rounded border border-[var(--border-subtle)] bg-[#171d2a] px-3 py-1.5 text-xs text-[var(--accent)]"
                   >
                     Preview document
                   </button>
@@ -222,9 +222,9 @@ export default function AdminVerificationsPage() {
       )}
 
       {previewUrl && (
-        <section className="rounded-xl border border-[#232b3b] bg-[#121721] p-4">
+        <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
           <div className="mb-3 flex items-center justify-between">
-            <span className="text-xs font-medium text-[#e6ecf5]">
+            <span className="text-xs font-medium text-[var(--text-primary)]">
               Ephemeral decrypted preview (no-store)
             </span>
             <button
@@ -233,7 +233,7 @@ export default function AdminVerificationsPage() {
                 URL.revokeObjectURL(previewUrl);
                 setPreviewUrl(null);
               }}
-              className="text-xs text-[#98a4b8] hover:text-[#e6ecf5]"
+              className="text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               Close preview
             </button>
@@ -242,14 +242,14 @@ export default function AdminVerificationsPage() {
             <iframe
               src={previewUrl}
               title="Student ID PDF preview"
-              className="h-96 w-full rounded border border-[#232b3b]"
+              className="h-96 w-full rounded border border-[var(--border-subtle)]"
             />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={previewUrl}
               alt="Student ID verification preview"
-              className="max-h-96 rounded border border-[#232b3b] object-contain"
+              className="max-h-96 rounded border border-[var(--border-subtle)] object-contain"
             />
           )}
         </section>

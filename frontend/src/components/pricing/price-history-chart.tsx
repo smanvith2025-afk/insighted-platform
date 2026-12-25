@@ -28,13 +28,13 @@ export function PriceHistoryChart({ history }: { history: PriceHistoryResponse }
 
   if (!history.has_sufficient_data || activePoints.length < 2) {
     return (
-      <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-6 text-center">
-        <p className="text-sm font-medium text-[#e6ecf5]">Insufficient verified price history</p>
-        <p className="mt-1.5 text-xs text-[#98a4b8]">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center">
+        <p className="text-sm font-medium text-[var(--text-primary)]">Insufficient verified price history</p>
+        <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
           {summary.insufficient_data_reason ??
             "At least two verified observations are required before rendering a trend line. InsightEd never fabricates historical prices."}
         </p>
-        <p className="mt-2 font-mono text-[11px] text-[#98a4b8]">
+        <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">
           Observed points: {summary.observation_count} · Distinct days: {summary.distinct_days}
         </p>
       </div>
@@ -69,51 +69,51 @@ export function PriceHistoryChart({ history }: { history: PriceHistoryResponse }
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">Min Observed</div>
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Min Observed</div>
           <div className="mt-1 font-mono text-sm font-semibold text-emerald-300">
             {summary.min_observed_inr ? formatINR(Number(summary.min_observed_inr)) : "—"}
           </div>
         </div>
-        <div className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">Median</div>
-          <div className="mt-1 font-mono text-sm font-semibold text-[#e6ecf5]">
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Median</div>
+          <div className="mt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
             {summary.median_observed_inr ? formatINR(Number(summary.median_observed_inr)) : "—"}
           </div>
         </div>
-        <div className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">Max Observed</div>
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Max Observed</div>
           <div className="mt-1 font-mono text-sm font-semibold text-amber-300">
             {summary.max_observed_inr ? formatINR(Number(summary.max_observed_inr)) : "—"}
           </div>
         </div>
-        <div className="rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[#98a4b8]">Trend</div>
-          <div className="mt-1 font-mono text-sm font-semibold capitalize text-[#38bdf8]">
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Trend</div>
+          <div className="mt-1 font-mono text-sm font-semibold capitalize text-[var(--accent)]">
             {summary.trend_direction ?? "Unknown"} ({summary.distinct_days}d)
           </div>
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-[#232b3b] bg-[#0b0e14] p-4">
+      <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label="Observed price history chart"
           className="h-48 w-full min-w-[320px]"
         >
-          <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#232b3b" strokeDasharray="3 3" />
+          <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="var(--border-subtle)" strokeDasharray="3 3" />
           <line
             x1={padX}
             y1={height - padY}
             x2={width - padX}
             y2={height - padY}
-            stroke="#232b3b"
+            stroke="var(--border-subtle)"
           />
-          <text x={4} y={padY + 4} fill="#98a4b8" fontSize="10" fontFamily="monospace">
+          <text x={4} y={padY + 4} fill="var(--text-muted)" fontSize="10" fontFamily="monospace">
             {formatINR(maxVal)}
           </text>
-          <text x={4} y={height - padY + 4} fill="#98a4b8" fontSize="10" fontFamily="monospace">
+          <text x={4} y={height - padY + 4} fill="var(--text-muted)" fontSize="10" fontFamily="monospace">
             {formatINR(minVal)}
           </text>
           {segments.map((seg, sIdx) =>
@@ -122,7 +122,7 @@ export function PriceHistoryChart({ history }: { history: PriceHistoryResponse }
                 key={`seg-${sIdx}`}
                 data-segment-index={sIdx}
                 fill="none"
-                stroke="#38bdf8"
+                stroke="var(--accent)"
                 strokeWidth="2"
                 points={seg.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
               />
@@ -134,8 +134,8 @@ export function PriceHistoryChart({ history }: { history: PriceHistoryResponse }
               cx={item.x}
               cy={item.y}
               r={3.5}
-              fill="#38bdf8"
-              stroke="#0b0e14"
+              fill="var(--accent)"
+              stroke="var(--bg-canvas)"
               strokeWidth="1.5"
             >
               <title>

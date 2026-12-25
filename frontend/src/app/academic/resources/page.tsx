@@ -66,14 +66,14 @@ export default function ResourcesPage() {
 
   return (
     <main id="main-content" className="mx-auto max-w-6xl space-y-6 px-6 py-10">
-      <header className="border-b border-[#232b3b] pb-6">
-        <p className="font-mono text-xs font-semibold tracking-widest text-[#38bdf8] uppercase">
+      <header className="border-b border-[var(--border-subtle)] pb-6">
+        <p className="font-mono text-xs font-semibold tracking-widest text-[var(--accent)] uppercase">
           Academic Resource Catalogue
         </p>
-        <h1 className="mt-1 text-2xl font-semibold text-[#e6ecf5]">
+        <h1 className="mt-1 text-2xl font-semibold text-[var(--text-primary)]">
           Equipment &amp; Resource Requirements
         </h1>
-        <p className="mt-1 text-xs text-[#98a4b8]">
+        <p className="mt-1 text-xs text-[var(--text-secondary)]">
           Categorized textbooks, kits, tools, calculators, software, and lab safety gear with
           explicit academic rationale. (Product &amp; live pricing links arrive in Phase 4.)
         </p>
@@ -81,7 +81,7 @@ export default function ResourcesPage() {
 
       {hasDemo && <DemoDataBanner />}
 
-      <div className="grid gap-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:grid-cols-2 lg:grid-cols-5">
         <input
           aria-label="Search resources"
           placeholder="Search resources…"
@@ -90,7 +90,7 @@ export default function ResourcesPage() {
             setPage(1);
             setQ(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         />
         <select
           aria-label="Filter by resource category"
@@ -99,7 +99,7 @@ export default function ResourcesPage() {
             setPage(1);
             setResourceCategory(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All resource types</option>
           <option value="textbook">Textbook</option>
@@ -119,7 +119,7 @@ export default function ResourcesPage() {
             setPage(1);
             setReqLevel(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All priority levels</option>
           <option value="mandatory">Mandatory</option>
@@ -133,7 +133,7 @@ export default function ResourcesPage() {
             setPage(1);
             setBranchId(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All branches</option>
           {branches.map((b) => (
@@ -149,7 +149,7 @@ export default function ResourcesPage() {
             setPage(1);
             setSemesterNo(e.target.value);
           }}
-          className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-xs text-[#e6ecf5]"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)]"
         >
           <option value="">All semesters</option>
           {Array.from({ length: 10 }, (_, idx) => idx + 1).map((n) => (
@@ -170,7 +170,7 @@ export default function ResourcesPage() {
       )}
 
       {loading ? (
-        <p className="text-sm text-[#98a4b8]">Loading resources…</p>
+        <p className="text-sm text-[var(--text-secondary)]">Loading resources…</p>
       ) : resources.length === 0 ? (
         <EmptyState
           title="No academic resources matched"
@@ -181,7 +181,7 @@ export default function ResourcesPage() {
           {resources.map((item) => (
             <article
               key={item.id}
-              className="rounded-xl border border-[#232b3b] bg-[#121721] p-5 text-xs"
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -189,18 +189,18 @@ export default function ResourcesPage() {
                     label={item.requirement_level}
                     tone={item.requirement_level === "mandatory" ? "ok" : "neutral"}
                   />
-                  <span className="rounded bg-[#171d2a] px-2 py-0.5 font-mono text-[10px] text-[#98a4b8]">
+                  <span className="rounded bg-[#171d2a] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                     {item.resource_category.replace(/_/g, " ")}
                   </span>
                   {item.is_demo_seed && <DemoDataBanner compact />}
                 </div>
-                <span className="font-mono text-[11px] text-[#98a4b8]">
+                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
                   {item.branch_code} · Sem {item.semester_number} · {item.subject_code}
                 </span>
               </div>
-              <h2 className="mt-2.5 text-sm font-semibold text-[#e6ecf5]">{item.title}</h2>
-              <p className="mt-1 text-[#98a4b8]">{item.academic_rationale}</p>
-              <p className="mt-2 text-[11px] text-[#98a4b8]">
+              <h2 className="mt-2.5 text-sm font-semibold text-[var(--text-primary)]">{item.title}</h2>
+              <p className="mt-1 text-[var(--text-secondary)]">{item.academic_rationale}</p>
+              <p className="mt-2 text-[11px] text-[var(--text-secondary)]">
                 {item.college_name} · {item.subject_title}
               </p>
             </article>

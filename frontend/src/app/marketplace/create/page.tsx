@@ -74,7 +74,7 @@ function CreateListingForm() {
 
   if (!user) {
     return (
-      <main className="mx-auto max-w-3xl px-6 py-12 text-sm text-[#98a4b8]">
+      <main className="mx-auto max-w-3xl px-6 py-12 text-sm text-[var(--text-secondary)]">
         Please sign in to create a student marketplace listing.
       </main>
     );
@@ -83,8 +83,8 @@ function CreateListingForm() {
   return (
     <main className="mx-auto max-w-3xl space-y-6 px-6 py-8">
       <div>
-        <h1 className="text-2xl font-semibold text-[#e6ecf5]">Post Marketplace Listing</h1>
-        <p className="text-xs text-[#98a4b8]">
+        <h1 className="text-2xl font-semibold text-[var(--text-primary)]">Post Marketplace Listing</h1>
+        <p className="text-xs text-[var(--text-secondary)]">
           Non-custodial listing. Private contact details are never exposed publicly.
         </p>
       </div>
@@ -95,27 +95,27 @@ function CreateListingForm() {
       )}
       <form
         onSubmit={handleSubmit}
-        className="space-y-4 rounded-xl border border-[#232b3b] bg-[#121721] p-6 text-xs"
+        className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-xs"
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 sm:col-span-2">
-            <span className="text-[#98a4b8]">Title</span>
+            <span className="text-[var(--text-secondary)]">Title</span>
             <input
               required
               minLength={4}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="e.g., Mitutoyo 150mm Digital Caliper (lightly used)"
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">College</span>
+            <span className="text-[var(--text-secondary)]">College</span>
             <select
               required
               value={collegeId}
               onChange={(e) => setCollegeId(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             >
               {colleges.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -125,12 +125,12 @@ function CreateListingForm() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Category</span>
+            <span className="text-[var(--text-secondary)]">Category</span>
             <select
               required
               value={categoryId}
               onChange={(e) => setCategoryId(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             >
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -140,11 +140,11 @@ function CreateListingForm() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Listing Type</span>
+            <span className="text-[var(--text-secondary)]">Listing Type</span>
             <select
               value={listingType}
               onChange={(e) => setListingType(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             >
               <option value="sale_used">Used Sale</option>
               <option value="exchange">Exchange / Swap</option>
@@ -152,11 +152,11 @@ function CreateListingForm() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Condition Grade</span>
+            <span className="text-[var(--text-secondary)]">Condition Grade</span>
             <select
               value={conditionGrade}
               onChange={(e) => setConditionGrade(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             >
               <option value="A">A — Like New</option>
               <option value="B">B — Good</option>
@@ -165,7 +165,7 @@ function CreateListingForm() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Asking Price (INR)</span>
+            <span className="text-[var(--text-secondary)]">Asking Price (INR)</span>
             <input
               required
               type="number"
@@ -173,15 +173,15 @@ function CreateListingForm() {
               step="0.01"
               value={priceInr}
               onChange={(e) => setPriceInr(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Warranty Status</span>
+            <span className="text-[var(--text-secondary)]">Warranty Status</span>
             <select
               value={warrantyStatus}
               onChange={(e) => setWarrantyStatus(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             >
               <option value="unknown">Unknown</option>
               <option value="active">Active</option>
@@ -190,62 +190,62 @@ function CreateListingForm() {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Brand</span>
+            <span className="text-[var(--text-secondary)]">Brand</span>
             <input
               value={brandName}
               onChange={(e) => setBrandName(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Model Number</span>
+            <span className="text-[var(--text-secondary)]">Model Number</span>
             <input
               value={modelNumber}
               onChange={(e) => setModelNumber(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Coarse Campus Area</span>
+            <span className="text-[var(--text-secondary)]">Coarse Campus Area</span>
             <input
               value={coarseLocation}
               onChange={(e) => setCoarseLocation(e.target.value)}
               placeholder="e.g., Hostel Block C / Main Gate"
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[#98a4b8]">Linked Product Variant ID (optional)</span>
+            <span className="text-[var(--text-secondary)]">Linked Product Variant ID (optional)</span>
             <input
               value={variantId}
               onChange={(e) => setVariantId(e.target.value)}
               placeholder="UUID for retail price comparison"
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 font-mono text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1 sm:col-span-2">
-            <span className="text-[#98a4b8]">Description</span>
+            <span className="text-[var(--text-secondary)]">Description</span>
             <textarea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
           <label className="space-y-1 sm:col-span-2">
-            <span className="text-[#98a4b8]">Known Defects / Missing Accessories</span>
+            <span className="text-[var(--text-secondary)]">Known Defects / Missing Accessories</span>
             <textarea
               rows={2}
               value={defectsNotes}
               onChange={(e) => setDefectsNotes(e.target.value)}
-              className="w-full rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-[#e6ecf5]"
+              className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[var(--text-primary)]"
             />
           </label>
         </div>
         <button
           type="submit"
           disabled={submitting}
-          className="rounded-lg bg-[#38bdf8] px-5 py-2.5 text-xs font-semibold text-[#0b0e14] disabled:opacity-50"
+          className="rounded-lg bg-[var(--btn-primary-bg)] px-5 py-2.5 text-xs font-semibold text-[var(--btn-primary-ink)] disabled:opacity-50"
         >
           {submitting ? "Publishing…" : "Publish Listing"}
         </button>
@@ -256,7 +256,7 @@ function CreateListingForm() {
 
 export default function MarketplaceCreatePage() {
   return (
-    <Suspense fallback={<main className="p-8 text-sm text-[#98a4b8]">Loading…</main>}>
+    <Suspense fallback={<main className="p-8 text-sm text-[var(--text-secondary)]">Loading…</main>}>
       <CreateListingForm />
     </Suspense>
   );

@@ -3,7 +3,10 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import { ChevronDown, Menu, Moon, Sun, X } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { EASE_APPLE } from "@/components/motion/motion-primitives";
 import { useTheme } from "@/components/theme-provider";
 
 export function AppShell() {
@@ -26,9 +29,9 @@ export function AppShell() {
     href === "/" ? pathname === "/" : Boolean(pathname?.startsWith(href));
 
   const navClass = (active: boolean) =>
-    `rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+    `rounded-md px-2.5 py-1.5 text-[13px] font-medium tracking-tight transition-colors ${
       active
-        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+        ? "bg-[var(--bg-subtle)] text-[var(--text-primary)]"
         : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
     }`;
 
@@ -56,29 +59,29 @@ export function AppShell() {
 
   return (
     <header
-      className="sticky top-0 z-40 border-b border-[var(--border-subtle)] backdrop-blur-md"
-      style={{ backgroundColor: "color-mix(in srgb, var(--bg-canvas) 90%, transparent)" }}
+      className="sticky top-0 z-40 border-b border-[var(--border-subtle)] backdrop-blur-xl"
+      style={{ backgroundColor: "var(--header-bg)" }}
     >
       <nav
         aria-label="Primary navigation"
-        className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3"
+        className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-5"
       >
         {/* Brand */}
         <Link
           href="/"
           onClick={closeMenus}
-          className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)]"
+          className="flex items-center gap-2.5 text-[14px] font-semibold tracking-tight text-[var(--text-primary)]"
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)] font-mono text-xs font-bold text-[var(--accent-ink)]"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-[var(--border-strong)] bg-[var(--btn-primary-bg)] font-mono text-[10px] font-semibold text-[var(--btn-primary-ink)]"
           >
             IE
           </span>
           <span>InsightEd</span>
         </Link>
 
-        {/* Desktop primary navigation — concise, student-first */}
+        {/* Desktop primary navigation — quiet, Linear-inspired */}
         <div className="hidden items-center gap-1 md:flex">
           <Link href="/discover" onClick={closeMenus} className={navClass(isActive("/discover"))}>
             Discover
@@ -103,28 +106,36 @@ export function AppShell() {
               )} inline-flex items-center gap-1`}
             >
               Student Ecosystem
-              <span aria-hidden="true" className="text-[10px]">
-                ▾
-              </span>
+              <ChevronDown
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 opacity-60 transition-transform duration-200 ${ecoOpen ? "rotate-180" : ""}`}
+              />
             </button>
-            {ecoOpen && (
-              <div
-                className="ie-surface absolute left-0 mt-2 w-72 rounded-xl p-2"
-                onMouseLeave={() => setEcoOpen(false)}
-              >
-                {ecosystemLinks.map((item) => (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={closeMenus}
-                    className="block rounded-lg px-3 py-2 transition-colors hover:bg-[var(--bg-elevated)]"
-                  >
-                    <div className="text-sm font-medium text-[var(--text-primary)]">{item.label}</div>
-                    <div className="text-xs text-[var(--text-muted)]">{item.desc}</div>
-                  </Link>
-                ))}
-              </div>
-            )}
+            <AnimatePresence>
+              {ecoOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: EASE_APPLE }}
+                  style={{ boxShadow: "var(--shadow-float)" }}
+                  className="absolute left-0 mt-2 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+                  onMouseLeave={() => setEcoOpen(false)}
+                >
+                  {ecosystemLinks.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={closeMenus}
+                      className="block rounded-lg px-3 py-2 transition-colors hover:bg-[var(--bg-elevated)]"
+                    >
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">{item.label}</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">{item.desc}</div>
+                    </Link>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Saved / My Space dropdown */}
@@ -143,64 +154,72 @@ export function AppShell() {
               )} inline-flex items-center gap-1`}
             >
               Saved
-              <span aria-hidden="true" className="text-[10px]">
-                ▾
-              </span>
+              <ChevronDown
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 opacity-60 transition-transform duration-200 ${savedOpen ? "rotate-180" : ""}`}
+              />
             </button>
-            {savedOpen && (
-              <div
-                className="ie-surface absolute right-0 mt-2 w-52 rounded-xl p-2"
-                onMouseLeave={() => setSavedOpen(false)}
-              >
-                {mySpaceLinks.map((item) => (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={closeMenus}
-                    className="block rounded-lg px-3 py-2 text-sm text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]"
-                  >
-                    {item.label}
-                  </Link>
-                ))}
-                {isAdmin && (
-                  <>
-                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <AnimatePresence>
+              {savedOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: EASE_APPLE }}
+                  style={{ boxShadow: "var(--shadow-float)" }}
+                  className="absolute right-0 mt-2 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+                  onMouseLeave={() => setSavedOpen(false)}
+                >
+                  {mySpaceLinks.map((item) => (
                     <Link
-                      href="/admin/verifications"
+                      key={item.href}
+                      href={item.href}
                       onClick={closeMenus}
-                      className="block rounded-lg px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                      className="block rounded-lg px-3 py-2 text-[13px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]"
                     >
-                      Admin: Verifications
+                      {item.label}
                     </Link>
-                    <Link
-                      href="/admin/academic"
-                      onClick={closeMenus}
-                      className="block rounded-lg px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
-                    >
-                      Admin: Academic
-                    </Link>
-                    {user?.role === "platform_admin" && (
-                      <>
-                        <Link
-                          href="/admin/providers"
-                          onClick={closeMenus}
-                          className="block rounded-lg px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
-                        >
-                          Admin: Sources
-                        </Link>
-                        <Link
-                          href="/admin/data-quality"
-                          onClick={closeMenus}
-                          className="block rounded-lg px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
-                        >
-                          Admin: Data Quality
-                        </Link>
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
+                  ))}
+                  {isAdmin && (
+                    <>
+                      <div className="my-1.5 border-t border-[var(--border-subtle)]" />
+                      <Link
+                        href="/admin/verifications"
+                        onClick={closeMenus}
+                        className="block rounded-lg px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                      >
+                        Admin: Verifications
+                      </Link>
+                      <Link
+                        href="/admin/academic"
+                        onClick={closeMenus}
+                        className="block rounded-lg px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                      >
+                        Admin: Academic
+                      </Link>
+                      {user?.role === "platform_admin" && (
+                        <>
+                          <Link
+                            href="/admin/providers"
+                            onClick={closeMenus}
+                            className="block rounded-lg px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                          >
+                            Admin: Sources
+                          </Link>
+                          <Link
+                            href="/admin/data-quality"
+                            onClick={closeMenus}
+                            className="block rounded-lg px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                          >
+                            Admin: Data Quality
+                          </Link>
+                        </>
+                      )}
+                    </>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         </div>
 
@@ -211,14 +230,18 @@ export function AppShell() {
             onClick={toggleTheme}
             aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
             title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-            className="ie-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs"
+            className="ie-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            {theme === "dark" ? "☀" : "☾"}
+            {theme === "dark" ? (
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
           </button>
 
-          <div className="hidden items-center gap-2 md:flex">
+          <div className="hidden items-center gap-1.5 md:flex">
             {loading ? (
-              <span className="text-xs text-[var(--text-muted)]">…</span>
+              <span className="px-2 text-xs text-[var(--text-muted)]">…</span>
             ) : user ? (
               <>
                 <Link href="/profile" onClick={closeMenus} className={navClass(isActive("/profile"))}>
@@ -227,7 +250,7 @@ export function AppShell() {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="ie-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                  className="ie-btn-secondary rounded-md px-3 py-1.5 text-xs font-medium"
                 >
                   Sign out
                 </button>
@@ -240,7 +263,7 @@ export function AppShell() {
                 <Link
                   href="/register"
                   onClick={closeMenus}
-                  className="ie-btn-primary rounded-lg px-3.5 py-1.5 text-xs"
+                  className="ie-btn-primary rounded-md px-3 py-1.5 text-[12px]"
                 >
                   Get started
                 </Link>
@@ -254,63 +277,91 @@ export function AppShell() {
             aria-label="Toggle menu"
             aria-expanded={mobileOpen}
             onClick={() => setMobileOpen((v) => !v)}
-            className="ie-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-lg text-sm md:hidden"
+            className="ie-btn-secondary inline-flex h-8 w-8 items-center justify-center rounded-md md:hidden"
           >
-            {mobileOpen ? "✕" : "☰"}
+            {mobileOpen ? (
+              <X className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Menu className="h-4 w-4" aria-hidden="true" />
+            )}
           </button>
         </div>
       </nav>
 
       {/* Mobile menu */}
-      {mobileOpen && (
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-4 md:hidden">
-          <div className="space-y-1">
-            <Link href="/discover" onClick={closeMenus} className={`block ${navClass(isActive("/discover"))}`}>
-              Discover
-            </Link>
-            <Link href="/compare" onClick={closeMenus} className={`block ${navClass(isActive("/compare"))}`}>
-              Compare
-            </Link>
-            <Link href="/watchlist" onClick={closeMenus} className={`block ${navClass(isActive("/watchlist"))}`}>
-              Saved &amp; Budget
-            </Link>
-            <div className="pt-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Student Ecosystem
-            </div>
-            {ecosystemLinks.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={closeMenus}
-                className="block rounded-lg px-3 py-1.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
-              >
-                {item.label}
+      <AnimatePresence>
+        {mobileOpen && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.22, ease: EASE_APPLE }}
+            className="overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] md:hidden"
+          >
+            <div className="space-y-1 px-5 py-4">
+              <Link href="/discover" onClick={closeMenus} className={`block ${navClass(isActive("/discover"))}`}>
+                Discover
               </Link>
-            ))}
-            <div className="mt-3 flex gap-2 border-t border-[var(--border-subtle)] pt-3">
-              {user ? (
-                <>
-                  <Link href="/profile" onClick={closeMenus} className="ie-btn-secondary flex-1 rounded-lg py-2 text-center text-xs">
-                    Profile
-                  </Link>
-                  <button type="button" onClick={handleLogout} className="ie-btn-secondary flex-1 rounded-lg py-2 text-xs">
-                    Sign out
-                  </button>
-                </>
-              ) : (
-                <>
-                  <Link href="/login" onClick={closeMenus} className="ie-btn-secondary flex-1 rounded-lg py-2 text-center text-xs">
-                    Sign in
-                  </Link>
-                  <Link href="/register" onClick={closeMenus} className="ie-btn-primary flex-1 rounded-lg py-2 text-center text-xs">
-                    Get started
-                  </Link>
-                </>
-              )}
+              <Link href="/compare" onClick={closeMenus} className={`block ${navClass(isActive("/compare"))}`}>
+                Compare
+              </Link>
+              <Link href="/watchlist" onClick={closeMenus} className={`block ${navClass(isActive("/watchlist"))}`}>
+                Saved &amp; Budget
+              </Link>
+              <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+                Student Ecosystem
+              </div>
+              {ecosystemLinks.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={closeMenus}
+                  className="block rounded-md px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  {item.label}
+                </Link>
+              ))}
+              <div className="mt-3 flex gap-2 border-t border-[var(--border-subtle)] pt-3">
+                {user ? (
+                  <>
+                    <Link
+                      href="/profile"
+                      onClick={closeMenus}
+                      className="ie-btn-secondary flex-1 rounded-md py-2 text-center text-xs"
+                    >
+                      Profile
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="ie-btn-secondary flex-1 rounded-md py-2 text-xs"
+                    >
+                      Sign out
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      href="/login"
+                      onClick={closeMenus}
+                      className="ie-btn-secondary flex-1 rounded-md py-2 text-center text-xs"
+                    >
+                      Sign in
+                    </Link>
+                    <Link
+                      href="/register"
+                      onClick={closeMenus}
+                      className="ie-btn-primary flex-1 rounded-md py-2 text-center text-xs"
+                    >
+                      Get started
+                    </Link>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </header>
   );
 }

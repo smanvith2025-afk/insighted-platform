@@ -50,7 +50,7 @@ export default function AdminProvidersPage() {
 
   if (authLoading) {
     return (
-      <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[#98a4b8]">Checking session…</main>
+      <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[var(--text-secondary)]">Checking session…</main>
     );
   }
 
@@ -109,8 +109,8 @@ export default function AdminProvidersPage() {
   return (
     <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold text-[#e6ecf5]">Provider Administration</h1>
-        <p className="text-sm text-[#98a4b8]">
+        <h1 className="text-2xl font-semibold text-[var(--text-primary)]">Provider Administration</h1>
+        <p className="text-sm text-[var(--text-secondary)]">
           Authorization, quota, and health status for pricing providers and Open-World discovery
           sources. Credentials and API keys are never exposed to the browser.
         </p>
@@ -131,16 +131,16 @@ export default function AdminProvidersPage() {
       )}
 
       {/* Legacy & Tiered Pricing Providers */}
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-[#e6ecf5]">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
             Pricing &amp; Catalog Providers ({providers.length})
           </h2>
           <select
             aria-label="Filter provider tier"
             value={tierFilter}
             onChange={(e) => setTierFilter(e.target.value)}
-            className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1 text-xs text-[#e6ecf5]"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--text-primary)]"
           >
             <option value="">All tiers</option>
             <option value="tier1_free">Tier 1 (Free)</option>
@@ -150,11 +150,11 @@ export default function AdminProvidersPage() {
         </div>
 
         {loading ? (
-          <p className="text-xs text-[#98a4b8]">Loading providers…</p>
+          <p className="text-xs text-[var(--text-secondary)]">Loading providers…</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#232b3b] text-[10px] uppercase tracking-wider text-[#98a4b8]">
+              <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
                 <tr>
                   <th className="py-2 pr-4">Provider</th>
                   <th className="py-2 pr-4">Tier / Source</th>
@@ -164,14 +164,14 @@ export default function AdminProvidersPage() {
                   <th className="py-2">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#232b3b]/60">
+              <tbody className="divide-y divide-[var(--border-subtle)]/60">
                 {providers.map((p) => (
                   <tr key={p.id}>
                     <td className="py-2.5 pr-4">
-                      <div className="font-medium text-[#e6ecf5]">{p.display_name}</div>
-                      <div className="font-mono text-[10px] text-[#98a4b8]">{p.provider_key}</div>
+                      <div className="font-medium text-[var(--text-primary)]">{p.display_name}</div>
+                      <div className="font-mono text-[10px] text-[var(--text-secondary)]">{p.provider_key}</div>
                     </td>
-                    <td className="py-2.5 pr-4 text-[#98a4b8]">
+                    <td className="py-2.5 pr-4 text-[var(--text-secondary)]">
                       <div>{p.provider_tier}</div>
                       <div className="font-mono text-[10px]">{p.source_type}</div>
                     </td>
@@ -180,18 +180,18 @@ export default function AdminProvidersPage() {
                         label={p.is_enabled ? "Enabled" : "Disabled"}
                         tone={p.is_enabled ? "ok" : "neutral"}
                       />
-                      <div className="text-[10px] text-[#98a4b8]">
+                      <div className="text-[10px] text-[var(--text-secondary)]">
                         Creds: {p.credentials_configured ? "Configured" : "Not set"}
                         {p.requires_paid_approval ? " · Paid approval req." : ""}
                       </div>
                     </td>
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[#98a4b8]">
+                    <td className="py-2.5 pr-4 font-mono text-[11px] text-[var(--text-secondary)]">
                       <div>Circuit: {p.circuit_state}</div>
                       <div>
                         Daily: {p.daily_quota_used}/{p.daily_quota_cap ?? p.daily_quota_limit ?? "—"}
                       </div>
                     </td>
-                    <td className="py-2.5 pr-4 text-[11px] text-[#98a4b8]">
+                    <td className="py-2.5 pr-4 text-[11px] text-[var(--text-secondary)]">
                       <div>
                         OK: {p.last_success_at ? new Date(p.last_success_at).toLocaleString() : "Never"}
                       </div>
@@ -203,7 +203,7 @@ export default function AdminProvidersPage() {
                       <button
                         type="button"
                         onClick={() => handleToggleEnabled(p)}
-                        className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1 text-[11px] text-[#e6ecf5] hover:border-[#38bdf8]"
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent)]"
                       >
                         {p.is_enabled ? "Disable" : "Enable"}
                       </button>
@@ -226,13 +226,13 @@ export default function AdminProvidersPage() {
       </section>
 
       {/* Open-World Discovery Sources */}
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">
           Open-World Discovery Sources ({sources.length})
         </h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#232b3b] text-[10px] uppercase tracking-wider text-[#98a4b8]">
+            <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
               <tr>
                 <th className="py-2 pr-4">Source</th>
                 <th className="py-2 pr-4">Category</th>
@@ -241,14 +241,14 @@ export default function AdminProvidersPage() {
                 <th className="py-2">Allowed Hosts</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#232b3b]/60">
+            <tbody className="divide-y divide-[var(--border-subtle)]/60">
               {sources.map((s) => (
                 <tr key={s.source_key}>
                   <td className="py-2 pr-4">
-                    <div className="font-medium text-[#e6ecf5]">{s.display_name}</div>
-                    <div className="font-mono text-[10px] text-[#98a4b8]">{s.source_key}</div>
+                    <div className="font-medium text-[var(--text-primary)]">{s.display_name}</div>
+                    <div className="font-mono text-[10px] text-[var(--text-secondary)]">{s.source_key}</div>
                   </td>
-                  <td className="py-2 pr-4 text-[#98a4b8]">{s.source_category}</td>
+                  <td className="py-2 pr-4 text-[var(--text-secondary)]">{s.source_category}</td>
                   <td className="py-2 pr-4">
                     <StatusBadge
                       label={s.permission_status}
@@ -261,7 +261,7 @@ export default function AdminProvidersPage() {
                       tone={s.activation_status === "enabled" ? "ok" : "neutral"}
                     />
                   </td>
-                  <td className="py-2 font-mono text-[10px] text-[#98a4b8]">
+                  <td className="py-2 font-mono text-[10px] text-[var(--text-secondary)]">
                     {s.allowed_hosts.length > 0 ? s.allowed_hosts.join(", ") : "—"}
                   </td>
                 </tr>
@@ -272,14 +272,14 @@ export default function AdminProvidersPage() {
       </section>
 
       {/* Recent Sync Runs */}
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-5">
-        <h2 className="text-base font-semibold text-[#e6ecf5]">Recent Sync Runs</h2>
+      <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">Recent Sync Runs</h2>
         {syncRuns.length === 0 ? (
-          <p className="text-xs text-[#98a4b8]">No provider sync runs have been executed yet.</p>
+          <p className="text-xs text-[var(--text-secondary)]">No provider sync runs have been executed yet.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#232b3b] text-[10px] uppercase tracking-wider text-[#98a4b8]">
+              <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
                 <tr>
                   <th className="py-2 pr-4">Provider</th>
                   <th className="py-2 pr-4">Status</th>
@@ -287,20 +287,20 @@ export default function AdminProvidersPage() {
                   <th className="py-2">Started</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#232b3b]/60">
+              <tbody className="divide-y divide-[var(--border-subtle)]/60">
                 {syncRuns.map((r) => (
                   <tr key={r.id}>
-                    <td className="py-2 pr-4 font-mono text-[#e6ecf5]">{r.provider_key}</td>
+                    <td className="py-2 pr-4 font-mono text-[var(--text-primary)]">{r.provider_key}</td>
                     <td className="py-2 pr-4">
                       <StatusBadge
                         label={r.status}
                         tone={r.status === "succeeded" ? "ok" : r.status === "failed" ? "error" : "warn"}
                       />
                     </td>
-                    <td className="py-2 pr-4 font-mono text-[#98a4b8]">
+                    <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
                       {r.items_fetched} / {r.items_exact_matched} / {r.items_quarantined}
                     </td>
-                    <td className="py-2 text-[#98a4b8]">
+                    <td className="py-2 text-[var(--text-secondary)]">
                       {new Date(r.started_at).toLocaleString()}
                     </td>
                   </tr>
