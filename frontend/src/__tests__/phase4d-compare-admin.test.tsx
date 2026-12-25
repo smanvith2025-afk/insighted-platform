@@ -19,6 +19,88 @@ vi.mock("@/lib/discovery-pricing-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/discovery-pricing-api")>();
   return {
     ...actual,
+    compareVariantsFull: vi.fn().mockResolvedValue({
+      data: {
+        workload: "all_round",
+        budget_cap_inr: null,
+        headers: [
+          {
+            variant_id: "var-1",
+            slug: "mitutoyo-150mm-caliper",
+            product_title: "Mitutoyo 150mm Caliper",
+            variant_label: "150mm Digital",
+            brand_name: "Mitutoyo",
+            generation_year: null,
+            model_number: "500-196-30",
+            has_spec_conflict: false,
+            match_score: 78.5,
+            evidence_confidence: "high",
+            spec_completeness_pct: 70.0,
+            critical_missing: [],
+            hard_constraints_status: "satisfied",
+            price_inr: null,
+            price_state: "unavailable",
+            seller_url: null,
+            review_coverage_state: "no_reviews_found",
+            category_counts: { professional: 0, community: 0, retailer: 0, owner_verified: 0 },
+            recurring_strengths: [],
+            recurring_complaints: [],
+            conflicting_findings: [],
+          },
+          {
+            variant_id: "var-2",
+            slug: "mitutoyo-200mm-caliper",
+            product_title: "Mitutoyo 200mm Caliper",
+            variant_label: "200mm Digital",
+            brand_name: "Mitutoyo",
+            generation_year: null,
+            model_number: null,
+            has_spec_conflict: false,
+            match_score: 74.0,
+            evidence_confidence: "medium",
+            spec_completeness_pct: 60.0,
+            critical_missing: ["battery_wh"],
+            hard_constraints_status: "satisfied",
+            price_inr: null,
+            price_state: "unavailable",
+            seller_url: null,
+            review_coverage_state: "no_reviews_found",
+            category_counts: { professional: 0, community: 0, retailer: 0, owner_verified: 0 },
+            recurring_strengths: [],
+            recurring_complaints: [],
+            conflicting_findings: [],
+          },
+        ],
+        sections: [
+          {
+            section: "Dimensions",
+            rows: [
+              {
+                attr_key: "range_mm",
+                label: "Measuring Range",
+                has_difference: true,
+                cells: [
+                  { variant_id: "var-1", value: "150 mm", state: "verified" },
+                  { variant_id: "var-2", value: "200 mm", state: "verified" },
+                ],
+              },
+            ],
+          },
+        ],
+        verdict: {
+          status: "evidence_backed",
+          summary: "For all round, Mitutoyo 150mm Caliper (150mm Digital) leads with Fit 78.5/100.",
+          recommended_variant_id: "var-1",
+          recommended_title: "Mitutoyo 150mm Caliper (150mm Digital)",
+          why_recommended: ["Exact specification match"],
+          other_strengths: { "var-2": ["Larger measuring range"] },
+          uncertainties: ["Live INR price unavailable."],
+          missing_fields_that_could_change_verdict: ["battery_wh"],
+        },
+        research_triggered: {},
+      },
+      meta: {},
+    }),
     compareVariantSpecs: vi.fn().mockResolvedValue({
       data: {
         variants: [

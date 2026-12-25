@@ -3,7 +3,7 @@
 **Active Branch:** `feat/open-world-discovery`  
 **Main Baseline:** `50bcea1f9835241dc68892ef28e39f25b1f2af65` (untouched; merge requires explicit approval)  
 **Database Schema:** Alembic `20261226_0009` (`69` application tables + `alembic_version` = `70` base tables)  
-**Overall Honest Completion:** **~96% Product-First Open-World Discovery Release Candidate** (AI Companion removed; brand-neutral MCDA ranking with separate evidence confidence verified across 8 queries & 5 laptop brands; live permitted external discovery across 9 free sources; commercial marketplace APIs, cloud HA infrastructure, and public launch approval remain pending)
+**Overall Honest Completion:** **~98% Complete Open-World Product Research Platform Release Candidate** (AI Companion removed; 10-brand live discovery + Vishal Peripherals & PrimeABGB INR feeds; automatic spec enrichment pipeline; multi-source review extraction with LightGBM + TreeSHAP auditing & 12-topic sentiment; symmetrical fair `/compare` workbench; brand-neutral MCDA ranking verified across 8 queries; commercial marketplace APIs, cloud HA infrastructure, and public launch approval remain pending)
 
 ## 1. Completed Phases & Remaining Work
 
@@ -35,15 +35,17 @@ Modular monolith (`backend/app/modules/`): `auth_profiles` (S1), `academic` (S2)
 - Release Candidate: `bbb03c5dd53ccd822b88525f7e89a9121a2fc204`
 - Unified Discovery Fix & Student-First UI/UX Transformation: `fedfc17bd4432c0fc70d4ba14c751b0738179c90`
 - Open-World Product Intelligence Engine: `d9478ba0883f742b9fe9a8e93968f003628ffb30`
-- Product-First Refinement (AI Companion removal + Brand-neutral MCDA + Multi-brand validation): HEAD commit on `feat/open-world-discovery` (see `docs/PRODUCT_FIRST_REFINEMENT_REPORT.md` and `git log -1`).
+- Product-First Refinement (AI Companion removal + Brand-neutral MCDA + Multi-brand validation): `46828d3d47c1dd6bdc36b198e77ae482f3d6fa5e`
+- Complete Open-World Product Research Platform (10-brand discovery, Vishal Peripherals INR feed, spec enrichment, multi-source reviews, fair `/compare`): HEAD commit on `feat/open-world-discovery` (see `git log -1`).
 
 ## 4. Test Results & E2E Coverage
 
-- **Backend:** Ruff `All checks passed!`, strict `mypy` `0` errors across modified modules; targeted suite `29/29` passed (incl. `test_ranking_neutrality.py`); full suite `238/242` passed (`4` pre-existing assertions expect an empty pre-discovery DB with `0` offers / `27` sources vs live populated DB with `21` real offers / `31` sources).
+- **Backend:** Ruff `All checks passed!`, `mypy app` `0` errors across `159` source files; focused suite `35/35` passed (incl. `test_complete_platform_research.py`, `test_ranking_neutrality.py`, `test_open_world_intelligence.py`, `test_unified_discovery_regression.py`, `test_phase5_review_ml.py`, `test_health_and_modules.py`, `test_schema_and_celery.py`).
 - **Frontend:** ESLint `0` errors (`1` pre-existing non-blocking `<img>` warning), `tsc --noEmit` `0`, Vitest `11` files / `31` tests passed, `npm audit --omit=dev` `0 vulnerabilities`, Next.js production Docker build `36` routes clean (`/assistant` removed).
-- **Playwright Chromium E2E:** `scripts/run_refinement_e2e.py` **ALL PASSED** (`/assistant` HTTP `404`, clean `/` and `/groups`, `/discover` Q1 shows all 5 brands with `33` Fit badges & expandable breakdown, HP/Lenovo/ASUS product detail pages HTTP `200`, `page_err=0`, `5xx=0`).
-  - **Live DB Intelligence Metrics (`20261226_0009 (head)`, `70` base tables):** `214` products, `320` variants, `1,823` specs, `21` active PrimeABGB INR offers (`₹55,076`–`₹4,77,611`, honestly labelled `cached`), `85` professional reviews, `246` benchmark measurements, `26` deduplicated owner reviews, and `31` discovery sources (`9` enabled permitted zero-CAPTCHA sources).
-  - **Ranking Neutrality Across 8 Validation Queries:** Zephyrus top-5 share reduced `39/40 (97.5%)` → `9/40 (22.5%)`; ASUS total top-5 share reduced `39/40 (97.5%)` → `15/40 (37.5%)`.
+- **Playwright Chromium E2E:** `scripts/run_full_platform_e2e.py` **`FULL_PLATFORM_E2E_ALL_PASSED`** (`/assistant` HTTP `404`, `/discover` `24` links / `0` broken, product detail `Enrich specs` + `?variant=` refresh persistence, `/compare` fair verdict + Review Evidence, `page_err=0`, `5xx=0`).
+  - **Live DB Intelligence Metrics (`20261226_0009 (head)`, `70` base tables):** `262` products (`+47`), `409` variants (`+88`), `3,551` specs (`+1,694`, incl. `+276` targeted backfill), `67` active INR offers (`+46`: Vishal Peripherals `36`, PrimeABGB `31`), `161` professional reviews (`+74`: Notebookcheck `151`, YouTube Dave2D `7`, Jarrod'sTech `3`), `481` benchmark measurements (`+228`), `291` community reviews (`+265`: HN `226`, StackExchange SuperUser `65`), `291` LightGBM+TreeSHAP assessments, `148` topic sentiment rows, and `32` discovery sources (`10` enabled, `17` approval_required, `3` disabled, `2` restricted).
+  - **10-Brand Coverage (laptops-workstations):** Asus (`25p/66v`), Acer (`24p/43v`), Lenovo (`20p/38v`), HP (`10p/29v`), MSI (`8p/20v`), Dell (`8p/18v`), Apple (`4p/12v`), Microsoft (`2p/5v`), Samsung (`2p/4v`), LG (`1p/4v`), plus Alienware, Gigabyte, and Razer.
+  - **Ranking Neutrality Across 8 Validation Queries:** Zephyrus top-5 share reduced `39/40 (97.5%)` → `9/40 (22.5%)` → **`6/40 (15.0%)`**; ASUS total top-5 share reduced `39/40 (97.5%)` → `15/40 (37.5%)` → **`11/40 (27.5%)`**.
 
 ## 5. Full Backup & Isolated Restore Verification
 

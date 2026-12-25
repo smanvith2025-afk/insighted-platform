@@ -491,14 +491,75 @@ async def get_variant_reviews_summary(
             )
 
     has_research = bool(reviews or pro_dtos or bm_dtos or exp_rows)
+    exact_pro_cnt = sum(1 for p in pro_dtos if p.config_match_level == "exact_configuration")
+    family_pro_cnt = sum(1 for p in pro_dtos if p.config_match_level != "exact_configuration")
+    cat_counts = {
+        "professional": len(pro_dtos),
+        "retailer": source_cov.get("marketplace", 0),
+        "owner_verified": len(experiences),
+        "community": source_cov.get("general_customer", 0),
+    }
+    match_counts = {
+        "exact_configuration": exact_cfg_cnt + exact_pro_cnt,
+        "closely_related": 0,
+        "family_level": family_lvl_cnt + family_pro_cnt,
+        "unresolved": 0,
+    }
+    if match_counts["exact_configuration"] > 0:
+        coverage_state: str = "extracted_exact"
+    elif has_research:
+        coverage_state = "extracted_family_only"
+    else:
+        coverage_state = "no_reviews_found"
+
+    source_names = sorted(
+        {
+            *(p.publication for p in pro_dtos),
+            *(s.replace("_", " ").title() for s in source_cov),
+            *(["Verified Student Reports"] if experiences else []),
+        }
+    )
+    recurring_strengths: list[str] = []
+    recurring_complaints: list[str] = []
+    conflicting_findings: list[dict[str, Any]] = []
+    for t in topic_dtos:
+        for p in t.recurring_praise[:1]:
+            recurring_strengths.append(f"{t.topic.replace('_', ' ').title()}: {p}")
+        for c in t.recurring_complaints[:1]:
+            recurring_complaints.append(f"{t.topic.replace('_', ' ').title()}: {c}")
+        if t.positive_count > 0 and t.negative_count > 0:
+            conflicting_findings.append(
+                {
+                    "topic": t.topic,
+                    "positive_count": t.positive_count,
+                    "negative_count": t.negative_count,
+                    "note": (
+                        f"Mixed feedback on {t.topic.replace('_', ' ')}: "
+                        f"{t.positive_count} positive vs {t.negative_count} negative report(s)."
+                    ),
+                }
+            )
+    for pr in pro_dtos[:3]:
+        for p in pr.pros[:2]:
+            recurring_strengths.append(f"{pr.publication}: {p}")
+        for c in pr.cons[:2]:
+            recurring_complaints.append(f"{pr.publication}: {c}")
+
     return VariantReviewsSummaryDTO(
         variant_id=variant_id,
         research_status="researched" if has_research else "not_yet_researched",
+        coverage_state=coverage_state,  # type: ignore[arg-type]
         review_count=len(reviews),
         total_reviews_collected=len(reviews),
         deduplicated_review_count=len(seen_clusters),
         exact_config_review_count=exact_cfg_cnt,
         family_level_review_count=family_lvl_cnt,
+        category_counts=cat_counts,
+        match_level_counts=match_counts,
+        source_names=source_names,
+        recurring_strengths=list(dict.fromkeys(recurring_strengths))[:8],
+        recurring_complaints=list(dict.fromkeys(recurring_complaints))[:8],
+        conflicting_findings=conflicting_findings[:6],
         student_experience_count=len(experiences),
         endorsement_counts=endorsement_counts,
         authenticity_distribution=auth_dist,

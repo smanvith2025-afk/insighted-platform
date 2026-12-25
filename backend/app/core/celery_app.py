@@ -45,6 +45,12 @@ celery_app.conf.update(
         "app.modules.discovery.open_world.tasks.cleanup_expired_discovery_artifacts": {
             "queue": "open_world_discovery"
         },
+        "app.modules.discovery.open_world.tasks.enrich_variant_research_task": {
+            "queue": "open_world_discovery"
+        },
+        "app.modules.discovery.open_world.tasks.backfill_incomplete_laptops_task": {
+            "queue": "open_world_discovery"
+        },
     },
     beat_schedule={
         "insighted-heartbeat-every-5-min": {

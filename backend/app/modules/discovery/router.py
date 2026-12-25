@@ -16,6 +16,7 @@ from app.core.security import extract_client_ip, require_roles
 from app.modules._base import ModuleDescriptor, build_module_router
 from app.modules.auth_profiles.models import User
 from app.modules.discovery import service
+from app.modules.discovery.comparison import CompareFullRequest
 from app.modules.discovery.schemas import (
     MappingStatusFilter,
     ResolveCandidateRequest,
@@ -184,6 +185,31 @@ async def compare_specs(
             ) from exc
     result = await service.compare_variant_specs(db, parsed_ids, diff_only=diff_only)
     return _envelope(result.model_dump(mode="json"), request)
+
+
+@variants_router.post(
+    "/compare-full",
+    summary="Fair, research-triggered side-by-side comparison across specs, prices, reviews & verdict",
+    dependencies=[Depends(rate_limit_ip("variants_compare_full", 20, 60))],
+)
+async def compare_full(
+    payload: CompareFullRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from app.modules.discovery.comparison import build_fair_comparison
+
+    result = await build_fair_comparison(
+        db,
+        variant_ids=payload.variant_ids,
+        workload=payload.workload,
+        budget_cap_inr=payload.budget_cap_inr,
+        auto_research=payload.auto_research,
+        diff_only=payload.diff_only,
+    )
+    if "error" in result:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["error"])
+    return _envelope(result, request)
 
 
 # ---------------------------------------------------------------------------

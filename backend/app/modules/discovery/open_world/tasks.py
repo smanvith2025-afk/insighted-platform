@@ -369,3 +369,73 @@ def enrich_variant_intelligence_task(variant_id_str: str) -> dict[str, Any]:
             return outcome
 
     return worker_runtime.run(_exec())
+
+
+@celery_app.task(
+    name="app.modules.discovery.open_world.tasks.enrich_variant_research_task",
+    soft_time_limit=90,
+    time_limit=110,
+)
+def enrich_variant_research_task(variant_id_str: str) -> dict[str, Any]:
+    """Run configuration-safe spec enrichment + multi-source review research for a variant."""
+
+    async def _exec() -> dict[str, Any]:
+        from app.modules.reviews.collector import collect_reviews_for_variant
+        from app.modules.specifications.enrichment import enrich_variant_specifications
+
+        vid = uuid.UUID(variant_id_str)
+        session_factory = worker_runtime.get_session_factory()
+        async with session_factory() as db:
+            spec_res = await enrich_variant_specifications(db, vid)
+            rev_res = await collect_reviews_for_variant(db, vid)
+            await db.commit()
+            return {"variant_id": variant_id_str, "specifications": spec_res, "reviews": rev_res}
+
+    return worker_runtime.run(_exec())
+
+
+@celery_app.task(
+    name="app.modules.discovery.open_world.tasks.backfill_incomplete_laptops_task",
+    soft_time_limit=240,
+    time_limit=280,
+)
+def backfill_incomplete_laptops_task(limit: int = 10) -> dict[str, Any]:
+    """Incrementally enrich active laptop variants with fewest specs/reviews."""
+
+    async def _exec() -> dict[str, Any]:
+        from sqlalchemy import func
+
+        from app.modules.discovery.models import Product, ProductCategory, ProductVariant
+        from app.modules.reviews.collector import collect_reviews_for_variant
+        from app.modules.specifications.enrichment import enrich_variant_specifications
+        from app.modules.specifications.models import ProductSpecification
+
+        session_factory = worker_runtime.get_session_factory()
+        async with session_factory() as db:
+            rows = (
+                await db.execute(
+                    select(ProductVariant.id, func.count(ProductSpecification.id).label("sc"))
+                    .join(Product, Product.id == ProductVariant.product_id)
+                    .join(ProductCategory, ProductCategory.id == Product.category_id)
+                    .outerjoin(ProductSpecification, ProductSpecification.variant_id == ProductVariant.id)
+                    .where(
+                        Product.is_active.is_(True),
+                        Product.deleted_at.is_(None),
+                        ProductCategory.slug == "laptops-workstations",
+                    )
+                    .group_by(ProductVariant.id)
+                    .order_by(func.count(ProductSpecification.id).asc())
+                    .limit(max(1, min(limit, 30)))
+                )
+            ).all()
+            enriched_specs = 0
+            added_revs = 0
+            for vid, _sc in rows:
+                s_res = await enrich_variant_specifications(db, vid)
+                r_res = await collect_reviews_for_variant(db, vid)
+                enriched_specs += int(s_res.get("added_specs") or 0)
+                added_revs += int(r_res.get("added_reviews") or 0) + int(r_res.get("added_pro_reviews") or 0)
+            await db.commit()
+            return {"variants_processed": len(rows), "added_specs": enriched_specs, "added_reviews": added_revs}
+
+    return worker_runtime.run(_exec())

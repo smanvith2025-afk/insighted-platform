@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth-provider";
 import { DemoDataBanner } from "@/components/demo-data-banner";
 import {
@@ -16,6 +16,7 @@ import {
   auditReviewText,
   compareVariantOffers,
   createPriceAlert,
+  enrichVariantSpecs,
   getProductDetail,
   getVariantPriceHistory,
   getVariantReviews,
@@ -89,18 +90,28 @@ function UnverifiedSpecEmptyState({ topic }: { topic: string }) {
 }
 
 const SPEC_GROUPS: Array<{ title: string; keys: string[] }> = [
-  { title: "Processor", keys: ["cpu", "processor", "cpu_cores"] },
-  { title: "Graphics", keys: ["gpu", "vram_gb", "gpu_tgp_w"] },
-  { title: "Memory", keys: ["ram_gb", "ram_type", "upgradeable_ram"] },
-  { title: "Storage", keys: ["storage_gb", "ssd"] },
-  { title: "Display", keys: ["display_inches", "resolution", "panel_type", "refresh_hz", "brightness_nits", "hdr"] },
-  { title: "Portability", keys: ["weight_kg", "charger_weight_g", "dimensions"] },
-  { title: "Battery", keys: ["battery_wh", "charging"] },
-  { title: "Additional", keys: ["ports", "wireless", "webcam", "keyboard", "os", "warranty"] },
+  { title: "Processor", keys: ["cpu", "processor", "cpu_cores", "cpu_clock_ghz"] },
+  { title: "Graphics", keys: ["gpu", "gpu_type", "vram_gb", "gpu_tgp_w"] },
+  { title: "Memory", keys: ["ram_gb", "ram_type", "ram_speed_mhz", "ram_slots", "upgradeable_ram", "max_ram_gb"] },
+  { title: "Storage", keys: ["storage_gb", "storage_interface", "storage_slots", "ssd"] },
+  {
+    title: "Display",
+    keys: [
+      "display_inches", "resolution", "panel_type", "refresh_hz",
+      "brightness_nits", "color_gamut", "color_accuracy_delta_e", "hdr", "response_time_ms",
+    ],
+  },
+  { title: "Portability", keys: ["weight_kg", "charger_weight_g", "dimensions", "chassis_material"] },
+  { title: "Battery & Cooling", keys: ["battery_wh", "battery_runtime_wifi_h", "charging", "cooling_fan_noise_db"] },
+  {
+    title: "Connectivity & Other",
+    keys: ["ports", "thunderbolt_usb4", "hdmi", "ethernet", "wireless", "bluetooth", "webcam", "speakers", "keyboard", "os", "warranty"],
+  },
 ];
 
 export default function ProductDetailPage() {
   const params = useParams<{ slug: string }>();
+  const router = useRouter();
   const sp = useSearchParams();
   const slug = params?.slug ?? "";
   const initialVariantParam = sp.get("variant") ?? "";
@@ -120,6 +131,7 @@ export default function ProductDetailPage() {
   const [history, setHistory] = useState<PriceHistoryResponse | null>(null);
   const [reviewsSummary, setReviewsSummary] = useState<VariantReviewsSummary | null>(null);
   const [researchingReviews, setResearchingReviews] = useState(false);
+  const [enrichingSpecs, setEnrichingSpecs] = useState(false);
 
   const [auditBody, setAuditBody] = useState("");
   const [auditResult, setAuditResult] = useState<ReviewAuthenticityAudit | null>(null);
@@ -227,6 +239,34 @@ export default function ProductDetailPage() {
     } finally {
       setResearchingReviews(false);
     }
+  };
+
+  const handleEnrichSpecs = async () => {
+    if (!selectedVariantId) return;
+    setEnrichingSpecs(true);
+    setActionMsg(null);
+    setActionErr(null);
+    try {
+      const res = await enrichVariantSpecs(selectedVariantId);
+      const refreshed = await getProductDetail(slug);
+      setProduct(refreshed.data);
+      setActionMsg(
+        res.data.added_specs > 0
+          ? `Added ${res.data.added_specs} verified specification(s) (${res.data.after_completeness_pct ?? 0}% complete).`
+          : "No additional verified specifications found from permitted free sources yet.",
+      );
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : "Could not enrich specifications right now.");
+    } finally {
+      setEnrichingSpecs(false);
+    }
+  };
+
+  const selectVariant = (vid: string) => {
+    setSelectedVariantId(vid);
+    const next = new URLSearchParams(sp.toString());
+    next.set("variant", vid);
+    router.replace(`/products/${encodeURIComponent(slug)}?${next.toString()}`, { scroll: false });
   };
 
   const handleWatchlist = async () => {
@@ -465,7 +505,7 @@ export default function ProductDetailPage() {
               <button
                 key={v.id}
                 type="button"
-                onClick={() => setSelectedVariantId(v.id)}
+                onClick={() => selectVariant(v.id)}
                 className={`rounded-xl border p-3.5 text-left transition-all ${
                   active
                     ? "border-[var(--accent)] bg-[var(--accent-soft)]"
@@ -587,9 +627,19 @@ export default function ProductDetailPage() {
       <section id="specifications" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">3. Complete specifications</h2>
-          <span className="text-xs text-[var(--text-muted)]">
-            {groupedSpecs.verifiedCount} verified / {groupedSpecs.all.length} total attribute(s)
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-[var(--text-muted)]">
+              {groupedSpecs.verifiedCount} verified / {groupedSpecs.all.length} total attribute(s)
+            </span>
+            <button
+              type="button"
+              disabled={enrichingSpecs || !selectedVariantId}
+              onClick={handleEnrichSpecs}
+              className="ie-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+            >
+              {enrichingSpecs ? "Enriching…" : "Enrich specs"}
+            </button>
+          </div>
         </div>
         {groupedSpecs.all.length === 0 ? (
           <UnverifiedSpecEmptyState topic="Detailed hardware" />

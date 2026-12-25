@@ -784,12 +784,14 @@ def build_default_open_world_adapters() -> dict[str, OpenWorldSourceAdapter]:
         AsusIndiaCatalogAdapter,
         NotebookcheckAdapter,
         PrimeABGBIndiaAdapter,
+        VishalPeripheralsIndiaAdapter,
     )
 
     return {
         "notebookcheck_catalog": NotebookcheckAdapter(),
         "asus_india_catalog": AsusIndiaCatalogAdapter(),
         "primeabgb_in": PrimeABGBIndiaAdapter(),
+        "vishal_peripherals_in": VishalPeripheralsIndiaAdapter(),
         "open_icecat": OpenIcecatAdapter(),
         "wikidata_catalog": WikidataProductAdapter(),
         "manufacturer_sitemap": SitemapDiscoveryAdapter(),

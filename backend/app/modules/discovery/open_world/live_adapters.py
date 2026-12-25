@@ -207,6 +207,13 @@ def extract_family_identity(title: str, brand: str | None = None) -> tuple[str |
         (r"(?:hp\s+)?victus\s+16", "HP Victus 16"),
         (r"(?:hp\s+)?omnibook\s+x\s+14", "HP OmniBook X 14"),
         (r"(?:hp\s+)?spectre\s+x360", "HP Spectre x360"),
+        (r"(?:hp\s+)?envy\s+x360", "HP Envy x360"),
+        (r"(?:hp\s+)?envy\s+16", "HP Envy 16"),
+        (r"(?:hp\s+)?envy\s+14", "HP Envy 14"),
+        (r"(?:hp\s+)?elitebook\s+840", "HP EliteBook 840"),
+        (r"(?:hp\s+)?elitebook\s+860", "HP EliteBook 860"),
+        (r"(?:hp\s+)?zbook\s+fury", "HP ZBook Fury"),
+        (r"(?:hp\s+)?zbook\s+studio", "HP ZBook Studio"),
         (r"(?:hp\s+)?probook\s+450", "HP ProBook 450"),
         (r"(?:hp\s+)?probook\s+440", "HP ProBook 440"),
         (r"(?:hp\s+)?pavilion\s+plus\s+14", "HP Pavilion Plus 14"),
@@ -215,9 +222,14 @@ def extract_family_identity(title: str, brand: str | None = None) -> tuple[str |
         (r"(?:dell\s+)?xps\s+14", "Dell XPS 14"),
         (r"(?:dell\s+)?xps\s+16", "Dell XPS 16"),
         (r"(?:dell\s+)?inspiron\s+14", "Dell Inspiron 14"),
+        (r"(?:dell\s+)?inspiron\s+15", "Dell Inspiron 15"),
         (r"(?:dell\s+)?inspiron\s+16", "Dell Inspiron 16"),
         (r"(?:dell\s+)?latitude\s+5440", "Dell Latitude 5440"),
         (r"(?:dell\s+)?latitude\s+5450", "Dell Latitude 5450"),
+        (r"(?:dell\s+)?latitude\s+7450", "Dell Latitude 7450"),
+        (r"(?:dell\s+)?alienware\s+m16", "Dell Alienware m16"),
+        (r"(?:dell\s+)?alienware\s+x16", "Dell Alienware x16"),
+        (r"(?:dell\s+)?precision\s+5690", "Dell Precision 5690"),
         (r"(?:dell\s+)?g16", "Dell G16"),
         (r"(?:dell\s+)?g15", "Dell G15"),
         (r"(?:acer\s+)?predator\s+helios\s+neo\s+16", "Acer Predator Helios Neo 16"),
@@ -227,16 +239,38 @@ def extract_family_identity(title: str, brand: str | None = None) -> tuple[str |
         (r"(?:acer\s+)?swift\s+go\s+14", "Acer Swift Go 14"),
         (r"(?:acer\s+)?swift\s+x\s+14", "Acer Swift X 14"),
         (r"(?:acer\s+)?aspire\s+5", "Acer Aspire 5"),
+        (r"(?:acer\s+)?travelmate\s+p4", "Acer TravelMate P4"),
+        (r"(?:acer\s+)?travelmate\s+p6", "Acer TravelMate P6"),
         (r"(?:msi\s+)?stealth\s+16", "MSI Stealth 16"),
+        (r"(?:msi\s+)?stealth\s+14", "MSI Stealth 14"),
         (r"(?:msi\s+)?katana\s+15", "MSI Katana 15"),
+        (r"(?:msi\s+)?cyborg\s+15", "MSI Cyborg 15"),
+        (r"(?:msi\s+)?pulse\s+16", "MSI Pulse 16"),
+        (r"(?:msi\s+)?raider\s+ge78", "MSI Raider GE78"),
+        (r"(?:msi\s+)?raider\s+18", "MSI Raider 18"),
+        (r"(?:msi\s+)?titan\s+18", "MSI Titan 18"),
+        (r"(?:msi\s+)?prestige\s+16", "MSI Prestige 16"),
+        (r"(?:msi\s+)?prestige\s+14", "MSI Prestige 14"),
+        (r"(?:msi\s+)?modern\s+14", "MSI Modern 14"),
+        (r"(?:msi\s+)?thin\s+15", "MSI Thin 15"),
         (r"(?:apple\s+)?macbook\s+pro\s+14", "Apple MacBook Pro 14"),
         (r"(?:apple\s+)?macbook\s+pro\s+16", "Apple MacBook Pro 16"),
         (r"(?:apple\s+)?macbook\s+air\s+13", "Apple MacBook Air 13"),
         (r"(?:apple\s+)?macbook\s+air\s+15", "Apple MacBook Air 15"),
+        (r"(?:samsung\s+)?galaxy\s+book5\s+pro", "Samsung Galaxy Book5 Pro"),
         (r"(?:samsung\s+)?galaxy\s+book4\s+pro", "Samsung Galaxy Book4 Pro"),
         (r"(?:samsung\s+)?galaxy\s+book4\s+ultra", "Samsung Galaxy Book4 Ultra"),
+        (r"(?:samsung\s+)?galaxy\s+book4\s+360", "Samsung Galaxy Book4 360"),
+        (r"(?:samsung\s+)?galaxy\s+book4", "Samsung Galaxy Book4"),
+        (r"(?:lg\s+)?gram\s+pro\s+16", "LG Gram Pro 16"),
+        (r"(?:lg\s+)?gram\s+14", "LG Gram 14"),
+        (r"(?:lg\s+)?gram\s+15", "LG Gram 15"),
         (r"(?:lg\s+)?gram\s+16", "LG Gram 16"),
         (r"(?:lg\s+)?gram\s+17", "LG Gram 17"),
+        (r"(?:microsoft\s+)?surface\s+laptop\s+studio\s+2", "Microsoft Surface Laptop Studio 2"),
+        (r"(?:microsoft\s+)?surface\s+laptop\s+7", "Microsoft Surface Laptop 7"),
+        (r"(?:microsoft\s+)?surface\s+laptop\s+6", "Microsoft Surface Laptop 6"),
+        (r"(?:microsoft\s+)?surface\s+pro\s+11", "Microsoft Surface Pro 11"),
         (r"(?:razer\s+)?blade\s+14", "Razer Blade 14"),
         (r"(?:razer\s+)?blade\s+16", "Razer Blade 16"),
     )
@@ -316,25 +350,82 @@ def _select_search_terms(intent: DiscoveryIntent, *, max_terms: int = 5) -> list
     terms: list[str] = []
 
     if is_budget_mid and ("coding" in uses or "programming" in feats):
-        terms.extend(["Lenovo IdeaPad", "HP Pavilion", "Acer Swift Go 14", "Dell Inspiron 14", "ASUS Vivobook"])
+        terms.extend(
+            ["Lenovo IdeaPad", "HP Pavilion", "Acer Swift Go 14", "Dell Inspiron 14", "ASUS Vivobook"]
+        )
         if "creator" in uses or "video_editing" in feats or "gaming" in uses:
             terms.extend(["Lenovo LOQ 15", "HP Victus 15", "Acer Nitro V 15", "ASUS TUF"])
     elif "ml_ai" in uses or "ai_ml" in feats or "cad_3d" in uses or "workstation" in uses:
-        terms.extend(["Lenovo Legion", "HP Omen 16", "Acer Predator Helios", "Dell G16", "ASUS ROG Strix"])
+        terms.extend(
+            [
+                "Lenovo Legion",
+                "HP Omen 16",
+                "MSI Stealth 16",
+                "Acer Predator Helios",
+                "Dell G16",
+                "ASUS ROG Strix",
+            ]
+        )
     elif "gaming" in uses or "gaming_graphics" in feats:
         if is_budget_mid:
-            terms.extend(["Lenovo LOQ 15", "HP Victus 15", "Acer Nitro V 15", "Dell G15", "ASUS TUF"])
+            terms.extend(
+                [
+                    "Lenovo LOQ 15",
+                    "HP Victus 15",
+                    "Acer Nitro V 15",
+                    "MSI Katana 15",
+                    "Dell G15",
+                    "ASUS TUF",
+                ]
+            )
         else:
-            terms.extend(["Lenovo Legion", "HP Omen 16", "Acer Predator Helios", "Dell G15", "ASUS Zephyrus G14"])
+            terms.extend(
+                [
+                    "Lenovo Legion",
+                    "HP Omen 16",
+                    "MSI Stealth 16",
+                    "Acer Predator Helios",
+                    "Dell Alienware",
+                    "ASUS Zephyrus G14",
+                ]
+            )
     elif "lightweight" in feats or "ultrabook" in uses or "good_display" in feats:
-        terms.extend(["Lenovo Yoga", "Dell XPS 14", "Acer Swift Go 14", "HP Pavilion Plus", "ASUS Zenbook OLED"])
+        terms.extend(
+            [
+                "LG Gram 16",
+                "Samsung Galaxy Book4 Pro",
+                "Apple MacBook Air 13",
+                "Microsoft Surface Laptop 7",
+                "Dell XPS 14",
+                "Lenovo Yoga Slim 7",
+                "ASUS Zenbook OLED",
+            ]
+        )
     elif "coding" in uses or "programming" in feats:
-        terms.extend(["Lenovo IdeaPad", "Dell Inspiron 14", "HP Pavilion", "Acer Swift Go 14", "ASUS Vivobook"])
+        terms.extend(
+            [
+                "Lenovo IdeaPad",
+                "Apple MacBook Air 13",
+                "Dell Inspiron 14",
+                "HP Envy 14",
+                "Acer Swift Go 14",
+                "ASUS Vivobook",
+            ]
+        )
     else:
         raw = intent.raw_query.strip()
         if raw and len(raw.split()) <= 3:
             terms.append(raw)
-        terms.extend(["Lenovo IdeaPad", "HP Pavilion", "Dell Inspiron 14", "Acer Swift Go 14", "ASUS Vivobook"])
+        terms.extend(
+            [
+                "Lenovo IdeaPad",
+                "HP Pavilion",
+                "Dell Inspiron 14",
+                "Acer Swift Go 14",
+                "ASUS Vivobook",
+                "MSI Prestige 14",
+            ]
+        )
     return list(dict.fromkeys(terms))[:max_terms]
 
 
@@ -445,23 +536,56 @@ class NotebookcheckAdapter:
                 spec_map[k_clean] = v_clean
 
         if "processor" in spec_map:
-            specs["cpu"] = spec_map["processor"].split(",")[0][:120].strip()
-            if m_c := re.search(r"(\d+c/\d+t)", spec_map["processor"], re.I):
+            p_raw = spec_map["processor"]
+            specs["cpu"] = p_raw.split(",")[0][:120].strip()
+            if m_c := re.search(r"(\d+c/\d+t)", p_raw, re.I):
                 specs["cpu_cores"] = m_c.group(1)
+            if m_clk := re.search(r"(\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*GHz|\d+(?:\.\d+)?\s*GHz)", p_raw, re.I):
+                specs["cpu_clock_ghz"] = m_clk.group(1)
         if "graphics adapter" in spec_map:
             g_raw = spec_map["graphics adapter"]
-            specs["gpu"] = g_raw.split("-")[0].split(",")[0][:120].strip()
+            g_first = g_raw.split("-")[0].split(",")[0][:120].strip()
+            specs["gpu"] = g_first
+            g_low = g_first.lower()
+            specs["gpu_type"] = (
+                "discrete"
+                if any(k in g_low for k in ("rtx", "gtx", "radeon rx", "arc a", "quadro", "ada"))
+                else "integrated"
+            )
             if m_vram := _VRAM_GB_RE.search(g_raw):
                 specs["vram_gb"] = f"{m_vram.group(1)} GB"
             if m_tgp := _TGP_W_RE.search(g_raw):
                 specs["gpu_tgp_w"] = f"{m_tgp.group(1)} W"
         if "memory" in spec_map:
-            if m_ram := re.search(r"(\d+\s*GB)", spec_map["memory"], re.I):
+            m_raw = spec_map["memory"]
+            m_low = m_raw.lower()
+            if m_ram := re.search(r"(\d+\s*GB)", m_raw, re.I):
                 specs["ram_gb"] = m_ram.group(1).upper()
-            if m_rt := re.search(r"(LPDDR5X?|DDR5|DDR4)", spec_map["memory"], re.I):
+            if m_rt := re.search(r"(LPDDR5X?|DDR5|DDR4)", m_raw, re.I):
                 specs["ram_type"] = m_rt.group(1).upper()
+            if m_spd := re.search(
+                r"(?:(?:LP)?DDR[45]X?[- ](\d{4})|(\d{4})\s*(?:MHz|MT/s))", m_raw, re.I
+            ):
+                spd_val = m_spd.group(1) or m_spd.group(2)
+                specs["ram_speed_mhz"] = f"{spd_val} MT/s"
+            if m_slots := re.search(r"(\d+)\s*(?:x\s*\d+\s*GB|SO-?DIMM|slots?)", m_raw, re.I):
+                specs["ram_slots"] = m_slots.group(0)[:40]
+            if "soldered" in m_low or "onboard" in m_low:
+                specs["upgradeable_ram"] = "No (soldered)"
+            elif "so-dimm" in m_low or "sodimm" in m_low or "slots" in m_low:
+                specs["upgradeable_ram"] = "Yes (SO-DIMM slots)"
+            if m_max := re.search(r"(?:max(?:imum)?|up\s+to)\s*(\d{2,3})\s*GB", m_raw, re.I):
+                specs["max_ram_gb"] = f"{m_max.group(1)} GB"
         if "storage" in spec_map:
-            specs["storage_gb"] = spec_map["storage"][:120]
+            st_raw = spec_map["storage"]
+            specs["storage_gb"] = st_raw[:120]
+            if m_if := (
+                re.search(r"(PCIe\s*(?:Gen\s*)?[345](?:\.\d)?)", st_raw, re.I)
+                or re.search(r"(NVMe|SATA)", st_raw, re.I)
+            ):
+                specs["storage_interface"] = m_if.group(1)
+            if m_ssl := re.search(r"(\d+\s*(?:x\s*)?M\.2[^,;)]*)", st_raw, re.I):
+                specs["storage_slots"] = m_ssl.group(1)[:60]
         if "display" in spec_map:
             d_raw = spec_map["display"]
             if m_in := re.search(r"(\d{2}(?:\.\d{1,2})?)\s*inch", d_raw, re.I):
@@ -472,6 +596,8 @@ class NotebookcheckAdapter:
                 specs["panel_type"] = m_panel.group(1).upper()
             if m_hz := _HZ_SPEC_RE.search(d_raw):
                 specs["refresh_hz"] = f"{m_hz.group(1)} Hz"
+            if m_gam := re.search(r"(\d{2,3}%\s*(?:DCI-P3|sRGB|AdobeRGB|NTSC))", d_raw, re.I):
+                specs["color_gamut"] = m_gam.group(1)
             if "hdr" in d_raw.lower():
                 specs["hdr"] = "Yes"
         if "weight" in spec_map:
@@ -479,18 +605,73 @@ class NotebookcheckAdapter:
                 specs["weight_kg"] = f"{m_w.group(1)} kg"
             if m_ch := _CHARGER_G_RE.search(spec_map["weight"]):
                 specs["charger_weight_g"] = f"{m_ch.group(1)} g"
-        if "battery" in spec_map and (m_b := _BATTERY_WH_RE.search(spec_map["battery"])):
-            specs["battery_wh"] = f"{m_b.group(1)} Wh"
+        if "battery" in spec_map:
+            b_raw = spec_map["battery"]
+            if m_b := _BATTERY_WH_RE.search(b_raw):
+                specs["battery_wh"] = f"{m_b.group(1)} Wh"
+            if m_chg := re.search(r"(\d{2,3})\s*W\b", b_raw, re.I):
+                specs["charging"] = f"{m_chg.group(1)} W"
         if "operating system" in spec_map:
             specs["os"] = spec_map["operating system"][:80]
         if "connections" in spec_map:
-            specs["ports"] = spec_map["connections"][:220]
+            conn_raw = spec_map["connections"]
+            specs["ports"] = conn_raw[:220]
+            if m_tb := re.search(r"(Thunderbolt\s*[345]|USB4[^,;]*)", conn_raw, re.I):
+                specs["thunderbolt_usb4"] = m_tb.group(1)[:60]
+            if m_hd := re.search(r"(HDMI\s*[\d\.a-zA-Z]*)", conn_raw, re.I):
+                specs["hdmi"] = m_hd.group(1)[:32]
+            if "rj-45" in conn_raw.lower() or "ethernet" in conn_raw.lower() or "lan" in conn_raw.lower():
+                specs["ethernet"] = "Yes (RJ-45 / LAN)"
         if "networking" in spec_map:
-            specs["wireless"] = spec_map["networking"][:140]
+            net_raw = spec_map["networking"]
+            specs["wireless"] = net_raw[:140]
+            if m_bt := re.search(r"(Bluetooth\s*[\d\.]+)", net_raw, re.I):
+                specs["bluetooth"] = m_bt.group(1)
         if "camera" in spec_map:
             specs["webcam"] = spec_map["camera"][:100]
         if "size" in spec_map:
             specs["dimensions"] = spec_map["size"][:120]
+        if "sound" in spec_map or "speakers" in spec_map:
+            specs["speakers"] = (spec_map.get("sound") or spec_map.get("speakers") or "")[:120]
+        if "keyboard" in spec_map:
+            specs["keyboard"] = spec_map["keyboard"][:120]
+        if "warranty" in spec_map:
+            specs["warranty"] = spec_map["warranty"][:100]
+        if "case" in spec_map or "additional features" in spec_map:
+            extra_case = spec_map.get("case") or spec_map.get("additional features") or ""
+            if any(m in extra_case.lower() for m in ("aluminum", "aluminium", "magnesium", "carbon", "plastic")):
+                specs["chassis_material"] = extra_case[:100]
+
+        # Extract measured lab values directly from Notebookcheck HTML when present (never fabricated!)
+        plain_page = _strip_html(page_html)
+        if "brightness_nits" not in specs and (
+            m_br := re.search(
+                r"(?:average|brightness)[^.]{0,35}?(\d{3}(?:\.\d+)?)\s*(?:cd/m|nits)", plain_page, re.I
+            )
+        ):
+            val_nits = float(m_br.group(1))
+            if 150 <= val_nits <= 1800:
+                specs["brightness_nits"] = f"{val_nits:.0f} nits"
+        if "color_accuracy_delta_e" not in specs and (
+            m_de := re.search(r"DeltaE[^0-9]{0,12}(\d\.\d{1,2})", plain_page, re.I)
+        ):
+            specs["color_accuracy_delta_e"] = f"{m_de.group(1)}"
+        if "response_time_ms" not in specs and (
+            m_rt_ms := re.search(r"response time[^0-9]{0,25}(\d+(?:\.\d+)?)\s*ms", plain_page, re.I)
+        ):
+            specs["response_time_ms"] = f"{m_rt_ms.group(1)} ms"
+        if "battery_runtime_wifi_h" not in specs and (
+            m_wifi := re.search(r"WLAN[^0-9]{0,25}(\d{1,2})\s*h\s*(\d{1,2})\s*min", plain_page, re.I)
+        ):
+            hrs = int(m_wifi.group(1)) + int(m_wifi.group(2)) / 60.0
+            if 1.0 <= hrs <= 30.0:
+                specs["battery_runtime_wifi_h"] = f"{hrs:.1f} h"
+        if "cooling_fan_noise_db" not in specs and (
+            m_db := re.search(r"(?:load maximum|under load)[^0-9]{0,30}(\d{2}(?:\.\d)?)\s*dB", plain_page, re.I)
+        ):
+            db_v = float(m_db.group(1))
+            if 25.0 <= db_v <= 68.0:
+                specs["cooling_fan_noise_db"] = f"{db_v:.1f} dB(A)"
 
         # Backfill missing keys from description text (e.g. brightness nits, storage)
         desc_specs = _extract_specs_from_text(desc_raw)
@@ -613,6 +794,36 @@ class NotebookcheckAdapter:
                     "value_numeric": mn.group(1),
                     "unit": "nits",
                     "test_methodology": "Notebookcheck display characterization.",
+                    "is_independently_measured": True,
+                    "source_name": "Notebookcheck",
+                    "source_url": source_url,
+                }
+            )
+        if "battery_runtime_wifi_h" in specs and (
+            mbw := re.search(r"(\d+(?:\.\d+)?)", specs["battery_runtime_wifi_h"])
+        ):
+            benchmarks.append(
+                {
+                    "category": "battery",
+                    "metric_name": "Wi-Fi Web Surfing Battery Runtime",
+                    "value_numeric": mbw.group(1),
+                    "unit": "hours",
+                    "test_methodology": "Notebookcheck standardized WLAN web surfing test at ~150 nits.",
+                    "is_independently_measured": True,
+                    "source_name": "Notebookcheck",
+                    "source_url": source_url,
+                }
+            )
+        if "cooling_fan_noise_db" in specs and (
+            mfn := re.search(r"(\d+(?:\.\d+)?)", specs["cooling_fan_noise_db"])
+        ):
+            benchmarks.append(
+                {
+                    "category": "noise",
+                    "metric_name": "Fan Noise Under Load",
+                    "value_numeric": mfn.group(1),
+                    "unit": "dB(A)",
+                    "test_methodology": "Notebookcheck acoustic measurement under sustained load.",
                     "is_independently_measured": True,
                     "source_name": "Notebookcheck",
                     "source_url": source_url,
@@ -1047,5 +1258,158 @@ class PrimeABGBIndiaAdapter:
             discovered_urls=list(seen_urls),
             failure_classification="source_unavailable" if (last_err and not cands) else None,
             reason=None if cands else (last_err or "No matching PrimeABGB INR laptop offers found."),
+            latency_ms=elapsed,
+        )
+
+
+class VishalPeripheralsIndiaAdapter:
+    """Permitted Indian laptop pricing via Vishal Peripherals public Shopify JSON feed.
+
+    robots.txt explicitly allows `/` and `/collections/...` (only /admin, /cart/, /checkout disallowed).
+    """
+
+    source_key = "vishal_peripherals_in"
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: DnsResolver | None = None,
+        max_items: int = 30,
+    ) -> None:
+        self._transport = transport
+        self._resolver = resolver
+        self._max_items = max_items
+
+    def _client(self) -> SafeHttpClient:
+        return SafeHttpClient(
+            provider_key=self.source_key,
+            allowed_hosts=("www.vishalperipherals.com",),
+            read_timeout=10.0,
+            max_bytes=2_621_440,
+            max_retries=1,
+            transport=self._transport,
+            resolver=self._resolver,
+        )
+
+    @staticmethod
+    def parse_shopify_product(item: dict[str, Any]) -> DiscoveredCandidatePayload | None:
+        raw_title = _strip_html(str(item.get("title") or ""))
+        handle = str(item.get("handle") or "").strip()
+        if not raw_title or not handle or not _is_laptop_title(raw_title):
+            return None
+        title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
+        vendor = sanitize_text(str(item.get("vendor") or ""), max_len=80) or None
+        brand = _detect_brand(title, vendor)
+        fam_slug, fam_name, gen_year = extract_family_identity(title, brand)
+
+        body_plain = _strip_html(str(item.get("body_html") or ""))
+        specs = _extract_specs_from_text(f"{title} {body_plain}")
+        if m_war := re.search(r"\b(\d\s*YEARS?\s*WARRANTY)\b", title, re.I):
+            specs.setdefault("warranty", m_war.group(1).title())
+
+        variants = item.get("variants") or []
+        v0 = variants[0] if (variants and isinstance(variants[0], dict)) else {}
+        sku_raw = sanitize_text(str(v0.get("sku") or ""), max_len=120) or None
+        m_code = _MODEL_CODE_RE.search(title)
+        model_number = m_code.group(1).upper() if m_code else sku_raw
+
+        source_url = f"https://www.vishalperipherals.com/products/{handle}"
+        offer: ExtractedOffer | None = None
+        raw_price = str(v0.get("price") or "").replace(",", "").strip()
+        if raw_price:
+            try:
+                p_dec = Decimal(raw_price)
+                if p_dec > 0:
+                    offer = ExtractedOffer(
+                        seller_url=source_url,
+                        selling_price=p_dec.quantize(Decimal("0.01")),
+                        currency="INR",
+                        availability="in_stock" if v0.get("available") else "out_of_stock",
+                        is_family_level_price=False,
+                    )
+            except InvalidOperation:
+                pass
+
+        images = item.get("images") or []
+        img_url = (
+            str(images[0]["src"])
+            if images and isinstance(images[0], dict) and str(images[0].get("src") or "").startswith("https://")
+            else None
+        )
+
+        return DiscoveredCandidatePayload(
+            source_key="vishal_peripherals_in",
+            source_url=source_url,
+            title=title,
+            brand=brand,
+            category_slug="laptops-workstations",
+            model_number=model_number,
+            sku=sku_raw or model_number,
+            region_code="IN",
+            specifications=specs,
+            raw_evidence={"shopify_id": item.get("id"), "family_name": fam_name},
+            evidence_type="authorized_retailer",
+            extractor_used="json_api",
+            source_type="official_api",
+            extraction_confidence=Decimal("0.880"),
+            offer=offer,
+            seller_name="Vishal Peripherals India",
+            seller_domain="www.vishalperipherals.com",
+            family_slug=fam_slug,
+            family_name=fam_name,
+            generation_year=gen_year,
+            image_url=img_url,
+            identity_status="verified" if model_number else "uncertain",
+        )
+
+    async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
+        _ = source
+        start = time.monotonic()
+        client = self._client()
+        cands: list[DiscoveredCandidatePayload] = []
+        seen_urls: set[str] = set()
+        last_err: str | None = None
+
+        q_brand = (intent.brand or "").lower()
+        q_fam = (intent.product_family or "").lower()
+        try:
+            resp = await client.request(
+                "GET",
+                "https://www.vishalperipherals.com/collections/laptops/products.json",
+                params={"limit": str(min(50, self._max_items * 2))},
+                headers={"User-Agent": settings.discovery_bot_user_agent},
+                allowed_content_types=("application/json",),
+                allow_404=True,
+            )
+            if resp.status_code == 200:
+                rows = json.loads(resp.body.decode("utf-8", errors="replace")).get("products") or []
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    c = self.parse_shopify_product(row)
+                    if c is None or c.source_url in seen_urls:
+                        continue
+                    if q_fam and q_fam not in c.title.lower() and (c.family_name or "").lower() != q_fam:
+                        continue
+                    if q_brand and (c.brand or "").lower() != q_brand:
+                        continue
+                    seen_urls.add(c.source_url)
+                    cands.append(c)
+                    if len(cands) >= self._max_items:
+                        break
+        except SafeHttpError as exc:
+            last_err = str(exc)
+        except Exception as exc:
+            last_err = type(exc).__name__
+
+        elapsed = int((time.monotonic() - start) * 1000)
+        return SourceDiscoveryBatch(
+            source_key=self.source_key,
+            status="succeeded" if cands else ("source_unavailable" if last_err else "no_product_exists"),
+            candidates=cands,
+            discovered_urls=list(seen_urls),
+            failure_classification="source_unavailable" if (last_err and not cands) else None,
+            reason=None if cands else (last_err or "No matching Vishal Peripherals INR laptop offers found."),
             latency_ms=elapsed,
         )

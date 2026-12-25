@@ -55,7 +55,7 @@ _TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     ),
     "customer_support": (
         "warranty", "support", "service center", "rma", "repair",
-        "replacement", "customer service",
+        "replacement", "customer service", "speakers", "speaker", "webcam", "camera", "ports", "thunderbolt",
     ),
 }
 
@@ -124,6 +124,50 @@ def assign_dedup_clusters(texts: list[str], *, threshold: float = 0.72) -> list[
     return out_hashes
 
 
+def classify_config_match_detailed(
+    review_text: str,
+    *,
+    family_name: str | None = None,
+    model_number: str | None,
+    sku: str | None,
+    gpu: str | None,
+    generation_year: int | None,
+) -> str:
+    """Return 4-tier match: `exact_configuration` | `closely_related` | `family_level` | `unresolved`."""
+    low = review_text.lower()
+    if model_number and len(model_number) >= 5 and model_number.lower() in low:
+        return "exact_configuration"
+    if sku and len(sku) >= 6 and sku.lower() in low:
+        return "exact_configuration"
+
+    # Explicit conflicting GPU guard (e.g., target RTX 5070 vs review covering RTX 4060)
+    rev_gpus = {m.replace(" ", "") for m in re.findall(r"rtx\s*\d{4}(?:\s*ti)?", low)}
+    if gpu:
+        t_gpu_m = re.search(r"rtx\s*\d{4}(?:\s*ti)?", gpu.lower())
+        if t_gpu_m:
+            t_gpu = t_gpu_m.group(0).replace(" ", "")
+            if rev_gpus and t_gpu not in rev_gpus:
+                return "family_level"
+            if t_gpu in rev_gpus:
+                if not generation_year or str(generation_year) in low:
+                    return "exact_configuration"
+                return "closely_related"
+
+    if (
+        generation_year
+        and str(generation_year) in low
+        and (not family_name or any(tok in low for tok in family_name.lower().split() if len(tok) >= 3))
+    ):
+        return "closely_related"
+
+    if family_name:
+        fam_tokens = [tok for tok in re.findall(r"[a-z0-9]+", family_name.lower()) if len(tok) >= 3]
+        if fam_tokens and sum(1 for tok in fam_tokens if tok in low) >= min(2, len(fam_tokens)):
+            return "family_level"
+        return "unresolved"
+    return "family_level"
+
+
 def classify_config_match(
     review_text: str,
     *,
@@ -132,28 +176,16 @@ def classify_config_match(
     gpu: str | None,
     generation_year: int | None,
 ) -> str:
-    """Classify review as `exact_configuration` vs `family_level`.
-
-    Never labels a review mentioning a *different* RTX GPU (e.g., RTX 4060 review on an
-    RTX 5070 variant) as `exact_configuration`.
-    """
-    low = review_text.lower()
-    if model_number and len(model_number) >= 5 and model_number.lower() in low:
-        return "exact_configuration"
-    if sku and len(sku) >= 6 and sku.lower() in low:
-        return "exact_configuration"
-
-    # Explicit conflicting GPU guard (e.g. target 5070 vs review talking about 4060)
-    rev_gpus = {m.replace(" ", "") for m in re.findall(r"rtx\s*\d{4}(?:\s*ti)?", low)}
-    if gpu:
-        t_gpu_m = re.search(r"rtx\s*\d{4}(?:\s*ti)?", gpu.lower())
-        if t_gpu_m:
-            t_gpu = t_gpu_m.group(0).replace(" ", "")
-            if rev_gpus and t_gpu not in rev_gpus:
-                return "family_level"
-            if t_gpu in rev_gpus and (not generation_year or str(generation_year) in low):
-                return "exact_configuration"
-    return "family_level"
+    """DB-constraint-safe 2-tier match: `exact_configuration` vs `family_level`."""
+    detail = classify_config_match_detailed(
+        review_text,
+        family_name=None,
+        model_number=model_number,
+        sku=sku,
+        gpu=gpu,
+        generation_year=generation_year,
+    )
+    return "exact_configuration" if detail == "exact_configuration" else "family_level"
 
 
 def score_clause_polarity(clause: str) -> str:

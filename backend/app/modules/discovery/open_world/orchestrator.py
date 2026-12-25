@@ -500,6 +500,9 @@ def select_sources_for_intent(
                 )
             continue
 
+        if not src.supports_product_info and not src.supports_offers:
+            # Review/community-only sources run in the Review Research Pipeline, not product discovery
+            continue
         adapter = adapters.get(src.source_key)
         if adapter is None:
             adapter = RestrictedSourceStubAdapter(
@@ -809,6 +812,16 @@ async def run_discovery_search(
         else []
     )
     new_cards = await _hydrate_variant_cards(db, list(new_variants))
+
+    # Best-effort background enrichment for newly discovered sparse variants (never blocks search!)
+    for nc in new_cards:
+        if len(nc.get("specifications") or []) < 5:
+            try:
+                from app.modules.discovery.open_world.tasks import enrich_variant_research_task
+
+                enrich_variant_research_task.delay(str(nc["variant_id"]))
+            except Exception:
+                pass
 
     # Populate bounded query cache (negative cache shorter when 0 discovered)
     try:

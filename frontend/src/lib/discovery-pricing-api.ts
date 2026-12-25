@@ -1199,3 +1199,95 @@ export async function auditReviewText(payload: {
     body: payload,
   });
 }
+
+export interface CompareFullCell {
+  variant_id: string;
+  value: string;
+  state: "verified" | "partially_verified" | "family_level" | "unverified" | "unavailable" | "conflicting";
+}
+
+export interface CompareFullRow {
+  attr_key: string;
+  label: string;
+  has_difference: boolean;
+  cells: CompareFullCell[];
+}
+
+export interface CompareFullHeader {
+  variant_id: string;
+  slug: string;
+  product_title: string;
+  variant_label: string;
+  brand_name: string | null;
+  generation_year: number | null;
+  model_number: string | null;
+  has_spec_conflict: boolean;
+  match_score: number;
+  evidence_confidence: "high" | "medium" | "low";
+  spec_completeness_pct: number;
+  critical_missing: string[];
+  hard_constraints_status: string;
+  price_inr: string | null;
+  price_state: string;
+  seller_url: string | null;
+  review_coverage_state: string | null;
+  category_counts: Record<string, number> | null;
+  recurring_strengths: string[];
+  recurring_complaints: string[];
+  conflicting_findings: Array<{ topic: string; positive_count: number; negative_count: number; note: string }>;
+}
+
+export interface CompareFullVerdict {
+  status: "evidence_backed" | "insufficient_evidence";
+  summary: string;
+  recommended_variant_id: string | null;
+  recommended_title: string | null;
+  why_recommended: string[];
+  other_strengths: Record<string, string[]>;
+  uncertainties: string[];
+  missing_fields_that_could_change_verdict: string[];
+}
+
+export interface CompareFullResponse {
+  workload: string;
+  budget_cap_inr: string | null;
+  headers: CompareFullHeader[];
+  sections: Array<{ section: string; rows: CompareFullRow[] }>;
+  verdict: CompareFullVerdict;
+  research_triggered: Record<string, unknown>;
+}
+
+export async function compareVariantsFull(payload: {
+  variant_ids: string[];
+  workload?: string;
+  budget_cap_inr?: string | null;
+  auto_research?: boolean;
+  diff_only?: boolean;
+}): Promise<Envelope<CompareFullResponse>> {
+  return requestJson("/api/v1/variants/compare-full", {
+    method: "POST",
+    body: {
+      variant_ids: payload.variant_ids,
+      workload: payload.workload ?? "all_round",
+      budget_cap_inr: payload.budget_cap_inr || null,
+      auto_research: payload.auto_research ?? true,
+      diff_only: payload.diff_only ?? false,
+    },
+  });
+}
+
+export async function enrichVariantSpecs(
+  variantId: string,
+  force = false,
+): Promise<Envelope<{
+  status: string;
+  added_specs: number;
+  benchmarks_added?: number;
+  conflicts: number;
+  before_completeness_pct?: number;
+  after_completeness_pct?: number;
+}>> {
+  return requestJson(`/api/v1/specs/variants/${encodeURIComponent(variantId)}/enrich?force=${force}`, {
+    method: "POST",
+  });
+}

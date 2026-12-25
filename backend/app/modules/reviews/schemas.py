@@ -137,11 +137,20 @@ class BrandReliabilityDTO(BaseModel):
 class VariantReviewsSummaryDTO(BaseModel):
     variant_id: uuid.UUID
     research_status: Literal["researched", "not_yet_researched"] = "not_yet_researched"
+    coverage_state: Literal[
+        "extracted_exact", "extracted_family_only", "no_reviews_found", "unresolved_identity"
+    ] = "no_reviews_found"
     review_count: int
     total_reviews_collected: int = 0
     deduplicated_review_count: int = 0
     exact_config_review_count: int = 0
     family_level_review_count: int = 0
+    category_counts: dict[str, int] = Field(default_factory=dict)
+    match_level_counts: dict[str, int] = Field(default_factory=dict)
+    source_names: list[str] = Field(default_factory=list)
+    recurring_strengths: list[str] = Field(default_factory=list)
+    recurring_complaints: list[str] = Field(default_factory=list)
+    conflicting_findings: list[dict[str, Any]] = Field(default_factory=list)
     student_experience_count: int
     endorsement_counts: dict[str, int]
     authenticity_distribution: dict[str, int]

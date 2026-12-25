@@ -3,24 +3,40 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { DemoDataBanner } from "@/components/demo-data-banner";
 import { EmptyState } from "@/components/empty-state";
-import {
-  PriceFreshnessBadge,
-  PricingDisclosureNote,
-} from "@/components/pricing/price-freshness-badge";
 import { StatusBadge } from "@/components/status-badge";
 import {
-  compareVariantOffers,
-  compareVariantSpecs,
-  getVariantReviews,
+  compareVariantsFull,
   searchProducts,
-  type CompareSpecsResponse,
-  type ComparisonResponse,
+  type CompareFullResponse,
   type ProductSearchCard,
-  type VariantReviewsSummary,
 } from "@/lib/discovery-pricing-api";
 import { formatINR } from "@/lib/format";
+
+const WORKLOAD_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: "all_round", label: "All-round CSE" },
+  { key: "programming", label: "Programming" },
+  { key: "ai_ml", label: "AI / ML" },
+  { key: "gaming", label: "Gaming" },
+  { key: "video_editing", label: "Video Editing" },
+  { key: "lightweight_display", label: "Lightweight & Display" },
+  { key: "simulations", label: "Simulations / CAD" },
+];
+
+function stateTone(state: string): "ok" | "warn" | "neutral" {
+  if (state === "verified") return "ok";
+  if (state === "conflicting" || state === "partially_verified" || state === "family_level") return "warn";
+  return "neutral";
+}
+
+function stateLabel(state: string): string {
+  if (state === "verified") return "Verified";
+  if (state === "partially_verified") return "Claimed";
+  if (state === "family_level") return "Family-level";
+  if (state === "conflicting") return "Conflicting";
+  if (state === "unverified") return "Unverified";
+  return "Unavailable";
+}
 
 function CompareInner() {
   const router = useRouter();
@@ -32,6 +48,7 @@ function CompareInner() {
     .slice(0, 4);
 
   const [selectedIds, setSelectedIds] = useState<string[]>(initialIds);
+  const [workload, setWorkload] = useState<string>(searchParams.get("workload") ?? "all_round");
   const [diffOnly, setDiffOnly] = useState(false);
   const [budgetCapInr, setBudgetCapInr] = useState("");
 
@@ -39,16 +56,18 @@ function CompareInner() {
   const [searchResults, setSearchResults] = useState<ProductSearchCard[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
 
-  const [specComparison, setSpecComparison] = useState<CompareSpecsResponse | null>(null);
-  const [offerMap, setOfferMap] = useState<Record<string, ComparisonResponse>>({});
-  const [reviewMap, setReviewMap] = useState<Record<string, VariantReviewsSummary>>({});
+  const [comparison, setComparison] = useState<CompareFullResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [researching, setResearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const syncUrl = useCallback(
-    (ids: string[]) => {
-      const url = ids.length > 0 ? `/compare?ids=${encodeURIComponent(ids.join(","))}` : "/compare";
-      router.replace(url, { scroll: false });
+    (ids: string[], nextWorkload: string) => {
+      const sp = new URLSearchParams();
+      if (ids.length > 0) sp.set("ids", ids.join(","));
+      if (nextWorkload !== "all_round") sp.set("workload", nextWorkload);
+      const qs = sp.toString();
+      router.replace(qs ? `/compare?${qs}` : "/compare", { scroll: false });
     },
     [router],
   );
@@ -57,13 +76,13 @@ function CompareInner() {
     if (!variantId || selectedIds.includes(variantId) || selectedIds.length >= 4) return;
     const next = [...selectedIds, variantId];
     setSelectedIds(next);
-    syncUrl(next);
+    syncUrl(next, workload);
   };
 
   const removeVariant = (variantId: string) => {
     const next = selectedIds.filter((id) => id !== variantId);
     setSelectedIds(next);
-    syncUrl(next);
+    syncUrl(next, workload);
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -79,112 +98,103 @@ function CompareInner() {
     }
   };
 
-  useEffect(() => {
-    if (selectedIds.length === 0) {
-      setSpecComparison(null);
-      setOfferMap({});
-      setReviewMap({});
-      setError(null);
-      return;
-    }
-
-    let cancelled = false;
-    const load = async () => {
-      setLoading(true);
+  const runComparison = useCallback(
+    async (autoResearch: boolean) => {
+      if (selectedIds.length < 2) {
+        setComparison(null);
+        return;
+      }
+      if (autoResearch) setResearching(true);
+      else setLoading(true);
       setError(null);
       try {
-        if (selectedIds.length >= 2) {
-          const specRes = await compareVariantSpecs(selectedIds, diffOnly);
-          if (!cancelled) setSpecComparison(specRes.data);
-        } else {
-          if (!cancelled) setSpecComparison(null);
-        }
-
-        const offerEntries = await Promise.allSettled(
-          selectedIds.map(async (id) => {
-            const res = await compareVariantOffers(id, {
-              budgetCapInr: budgetCapInr.trim() || undefined,
-            });
-            return [id, res.data] as const;
-          }),
-        );
-        const reviewEntries = await Promise.allSettled(
-          selectedIds.map(async (id) => {
-            const res = await getVariantReviews(id);
-            return [id, res.data] as const;
-          }),
-        );
-
-        if (!cancelled) {
-          const nextOffers: Record<string, ComparisonResponse> = {};
-          for (const e of offerEntries) {
-            if (e.status === "fulfilled") nextOffers[e.value[0]] = e.value[1];
-          }
-          const nextReviews: Record<string, VariantReviewsSummary> = {};
-          for (const e of reviewEntries) {
-            if (e.status === "fulfilled") nextReviews[e.value[0]] = e.value[1];
-          }
-          setOfferMap(nextOffers);
-          setReviewMap(nextReviews);
-        }
+        const res = await compareVariantsFull({
+          variant_ids: selectedIds,
+          workload,
+          budget_cap_inr: budgetCapInr.trim() || null,
+          auto_research: autoResearch,
+          diff_only: diffOnly,
+        });
+        setComparison(res.data);
       } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Could not load product comparison.");
-        }
+        setError(err instanceof Error ? err.message : "Could not load product comparison.");
       } finally {
-        if (!cancelled) setLoading(false);
+        setLoading(false);
+        setResearching(false);
       }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedIds, diffOnly, budgetCapInr]);
+    },
+    [selectedIds, workload, budgetCapInr, diffOnly],
+  );
+
+  useEffect(() => {
+    void runComparison(false);
+  }, [runComparison]);
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-[#e6ecf5]">
-          Side-by-Side Product Comparison
-        </h1>
-        <p className="text-sm text-[#98a4b8]">
-          Compare 2 to 4 exact product variants across verified specifications, seller pricing,
-          freshness, ranking rationale, and student durability evidence. Missing fields stay blank.
-        </p>
+    <main id="main-content" className="mx-auto max-w-7xl space-y-6 px-5 py-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Side-by-Side Product Comparison
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Compare 2 to 4 exact configurations across verified specs, benchmarks, reviews, and real
+            seller pricing. Missing fields stay explicitly unavailable — never treated as inferior.
+          </p>
+        </div>
+        {selectedIds.length >= 2 && (
+          <button
+            type="button"
+            disabled={researching || loading}
+            onClick={() => void runComparison(true)}
+            className="ie-btn-secondary rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
+          >
+            {researching ? "Researching missing data…" : "Research missing specs & reviews"}
+          </button>
+        )}
       </div>
 
-      <PricingDisclosureNote demo />
-
-      <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-4">
-        <form onSubmit={handleSearch} className="flex flex-col gap-3 sm:flex-row">
+      {/* Selection & Controls */}
+      <section className="ie-surface space-y-4 rounded-2xl p-4">
+        <form onSubmit={handleSearch} className="flex flex-col gap-2.5 sm:flex-row">
           <input
             type="text"
             aria-label="Search products to compare"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search products to add (e.g., Casio, Fluke, Mitutoyo, laptop)…"
-            className="flex-1 rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-2 text-sm text-[#e6ecf5] placeholder-[#98a4b8]/60 focus:border-[#38bdf8] focus:outline-none"
+            placeholder="Search products to add (e.g., Lenovo LOQ, HP Victus, Dell XPS, MSI Katana)…"
+            className="ie-input flex-1 rounded-xl px-3.5 py-2 text-sm"
           />
           <button
             type="submit"
             disabled={searchLoading || selectedIds.length >= 4}
-            className="rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-semibold text-[#0b0e14] disabled:opacity-50"
+            className="ie-btn-primary rounded-xl px-5 py-2 text-xs font-semibold disabled:opacity-50"
           >
             {searchLoading ? "Searching…" : "Find Variants"}
           </button>
         </form>
 
-        <div className="flex flex-wrap items-center gap-4 text-xs text-[#98a4b8]">
+        <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
           <span>
-            Selected: <strong className="font-mono text-[#e6ecf5]">{selectedIds.length}/4</strong>
+            Selected: <strong className="font-mono text-[var(--text-primary)]">{selectedIds.length}/4</strong>
           </span>
-          <label className="inline-flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={diffOnly}
-              onChange={(e) => setDiffOnly(e.target.checked)}
-            />
-            Show differences only
+          <label className="inline-flex items-center gap-2">
+            <span>Workload</span>
+            <select
+              aria-label="Comparison workload"
+              value={workload}
+              onChange={(e) => {
+                setWorkload(e.target.value);
+                syncUrl(selectedIds, e.target.value);
+              }}
+              className="ie-input rounded-lg px-2.5 py-1 text-xs"
+            >
+              {WORKLOAD_OPTIONS.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </label>
           <input
             type="number"
@@ -193,16 +203,24 @@ function CompareInner() {
             value={budgetCapInr}
             onChange={(e) => setBudgetCapInr(e.target.value)}
             placeholder="Budget cap (INR)"
-            className="w-40 rounded-md border border-[#232b3b] bg-[#0b0e14] px-2.5 py-1 text-xs text-[#e6ecf5]"
+            className="ie-input w-40 rounded-lg px-2.5 py-1 text-xs"
           />
+          <label className="inline-flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={diffOnly}
+              onChange={(e) => setDiffOnly(e.target.checked)}
+            />
+            Show differences only
+          </label>
           {selectedIds.length > 0 && (
             <button
               type="button"
               onClick={() => {
                 setSelectedIds([]);
-                syncUrl([]);
+                syncUrl([], workload);
               }}
-              className="text-xs text-rose-300 hover:underline"
+              className="text-xs font-medium text-[var(--accent)] hover:underline"
             >
               Clear all
             </button>
@@ -210,18 +228,18 @@ function CompareInner() {
         </div>
 
         {searchResults.length > 0 && (
-          <div className="grid gap-2 border-t border-[#232b3b] pt-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-2 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2 lg:grid-cols-4">
             {searchResults.map((item) => {
               const vId = item.default_variant_id;
               const alreadyAdded = vId ? selectedIds.includes(vId) : false;
               return (
                 <div
                   key={item.id}
-                  className="flex flex-col justify-between gap-2 rounded-lg border border-[#232b3b] bg-[#0b0e14] p-3 text-xs"
+                  className="flex flex-col justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs"
                 >
                   <div>
-                    <div className="font-medium text-[#e6ecf5]">{item.title}</div>
-                    <div className="text-[11px] text-[#98a4b8]">
+                    <div className="font-medium text-[var(--text-primary)]">{item.title}</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
                       {item.brand_name ?? "Generic"} · {item.category_name}
                     </div>
                   </div>
@@ -229,7 +247,7 @@ function CompareInner() {
                     type="button"
                     disabled={!vId || alreadyAdded || selectedIds.length >= 4}
                     onClick={() => vId && addVariant(vId)}
-                    className="rounded-md border border-[#38bdf8]/50 bg-[#171d2a] px-2.5 py-1 text-[11px] font-medium text-[#38bdf8] disabled:opacity-40"
+                    className="ie-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-40"
                   >
                     {alreadyAdded ? "Added" : "+ Add to compare"}
                   </button>
@@ -241,10 +259,7 @@ function CompareInner() {
       </section>
 
       {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
-        >
+        <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
           {error}
         </div>
       )}
@@ -252,170 +267,245 @@ function CompareInner() {
       {selectedIds.length === 0 ? (
         <EmptyState
           title="Select 2 to 4 variants to compare"
-          description="Search above or open any product detail page and click Compare variant."
+          description="Search above or open any product on Discover and click Compare."
           actionLabel="Browse Discover"
           actionHref="/discover"
         />
       ) : selectedIds.length === 1 ? (
-        <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-5 text-xs text-[#98a4b8]">
-          One variant selected (<span className="font-mono text-[#e6ecf5]">{selectedIds[0]}</span>).
-          Add at least one more variant to align specification rows and pricing side by side.
+        <div className="ie-surface rounded-2xl p-5 text-xs text-[var(--text-secondary)]">
+          One variant selected (<span className="font-mono text-[var(--text-primary)]">{selectedIds[0]}</span>).
+          Add at least one more variant to align specifications, reviews, and prices symmetrically.
         </div>
       ) : loading ? (
-        <div className="h-64 animate-pulse rounded-xl border border-[#232b3b] bg-[#121721]" />
-      ) : specComparison ? (
-        <div className="space-y-4">
-          {specComparison.unverified_warnings.length > 0 && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-              {specComparison.unverified_warnings.join(" · ")}
+        <div className="ie-surface h-64 animate-pulse rounded-2xl opacity-60" />
+      ) : comparison ? (
+        <div className="space-y-5">
+          {/* Fair Comparison Verdict */}
+          <section
+            aria-label="Comparison verdict"
+            className={`rounded-2xl border p-5 ${
+              comparison.verdict.status === "evidence_backed"
+                ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]"
+                : "border-[var(--border-strong)] bg-[var(--bg-surface)]"
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge
+                label={
+                  comparison.verdict.status === "evidence_backed"
+                    ? "Evidence-backed verdict"
+                    : "Insufficient evidence for a fair verdict"
+                }
+                tone={comparison.verdict.status === "evidence_backed" ? "ok" : "warn"}
+              />
+              <span className="text-xs text-[var(--text-muted)]">
+                Workload: {WORKLOAD_OPTIONS.find((w) => w.key === comparison.workload)?.label ?? comparison.workload}
+              </span>
             </div>
-          )}
+            <p className="mt-2 text-sm font-medium text-[var(--text-primary)]">
+              {comparison.verdict.summary}
+            </p>
+            {comparison.verdict.why_recommended.length > 0 && (
+              <ul className="mt-3 space-y-1 text-xs text-[var(--text-secondary)]">
+                {comparison.verdict.why_recommended.map((w, i) => (
+                  <li key={i}>• {w}</li>
+                ))}
+              </ul>
+            )}
+            {Object.entries(comparison.verdict.other_strengths).length > 0 && (
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                {Object.entries(comparison.verdict.other_strengths).map(([vid, strengths]) => {
+                  const hdr = comparison.headers.find((h) => h.variant_id === vid);
+                  if (!hdr || strengths.length === 0) return null;
+                  return (
+                    <div
+                      key={vid}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs"
+                    >
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        Where {hdr.product_title} is stronger
+                      </div>
+                      <ul className="mt-1 space-y-0.5 text-[var(--text-secondary)]">
+                        {strengths.map((s, idx) => (
+                          <li key={idx}>• {s}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {comparison.verdict.uncertainties.length > 0 && (
+              <div className="mt-3 text-xs text-[var(--text-muted)]">
+                Uncertainties: {comparison.verdict.uncertainties.join(" · ")}
+              </div>
+            )}
+            {comparison.verdict.missing_fields_that_could_change_verdict.length > 0 && (
+              <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                Missing fields that could change this verdict:{" "}
+                {comparison.verdict.missing_fields_that_could_change_verdict.join(", ").replace(/_/g, " ")}
+              </div>
+            )}
+          </section>
 
-          {/* Desktop Comparison Matrix */}
-          <div className="overflow-x-auto rounded-xl border border-[#232b3b] bg-[#121721]">
+          {/* Header Summary Matrix */}
+          <div className="ie-surface overflow-x-auto rounded-2xl">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#232b3b] bg-[#0b0e14]">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
                 <tr>
-                  <th className="w-44 p-3 text-[10px] font-semibold uppercase tracking-wider text-[#98a4b8]">
-                    Dimension
+                  <th className="w-48 p-4 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Configuration
                   </th>
-                  {specComparison.variants.map((v) => (
-                    <th key={v.id} className="min-w-[200px] p-3 align-top">
+                  {comparison.headers.map((h) => (
+                    <th key={h.variant_id} className="min-w-[210px] p-4 align-top">
                       <div className="flex items-start justify-between gap-2">
                         <div className="space-y-1">
-                          <div className="font-semibold text-[#e6ecf5]">{v.product_title}</div>
-                          <div className="font-normal text-[#98a4b8]">{v.variant_label}</div>
-                          <div className="font-mono text-[10px] text-[#98a4b8]">
-                            Model: {v.model_number ?? "Unspecified"} · {v.region_code}
+                          <Link
+                            href={`/products/${encodeURIComponent(h.slug)}?variant=${encodeURIComponent(h.variant_id)}`}
+                            className="text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+                          >
+                            {h.product_title}
+                          </Link>
+                          <div className="text-[11px] font-normal text-[var(--text-secondary)]">
+                            {h.variant_label}
                           </div>
-                          {v.is_demo_seed && <DemoDataBanner compact />}
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-primary)]">
+                              Fit {Math.round(h.match_score)}/100
+                            </span>
+                            <StatusBadge
+                              label={`${h.evidence_confidence} evidence`}
+                              tone={h.evidence_confidence === "high" ? "ok" : h.evidence_confidence === "medium" ? "warn" : "neutral"}
+                            />
+                            <span className="rounded-md bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                              Specs {Math.round(h.spec_completeness_pct)}%
+                            </span>
+                          </div>
+                          <div className="pt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                            {h.price_inr !== null ? formatINR(Number(h.price_inr)) : "Price unavailable"}
+                            <span className="ml-1.5 text-[10px] font-normal text-[var(--text-muted)]">
+                              ({h.price_state})
+                            </span>
+                          </div>
                         </div>
                         <button
                           type="button"
-                          onClick={() => removeVariant(v.id)}
-                          aria-label={`Remove ${v.product_title}`}
-                          className="rounded border border-[#232b3b] px-1.5 py-0.5 text-[10px] text-rose-300 hover:border-rose-500/60"
+                          onClick={() => removeVariant(h.variant_id)}
+                          aria-label={`Remove ${h.product_title}`}
+                          className="text-xs text-[var(--text-muted)] hover:text-rose-400"
                         >
-                          Remove
+                          ✕
                         </button>
                       </div>
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#232b3b]/60">
-                <tr>
-                  <td className="p-3 font-medium text-[#98a4b8]">Best Offer &amp; Freshness</td>
-                  {specComparison.variants.map((v) => {
-                    const cmp = offerMap[v.id];
-                    const best = cmp?.winners.best_value ?? cmp?.winners.cheapest ?? null;
-                    return (
-                      <td key={v.id} className="space-y-1 p-3 align-top">
-                        {best ? (
-                          <>
-                            <div className="font-mono text-sm font-semibold text-emerald-300">
-                              {formatINR(
-                                Number(best.offer.comparable_total_inr ?? best.offer.base_known_cost_inr),
+
+              {/* Grouped Specifications & Benchmarks */}
+              <tbody className="divide-y divide-[var(--border-subtle)]/70">
+                {comparison.sections.map((sec) => (
+                  <React.Fragment key={sec.section}>
+                    <tr className="bg-[var(--bg-elevated)]/60">
+                      <td
+                        colSpan={comparison.headers.length + 1}
+                        className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]"
+                      >
+                        {sec.section}
+                      </td>
+                    </tr>
+                    {sec.rows.map((row) => (
+                      <tr key={row.attr_key} className="hover:bg-[var(--bg-elevated)]/30">
+                        <td className="px-4 py-2.5 font-medium text-[var(--text-secondary)]">
+                          <div className="flex items-center gap-2">
+                            <span>{row.label}</span>
+                            {row.has_difference && (
+                              <span className="rounded border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                                Differs
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        {row.cells.map((cell) => (
+                          <td key={cell.variant_id} className="px-4 py-2.5 text-[var(--text-primary)]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={
+                                  cell.state === "unavailable"
+                                    ? "text-[var(--text-muted)] italic"
+                                    : "font-mono text-[11px]"
+                                }
+                              >
+                                {cell.value}
+                              </span>
+                              {cell.state !== "verified" && (
+                                <StatusBadge label={stateLabel(cell.state)} tone={stateTone(cell.state)} />
                               )}
                             </div>
-                            <PriceFreshnessBadge
-                              priceState={best.offer.price_state}
-                              freshnessTier={best.offer.freshness_tier}
-                            />
-                            <div className="text-[11px] text-[#98a4b8]">
-                              {best.offer.seller.name}
-                              {best.offer.shipping_unknown ? " · Shipping unknown" : ""}
-                            </div>
-                            <p className="text-[10px] text-[#98a4b8]">
-                              {best.explanation.summary}
-                            </p>
-                          </>
-                        ) : (
-                          <>
-                            <PriceFreshnessBadge priceState="unavailable" />
-                            <div className="text-[11px] text-[#98a4b8]">
-                              No active verified offer
-                            </div>
-                          </>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-
-                <tr>
-                  <td className="p-3 font-medium text-[#98a4b8]">Review &amp; Trust Evidence</td>
-                  {specComparison.variants.map((v) => {
-                    const rv = reviewMap[v.id];
-                    return (
-                      <td key={v.id} className="space-y-1 p-3 align-top text-[11px] text-[#98a4b8]">
-                        {rv ? (
-                          <>
-                            <div>
-                              <strong className="text-[#e6ecf5]">{rv.review_count}</strong> reviews ·{" "}
-                              <strong className="text-[#e6ecf5]">
-                                {rv.student_experience_count}
-                              </strong>{" "}
-                              student reports
-                            </div>
-                            {rv.student_experience_count > 0 && (
-                              <div>
-                                Recommended: {rv.endorsement_counts.recommended ?? 0} · Failures:{" "}
-                                {rv.failure_reports_count}
-                              </div>
-                            )}
-                            {rv.brand_reliability && (
-                              <StatusBadge
-                                label={`Brand: ${rv.brand_reliability.reliability_band}`}
-                                tone="neutral"
-                              />
-                            )}
-                          </>
-                        ) : (
-                          <span>—</span>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-
-                {specComparison.attribute_rows.map((row) => (
-                  <tr
-                    key={row.attr_key}
-                    className={!row.all_equal ? "bg-[#171d2a]/50" : undefined}
-                  >
-                    <td className="p-3 align-top">
-                      <div className="font-medium text-[#e6ecf5]">{row.label}</div>
-                      {!row.all_equal && (
-                        <span className="font-mono text-[10px] text-[#38bdf8]">Differs</span>
-                      )}
-                    </td>
-                    {row.values.map((val) => (
-                      <td key={val.variant_id} className="p-3 align-top">
-                        <div className="text-[#e6ecf5]">
-                          {val.display_value === "Not verified" ? "—" : val.display_value}
-                        </div>
-                        {val.display_value !== "Not verified" && (
-                          <div className="mt-0.5 font-mono text-[10px] text-[#98a4b8]">
-                            {val.is_verified ? "Verified" : "Unverified"}
-                            {val.source_type ? ` · ${val.source_type}` : ""}
-                          </div>
-                        )}
-                      </td>
+                          </td>
+                        ))}
+                      </tr>
                     ))}
-                  </tr>
+                  </React.Fragment>
                 ))}
 
+                {/* Review Evidence Summary Row */}
+                <tr className="bg-[var(--bg-elevated)]/60">
+                  <td
+                    colSpan={comparison.headers.length + 1}
+                    className="px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]"
+                  >
+                    Review Evidence &amp; Ownership Insights
+                  </td>
+                </tr>
                 <tr>
-                  <td className="p-3 font-medium text-[#98a4b8]">Details</td>
-                  {specComparison.variants.map((v) => (
-                    <td key={v.id} className="p-3">
-                      <Link
-                        href={`/products/${encodeURIComponent(v.product_slug || v.product_id)}`}
-                        className="text-[#38bdf8] hover:underline"
-                      >
-                        Open product page →
-                      </Link>
+                  <td className="px-4 py-3 font-medium text-[var(--text-secondary)]">Coverage</td>
+                  {comparison.headers.map((h) => {
+                    const cc = h.category_counts ?? {};
+                    return (
+                      <td key={h.variant_id} className="space-y-1 px-4 py-3 text-[11px] text-[var(--text-secondary)]">
+                        <div>
+                          Pro: <strong className="text-[var(--text-primary)]">{cc.professional ?? 0}</strong> · Community:{" "}
+                          <strong className="text-[var(--text-primary)]">{cc.community ?? 0}</strong> · Retailer:{" "}
+                          <strong className="text-[var(--text-primary)]">{cc.retailer ?? 0}</strong> · Verified student:{" "}
+                          <strong className="text-[var(--text-primary)]">{cc.owner_verified ?? 0}</strong>
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          State: {(h.review_coverage_state ?? "no_reviews_found").replace(/_/g, " ")}
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
+                <tr>
+                  <td className="px-4 py-3 font-medium text-[var(--text-secondary)]">Recurring strengths</td>
+                  {comparison.headers.map((h) => (
+                    <td key={h.variant_id} className="px-4 py-3 text-[11px] text-[var(--text-secondary)]">
+                      {h.recurring_strengths.length > 0 ? (
+                        <ul className="space-y-1">
+                          {h.recurring_strengths.map((s, i) => (
+                            <li key={i}>• {s}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span className="italic text-[var(--text-muted)]">No extracted strengths yet</span>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-4 py-3 font-medium text-[var(--text-secondary)]">Recurring complaints</td>
+                  {comparison.headers.map((h) => (
+                    <td key={h.variant_id} className="px-4 py-3 text-[11px] text-[var(--text-secondary)]">
+                      {h.recurring_complaints.length > 0 ? (
+                        <ul className="space-y-1">
+                          {h.recurring_complaints.map((c, i) => (
+                            <li key={i}>• {c}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span className="italic text-[var(--text-muted)]">No extracted complaints yet</span>
+                      )}
                     </td>
                   ))}
                 </tr>
@@ -432,7 +522,7 @@ export default function ComparePage() {
   return (
     <Suspense
       fallback={
-        <main className="mx-auto max-w-6xl px-6 py-10 text-xs text-[#98a4b8]">
+        <main className="mx-auto max-w-7xl px-5 py-10 text-sm text-[var(--text-muted)]">
           Loading comparison…
         </main>
       }

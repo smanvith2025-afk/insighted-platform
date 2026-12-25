@@ -94,6 +94,32 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         notes="Exact Indian SalesModelName SKUs, PartNo, ModelSpec, and official CDN images.",
     ),
     SourceProfileSpec(
+        source_key="vishal_peripherals_in",
+        display_name="Vishal Peripherals India (Shopify Laptop Feed)",
+        domain="www.vishalperipherals.com",
+        allowed_hosts=("www.vishalperipherals.com",),
+        source_category="retailer",
+        discovery_method="catalog_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=True,
+        supports_offers=True,
+        supports_prices=True,
+        rpm_limit=15,
+        daily_limit=400,
+        freshness_ttl_minutes=720,
+        activation_status="enabled",
+        attribution_requirement="Link directly to original Vishal Peripherals product page.",
+        notes=(
+            "robots.txt permits /collections/laptops/products.json; "
+            "real INR prices across MSI, Dell, Lenovo, HP, ASUS, Acer."
+        ),
+    ),
+    SourceProfileSpec(
         source_key="hn_owner_reviews",
         display_name="Hacker News Algolia API (Engineer Discussions)",
         domain="hn.algolia.com",

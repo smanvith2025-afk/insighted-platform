@@ -128,8 +128,9 @@ export function UnifiedProductCard({
   const eBadge = evidenceBadge(item.evidence_confidence);
   const verifiedSpecCount = item.specifications.filter((s) => s.is_verified).length;
   const specPreview = item.specifications.slice(0, expanded ? 12 : 4);
-  const detailHref = `/products/${encodeURIComponent(item.slug)}?variant=${encodeURIComponent(item.variant_id)}`;
-  const configsHref = `/products/${encodeURIComponent(item.slug)}#configuration`;
+  const safeSlug = item.slug && item.slug !== "undefined" ? item.slug : item.product_id;
+  const detailHref = `/products/${encodeURIComponent(safeSlug)}?variant=${encodeURIComponent(item.variant_id)}`;
+  const configsHref = `/products/${encodeURIComponent(safeSlug)}#configuration`;
   const showImage = Boolean(item.image_url && item.image_url.startsWith("https://") && !imgFailed);
   const siblingCount = item.sibling_config_count ?? 0;
 
