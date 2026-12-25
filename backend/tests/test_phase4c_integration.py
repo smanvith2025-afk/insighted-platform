@@ -14,6 +14,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
@@ -634,6 +635,13 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
     s1_id, s2_id, s3_id = new_uuid7(), new_uuid7(), new_uuid7()
     prov_id, fx_fresh_id, fx_stale_id = new_uuid7(), new_uuid7(), new_uuid7()
     m1_id, m2_id, m3_id = new_uuid7(), new_uuid7(), new_uuid7()
+    ing_prov_id: uuid.UUID | None = None
+    ing_seller_id: uuid.UUID | None = None
+    ing_seller_created = False
+    ti_brand_created = False
+    wfb_brand_id: uuid.UUID | None = None
+    mouser_mpn = f"LM358N-P4CF-{tag}".upper()
+    mouser_detail_url = f"https://www.mouser.in/ProductDetail/{mouser_mpn}"
     now = datetime.now(UTC)
 
     admin_id, _, _, _ = await _mk_user(client, "p4cf-wfb-adm", role="platform_admin")
@@ -644,16 +652,18 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
             db_provs = (await session.execute(select(ProviderConfig))).scalars().all()
             assert len(db_provs) == 11
             assert sum(1 for p in db_provs if p.is_enabled) == 0
+            db_mouser_cfg = next(p for p in db_provs if p.provider_key == "mouser_in")
+            assert db_mouser_cfg.is_enabled is False
 
             # Disabled adapter raises ProviderDisabledError immediately
-            disabled_adapter = MouserAdapter(db_provs[0], api_key="dummy-key")
+            disabled_adapter = MouserAdapter(db_mouser_cfg, api_key="dummy-key")
             with pytest.raises(ProviderDisabledError):
                 await disabled_adapter.search("ESP32")
 
         # 2. Mocked MouserAdapter + SafeHttpClient (offline MockTransport)
         in_mem_cfg = ProviderConfig(
-            id=new_uuid7(),
-            provider_key="mouser",
+            id=db_mouser_cfg.id,
+            provider_key="mouser_in",
             display_name="Mouser Test",
             provider_tier="tier1_free",
             source_type="official_api",
@@ -663,7 +673,7 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
             daily_quota_limit=1000,
         )
 
-        # Valid response
+        # Valid response matching exact canonical variant MPN
         def _ok_handler(_req: httpx.Request) -> httpx.Response:
             return httpx.Response(
                 200,
@@ -673,13 +683,13 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
                         "NumberOfResult": 1,
                         "Parts": [
                             {
-                                "MouserPartNumber": "512-LM358N",
-                                "ManufacturerPartNumber": "LM358N",
+                                "MouserPartNumber": f"512-{mouser_mpn}",
+                                "ManufacturerPartNumber": mouser_mpn,
                                 "Manufacturer": "Texas Instruments",
-                                "Description": "Dual Op-Amp DIP-8",
-                                "ProductDetailUrl": "https://www.mouser.in/ProductDetail/LM358N",
+                                "Description": f"Dual Op-Amp DIP-8 {mouser_mpn}",
+                                "ProductDetailUrl": mouser_detail_url,
                                 "Availability": "50 In Stock",
-                                "PriceBreaks": [{"Quantity": 1, "Price": "₹120.50", "Currency": "INR"}],
+                                "PriceBreaks": [{"Quantity": 1, "Price": "₹920.00", "Currency": "INR"}],
                             }
                         ],
                     }
@@ -692,10 +702,12 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
             transport=httpx.MockTransport(_ok_handler),
             resolver=_public_resolver,
         )
-        res_ok = await ok_adapter.search("LM358N")
+        res_ok = await ok_adapter.search(mouser_mpn)
         assert len(res_ok.items) == 1
-        assert res_ok.items[0].offer is not None
-        assert res_ok.items[0].offer.selling_price == Decimal("120.50")
+        adapter_item = res_ok.items[0]
+        assert adapter_item.offer is not None
+        assert adapter_item.offer.selling_price == Decimal("920.00")
+        assert adapter_item.mpn == mouser_mpn
 
         # Malformed response
         bad_adapter = MouserAdapter(
@@ -753,6 +765,15 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
             admin_user = await session.get(User, admin_id)
             assert admin_user is not None
             session.add(ProductCategory(id=cat_id, slug=f"wfb-{tag}", name=f"WFB {tag}"))
+            ti_brand = (
+                await session.execute(select(Brand).where(Brand.name == "Texas Instruments"))
+            ).scalar_one_or_none()
+            ti_brand_created = ti_brand is None
+            if ti_brand is None:
+                ti_brand = Brand(id=new_uuid7(), name="Texas Instruments", slug="texas-instruments")
+                session.add(ti_brand)
+                await session.flush()
+            wfb_brand_id = ti_brand.id
             session.add_all(
                 [
                     Seller(
@@ -773,17 +794,87 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
                 )
             )
             await session.flush()
-            session.add(Product(id=prod_id, category_id=cat_id, slug=f"wfb-p-{tag}", title="OpAmp Kit"))
+            session.add(
+                Product(
+                    id=prod_id,
+                    category_id=cat_id,
+                    brand_id=wfb_brand_id,
+                    slug=f"wfb-p-{tag}",
+                    title="OpAmp Kit",
+                )
+            )
             await session.flush()
             session.add(
                 ProductVariant(
                     id=var_id,
                     product_id=prod_id,
-                    sku_fingerprint=f"wfb-fp-{tag}",
+                    sku_fingerprint=compute_sku_fingerprint(
+                        category_family=f"wfb-{tag}",
+                        brand_name="Texas Instruments",
+                        primary_id=mouser_mpn,
+                        differentiators={},
+                        region_code="IN",
+                    ),
                     variant_label="DIP-8",
+                    mpn_or_isbn=mouser_mpn,
+                    region_code="IN",
+                    differentiators={},
                 )
             )
             await session.flush()
+
+            # CF-03: Connected pipeline — pass MouserAdapter's actual RawProviderItem directly
+            # into ingest_provider_item() -> normalize_and_upsert_offer() -> /compare.
+            pre_seller = (
+                await session.execute(select(Seller).where(Seller.name == adapter_item.seller_name))
+            ).scalar_one_or_none()
+            db_mouser_in_sess = (
+                await session.execute(select(ProviderConfig).where(ProviderConfig.provider_key == "mouser_in"))
+            ).scalar_one()
+            ing_res = await ingest_provider_item(
+                session, provider=db_mouser_in_sess, item=adapter_item
+            )
+            assert ing_res.match_status == "exact_match"
+            assert ing_res.canonical_variant_id == var_id
+            assert ing_res.mapping_id is not None
+            assert ing_res.provenance_id is not None
+            ing_prov_id = ing_res.provenance_id
+            ing_mapping = await session.get(SellerProductMapping, ing_res.mapping_id)
+            assert ing_mapping is not None
+            ing_seller_id = ing_mapping.seller_id
+            ing_seller_created = pre_seller is None
+            ing_prov = await session.get(SourceProvenance, ing_prov_id)
+            assert ing_prov is not None
+            assert ing_prov.provider_name == "mouser_in"
+            assert ing_prov.source_type == "official_api"
+
+            assert adapter_item.offer is not None
+            assert adapter_item.offer.selling_price is not None
+            assert adapter_item.external_url is not None
+            r_adapter_offer = await normalize_and_upsert_offer(
+                session,
+                NormalizedOfferInput(
+                    seller_id=ing_mapping.seller_id,
+                    provenance_id=ing_prov_id,
+                    source_type=ing_prov.source_type,
+                    seller_url=adapter_item.external_url,
+                    current_price=adapter_item.offer.selling_price,
+                    currency=adapter_item.offer.currency or "INR",
+                    shipping_charge=adapter_item.offer.shipping_charge,
+                    tax_status="unknown",
+                    availability=adapter_item.offer.availability,  # type: ignore[arg-type]
+                    mapping_id=ing_mapping.id,
+                    observed_at=adapter_item.offer.observed_at,
+                ),
+                now=now,
+            )
+            assert r_adapter_offer.offer.variant_id == var_id
+            assert r_adapter_offer.offer.current_price == Decimal("920.00")
+            assert r_adapter_offer.offer.seller_id == ing_mapping.seller_id
+            assert r_adapter_offer.offer.provenance_id == ing_prov_id
+            assert r_adapter_offer.offer.seller_url == adapter_item.external_url
+            adapter_offer_id = r_adapter_offer.offer.id
+
             wfb_pc = (await session.execute(select(ProviderConfig).limit(1))).scalar_one()
             session.add_all(
                 [
@@ -899,14 +990,14 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
             assert r1_old.ignored_stale is True
             assert r1_old.offer.current_price == Decimal("840.00")
 
-            # >45% anomalous jump on a second offer URL updates same offer -> anomaly_flagged=True
-            r1_jump = await normalize_and_upsert_offer(
+            # CF-03: Separate, independent ANOMALY-FLAGGED offer (unexpired, active)
+            await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
                     seller_id=s1_id,
                     provenance_id=prov_id,
                     source_type="official_api",
-                    seller_url=f"https://s1-{tag}.ex.in/opamp-jump",
+                    seller_url=f"https://s1-{tag}.ex.in/opamp-anomaly",
                     current_price=Decimal("840.00"),
                     currency="INR",
                     shipping_charge=Decimal("0.00"),
@@ -917,13 +1008,13 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
                 ),
                 now=now,
             )
-            r1_jump = await normalize_and_upsert_offer(
+            r_anomaly = await normalize_and_upsert_offer(
                 session,
                 NormalizedOfferInput(
                     seller_id=s1_id,
                     provenance_id=prov_id,
                     source_type="official_api",
-                    seller_url=f"https://s1-{tag}.ex.in/opamp-jump",
+                    seller_url=f"https://s1-{tag}.ex.in/opamp-anomaly",
                     current_price=Decimal("1800.00"),
                     currency="INR",
                     shipping_charge=Decimal("0.00"),
@@ -934,7 +1025,33 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
                 ),
                 now=now,
             )
-            assert r1_jump.anomaly_flagged is True
+            assert r_anomaly.anomaly_flagged is True
+            assert r_anomaly.offer.is_active is True
+            assert r_anomaly.offer.expires_at is not None and r_anomaly.offer.expires_at > now
+
+            # CF-03: Separate, independent EXPIRED offer (non-anomalous, otherwise eligible)
+            r_expired = await normalize_and_upsert_offer(
+                session,
+                NormalizedOfferInput(
+                    seller_id=s1_id,
+                    provenance_id=prov_id,
+                    source_type="official_api",
+                    seller_url=f"https://s1-{tag}.ex.in/opamp-expired",
+                    current_price=Decimal("400.00"),
+                    currency="INR",
+                    shipping_charge=Decimal("0.00"),
+                    tax_status="included",
+                    availability="in_stock",
+                    mapping_id=m1_id,
+                    observed_at=now,
+                ),
+                now=now,
+            )
+            assert r_expired.anomaly_flagged is False
+            r_expired.offer.expires_at = now - timedelta(minutes=1)
+            await session.flush()
+            r_expired_id = r_expired.offer.id
+            r_anomaly_id = r_anomaly.offer.id
 
             # Unknown shipping offer (shipping_charge=None)
             r2 = await normalize_and_upsert_offer(
@@ -1020,40 +1137,74 @@ async def test_workflow_b_ingestion_to_comparison_e2e(client: AsyncClient) -> No
                     now=now,
                 )
 
-            # Force r1_jump expires_at to past and sweep
-            r1_jump.offer.expires_at = now - timedelta(minutes=1)
             await session.commit()
 
-        # Sweep marks expired offer unavailable
+        # Sweep marks ONLY the expired offer unavailable (anomaly offer stays active & unexpired)
         sweep = await sweep_expired_offers_drain(batch_size=50, now=now)
         assert sweep["expired_count"] >= 1
+        async with async_session_factory() as session:
+            exp_row = await session.get(Offer, r_expired_id)
+            anom_row = await session.get(Offer, r_anomaly_id)
+            assert exp_row is not None and exp_row.is_active is False
+            assert exp_row.price_state == "unavailable"
+            assert anom_row is not None and anom_row.is_active is True
+            assert anom_row.anomaly_flagged is True
 
-        # Compare endpoint verifies all winners & segregations
+        # Compare endpoint verifies adapter-ingested offer + both independent exclusions
         cmp_resp = await client.get(f"/api/v1/variants/{var_id}/compare")
         assert cmp_resp.status_code == 200, cmp_resp.text
         data = cmp_resp.json()["data"]
         assert data["winners"]["cheapest"]["offer"]["comparable_total_inr"] == "924.00"
         assert data["winners"]["most_reliable"]["offer"]["seller"]["id"] == str(s1_id)
         assert data["lowest_base_price_unconfirmed_shipping"]["base_known_cost_inr"] == "500.00"
+        # Verify the actual MouserAdapter-ingested offer surfaced in /compare
+        adapter_in_compare = next(
+            (o for o in data["active_new_offers"] if o["id"] == str(adapter_offer_id)),
+            None,
+        )
+        assert adapter_in_compare is not None
+        assert adapter_in_compare["current_price_inr"] == "920.00"
+        assert adapter_in_compare["source_type"] == "official_api"
+        assert adapter_in_compare["seller"]["name"] == "Mouser Electronics India"
+        assert adapter_in_compare["shipping_unknown"] is True
+
         winner_ids = {
             data["winners"][k]["offer"]["id"]
             for k in ("cheapest", "best_value", "most_reliable")
             if data["winners"][k] is not None
         }
-        assert str(r1_jump.offer.id) not in winner_ids
+        active_ids = {o["id"] for o in data["active_new_offers"]}
+        anomaly_ids = {o["id"] for o in data["excluded_anomaly_offers"]}
+
+        # Expired offer excluded because expired (NOT in winners, active, or anomaly bucket)
+        assert str(r_expired_id) not in winner_ids
+        assert str(r_expired_id) not in active_ids
+        assert str(r_expired_id) not in anomaly_ids
+
+        # Unexpired anomaly offer excluded specifically via excluded_anomaly_offers bucket
+        assert str(r_anomaly_id) not in winner_ids
+        assert str(r_anomaly_id) not in active_ids
+        assert str(r_anomaly_id) in anomaly_ids
     finally:
         r = get_redis()
         for pat in (f"prov:rpm:p4cf_q_{tag}:*", f"prov:quota:p4cf_q_{tag}:*", f"prov:cb:p4cf_b_{tag}:*"):
             keys = [k async for k in r.scan_iter(match=pat)]
             if keys:
                 await r.delete(*keys)
+        cleanup_sellers = [s1_id, s2_id, s3_id]
+        if ing_seller_created and ing_seller_id is not None:
+            cleanup_sellers.append(ing_seller_id)
+        cleanup_provs = [prov_id]
+        if ing_prov_id is not None:
+            cleanup_provs.append(ing_prov_id)
         await _cleanup_entities(
             user_ids=[admin_id],
             variant_ids=[var_id],
             product_ids=[prod_id],
             category_ids=[cat_id],
-            seller_ids=[s1_id, s2_id, s3_id],
-            provenance_ids=[prov_id],
+            brand_ids=[wfb_brand_id] if (ti_brand_created and wfb_brand_id is not None) else None,
+            seller_ids=cleanup_sellers,
+            provenance_ids=cleanup_provs,
             fx_ids=[fx_fresh_id, fx_stale_id],
         )
 
@@ -1513,10 +1664,17 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
 ) -> None:
     tag = uuid.uuid4().hex[:8]
     uid, tok, _, _ = await _mk_user(client, "p4cf-wfe")
+    uid_cap, tok_cap, _, _ = await _mk_user(client, "p4cf-wfe-cap")
+    uid_pct, tok_pct, _, _ = await _mk_user(client, "p4cf-wfe-pct")
+    uid_wrap, _tok_wrap, _, _ = await _mk_user(client, "p4cf-wfe-wrap")
     hdr = {"Authorization": f"Bearer {tok}"}
+    hdr_cap = {"Authorization": f"Bearer {tok_cap}"}
+    hdr_pct = {"Authorization": f"Bearer {tok_pct}"}
     cat_id, prod_id = new_uuid7(), new_uuid7()
     seller1_id, seller2_id, prov_id, prov_comm_id = new_uuid7(), new_uuid7(), new_uuid7(), new_uuid7()
-    var_ids = [new_uuid7() for _ in range(WATCHLIST_MAX_ITEMS + 1)]
+    var_ids = [new_uuid7() for _ in range(WATCHLIST_MAX_ITEMS + 2)]
+    var_pct_id = new_uuid7()
+    wrap_var_ids = [new_uuid7(), new_uuid7(), new_uuid7()]
     now = datetime.now(UTC)
 
     try:
@@ -1548,11 +1706,12 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
                         sku_fingerprint=f"wfe-{tag}-{i}",
                         variant_label=f"V{i}",
                     )
-                    for i, vid in enumerate(var_ids)
+                    for i, vid in enumerate([*var_ids, var_pct_id, *wrap_var_ids])
                 ]
             )
             await session.flush()
-            # Eligible live INR offer on var_ids[0], stale USD offer on var_ids[1]
+            # Eligible live INR offer on var_ids[0], stale USD offer on var_ids[1],
+            # valid fresh-FX USD offer on var_ids[2]
             session.add_all(
                 [
                     Offer(
@@ -1599,12 +1758,41 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
                         tax_included=True,
                         is_active=True,
                     ),
+                    Offer(
+                        id=new_uuid7(),
+                        variant_id=var_ids[2],
+                        seller_id=seller1_id,
+                        provenance_id=prov_id,
+                        offer_url_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                        seller_url=f"https://s1-{tag}.ex.in/v2-fresh-usd",
+                        current_price=Decimal("840.00"),
+                        native_price=Decimal("10.00"),
+                        native_currency="USD",
+                        fx_rate_to_inr=Decimal("84.0000"),
+                        fx_observed_at=now - timedelta(hours=1),  # fresh <72h
+                        shipping_charge=Decimal("0.00"),
+                        currency="INR",
+                        availability="in_stock",
+                        price_state="live",
+                        freshness_tier="live_lt_15m",
+                        last_verified_at=now,
+                        expires_at=now + timedelta(days=7),
+                        item_condition="new",
+                        tax_status="included",
+                        tax_included=True,
+                        is_active=True,
+                    ),
                 ]
             )
             # Bulk insert 99 watchlist items to test exact cap 100 -> 409
             session.add_all(
                 [
-                    StudentWatchlist(id=new_uuid7(), user_id=uid, variant_id=var_ids[i])
+                    StudentWatchlist(
+                        id=new_uuid7(),
+                        user_id=uid,
+                        variant_id=var_ids[i],
+                        target_budget_inr=Decimal("1500.00") if i in (1, 2) else None,
+                    )
                     for i in range(1, WATCHLIST_MAX_ITEMS)
                 ]
             )
@@ -1624,9 +1812,28 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
             )
         ).status_code == 409
 
-        # Watchlist stale FX offer (var_ids[1]) exposes no confirmed price
-        wl_r = await client.get("/api/v1/watchlist?page=1&page_size=50", headers=hdr)
-        assert wl_r.status_code == 200
+        # CF-02A: Inspect actual watchlist JSON payload — stale FX excluded, fresh FX retained
+        all_wl_items: list[dict[str, Any]] = []
+        for pg in (1, 2):
+            wl_r = await client.get(f"/api/v1/watchlist?page={pg}&page_size=50", headers=hdr)
+            assert wl_r.status_code == 200
+            all_wl_items.extend(wl_r.json()["data"])
+        by_var = {item["variant_id"]: item for item in all_wl_items}
+        stale_item = by_var[str(var_ids[1])]
+        assert stale_item["best_offer_id"] is None
+        assert stale_item["comparable_total_inr"] is None
+        assert stale_item["base_known_cost_inr"] is None
+        assert stale_item["target_delta_inr"] is None
+        fresh_item = by_var[str(var_ids[2])]
+        assert fresh_item["best_offer_id"] is not None
+        assert fresh_item["comparable_total_inr"] == "840.00"
+        assert fresh_item["target_delta_inr"] == "-660.00"
+        wl_under = await client.get("/api/v1/watchlist?under_target_only=true&page_size=50", headers=hdr)
+        assert wl_under.status_code == 200
+        under_ids = {item["variant_id"] for item in wl_under.json()["data"]}
+        assert str(var_ids[1]) not in under_ids
+        assert str(var_ids[2]) in under_ids
+        assert str(var_ids[0]) in under_ids
         # Verify caps on alerts: create 1 target alert on v0, test concurrent SKIP LOCKED
         a_r = await client.post(
             "/api/v1/price-alerts",
@@ -1733,8 +1940,223 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
         )
         assert r_low["triggered"] == 1
 
-        # Verify total cap constant still enforced on inactive alerts
-        assert MAX_TOTAL_ALERTS_PER_USER == 100
+        # CF-02B: Total alert cap (100 active + inactive) enforced via API + advisory lock
+        async with async_session_factory() as session:
+            session.add_all(
+                [
+                    PriceAlert(
+                        id=new_uuid7(),
+                        user_id=uid_cap,
+                        variant_id=var_ids[i % len(var_ids)],
+                        target_price_inr=Decimal("100.00"),
+                        is_active=(i < 20),
+                    )
+                    for i in range(MAX_TOTAL_ALERTS_PER_USER - 1)
+                ]
+            )
+            await session.commit()
+
+        race_res = await asyncio.gather(
+            client.post(
+                "/api/v1/price-alerts",
+                headers=hdr_cap,
+                json={"variant_id": str(var_ids[0]), "target_price_inr": "100.00", "is_active": False},
+            ),
+            client.post(
+                "/api/v1/price-alerts",
+                headers=hdr_cap,
+                json={"variant_id": str(var_ids[1]), "target_price_inr": "100.00", "is_active": False},
+            ),
+        )
+        race_codes = sorted(resp.status_code for resp in race_res)
+        assert race_codes == [201, 409]
+        r_over_100 = next(resp for resp in race_res if resp.status_code == 409)
+        assert "100" in r_over_100.text
+        async with async_session_factory() as session:
+            total_cap_cnt = int(
+                (
+                    await session.execute(
+                        select(func.count(PriceAlert.id)).where(PriceAlert.user_id == uid_cap)
+                    )
+                ).scalar_one()
+            )
+            assert total_cap_cnt == MAX_TOTAL_ALERTS_PER_USER
+
+        # CF-02C: Percentage-drop trigger (drop_pct_threshold) and boundary enforcement
+        async with async_session_factory() as session:
+            session.add(
+                Offer(
+                    id=new_uuid7(),
+                    variant_id=var_pct_id,
+                    seller_id=seller1_id,
+                    provenance_id=prov_id,
+                    offer_url_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                    seller_url=f"https://s1-{tag}.ex.in/pct-base",
+                    current_price=Decimal("1000.00"),
+                    shipping_charge=Decimal("0.00"),
+                    currency="INR",
+                    availability="in_stock",
+                    price_state="live",
+                    freshness_tier="live_lt_15m",
+                    last_verified_at=now + timedelta(hours=10),
+                    expires_at=now + timedelta(days=7),
+                    item_condition="new",
+                    tax_status="included",
+                    tax_included=True,
+                    is_active=True,
+                )
+            )
+            await session.commit()
+
+        pct_alert_r = await client.post(
+            "/api/v1/price-alerts",
+            headers=hdr_pct,
+            json={
+                "variant_id": str(var_pct_id),
+                "drop_pct_threshold": "15.00",
+                "cooldown_hours": 6,
+            },
+        )
+        assert pct_alert_r.status_code == 201, pct_alert_r.text
+        pct_alert_id = uuid.UUID(pct_alert_r.json()["data"]["id"])
+        assert pct_alert_r.json()["data"]["baseline_price_inr"] == "1000.00"
+
+        # Non-qualifying 14% drop (860.00) must NOT trigger
+        async with async_session_factory() as session:
+            session.add(
+                Offer(
+                    id=new_uuid7(),
+                    variant_id=var_pct_id,
+                    seller_id=seller2_id,
+                    provenance_id=prov_id,
+                    offer_url_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                    seller_url=f"https://s2-{tag}.ex.in/pct-860",
+                    current_price=Decimal("860.00"),
+                    shipping_charge=Decimal("0.00"),
+                    currency="INR",
+                    availability="in_stock",
+                    price_state="live",
+                    freshness_tier="live_lt_15m",
+                    last_verified_at=now + timedelta(hours=10),
+                    expires_at=now + timedelta(days=7),
+                    item_condition="new",
+                    tax_status="included",
+                    tax_included=True,
+                    is_active=True,
+                )
+            )
+            await session.commit()
+        r_pct_miss = await notif_service.evaluate_all_due_price_alerts(
+            batch_size=50, max_batches=5, now=now + timedelta(hours=10)
+        )
+        assert r_pct_miss["triggered"] == 0
+        async with async_session_factory() as session:
+            pct_row = await session.get(PriceAlert, pct_alert_id)
+            assert pct_row is not None and pct_row.trigger_count == 0
+
+        # Qualifying exact 15% drop (850.00) MUST trigger exactly once
+        async with async_session_factory() as session:
+            session.add(
+                Offer(
+                    id=new_uuid7(),
+                    variant_id=var_pct_id,
+                    seller_id=seller2_id,
+                    provenance_id=prov_id,
+                    offer_url_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                    seller_url=f"https://s2-{tag}.ex.in/pct-850",
+                    current_price=Decimal("850.00"),
+                    shipping_charge=Decimal("0.00"),
+                    currency="INR",
+                    availability="in_stock",
+                    price_state="live",
+                    freshness_tier="live_lt_15m",
+                    last_verified_at=now + timedelta(hours=11),
+                    expires_at=now + timedelta(days=7),
+                    item_condition="new",
+                    tax_status="included",
+                    tax_included=True,
+                    is_active=True,
+                )
+            )
+            await session.commit()
+        r_pct_hit = await notif_service.evaluate_all_due_price_alerts(
+            batch_size=50, max_batches=5, now=now + timedelta(hours=11)
+        )
+        assert r_pct_hit["triggered"] == 1
+        async with async_session_factory() as session:
+            pct_row = await session.get(PriceAlert, pct_alert_id)
+            assert pct_row is not None and pct_row.trigger_count == 1
+            assert pct_row.last_triggered_price_inr == Decimal("850.00")
+        pct_inbox = await client.get("/api/v1/notifications", headers=hdr_pct)
+        assert pct_inbox.status_code == 200
+        assert pct_inbox.json()["data"]["unread_count"] == 1
+        assert "850.00" in json.dumps(pct_inbox.json()["data"]["items"])
+
+        # CF-02D: Explicit Redis cursor wrap-around (wrapped is True) & exact trigger set
+        wrap_now = now + timedelta(hours=12)
+        wrap_alert_ids: list[uuid.UUID] = []
+        async with async_session_factory() as session:
+            # Mark prior active alerts inactive so wrap sweep observes ONLY these 3 alerts
+            await session.execute(
+                text("UPDATE price_alerts SET is_active = false WHERE user_id IN (:u1, :u2, :u3)"),
+                {"u1": uid, "u2": uid_cap, "u3": uid_pct},
+            )
+            for wvid in wrap_var_ids:
+                session.add(
+                    Offer(
+                        id=new_uuid7(),
+                        variant_id=wvid,
+                        seller_id=seller1_id,
+                        provenance_id=prov_id,
+                        offer_url_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+                        seller_url=f"https://s1-{tag}.ex.in/wrap-{wvid.hex}",
+                        current_price=Decimal("500.00"),
+                        shipping_charge=Decimal("0.00"),
+                        currency="INR",
+                        availability="in_stock",
+                        price_state="live",
+                        freshness_tier="live_lt_15m",
+                        last_verified_at=wrap_now,
+                        expires_at=wrap_now + timedelta(days=7),
+                        item_condition="new",
+                        tax_status="included",
+                        tax_included=True,
+                        is_active=True,
+                    )
+                )
+                wid = new_uuid7()
+                wrap_alert_ids.append(wid)
+                session.add(
+                    PriceAlert(
+                        id=wid,
+                        user_id=uid_wrap,
+                        variant_id=wvid,
+                        target_price_inr=Decimal("600.00"),
+                        is_active=True,
+                    )
+                )
+            await session.commit()
+        wrap_alert_ids.sort()
+        r_redis = get_redis()
+        await r_redis.set("cursor:price_alerts:after_id", str(wrap_alert_ids[-1]), ex=3600)
+        notif_service.reset_sweep_cursor_fallback()
+        r_wrap = await notif_service.evaluate_all_due_price_alerts(
+            batch_size=2, max_batches=5, now=wrap_now
+        )
+        assert r_wrap["wrapped"] is True
+        assert r_wrap["status"] == "completed"
+        assert r_wrap["scanned"] == 3
+        assert r_wrap["triggered"] == 3
+        assert await r_redis.get("cursor:price_alerts:after_id") is None
+        async with async_session_factory() as session:
+            wrap_rows = (
+                await session.execute(select(PriceAlert).where(PriceAlert.id.in_(wrap_alert_ids)))
+            ).scalars().all()
+            assert {wr.id for wr in wrap_rows if wr.trigger_count == 1} == set(wrap_alert_ids)
+        r_wrap_dup = await notif_service.evaluate_all_due_price_alerts(
+            batch_size=2, max_batches=5, now=wrap_now
+        )
+        assert r_wrap_dup["triggered"] == 0
 
         # Verify Redis outage fallback cursor still evaluates cleanly
         class _DownRedis:
@@ -1750,7 +2172,7 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
         with monkeypatch.context() as mp:
             mp.setattr(notif_service, "get_redis", lambda: _DownRedis())
             r_fb = await notif_service.evaluate_all_due_price_alerts(
-                batch_size=10, max_batches=5, now=now + timedelta(hours=9)
+                batch_size=10, max_batches=5, now=wrap_now + timedelta(hours=25)
             )
             assert r_fb["scanned"] >= 1
 
@@ -1763,9 +2185,11 @@ async def test_workflow_e_watchlist_alerts_notifications_e2e(
         assert inbox2.json()["data"]["unread_count"] == 0
         assert alert_id is not None
     finally:
+        r_clean = get_redis()
+        await r_clean.delete("cursor:price_alerts:after_id")
         await _cleanup_entities(
-            user_ids=[uid],
-            variant_ids=var_ids,
+            user_ids=[uid, uid_cap, uid_pct, uid_wrap],
+            variant_ids=[*var_ids, var_pct_id, *wrap_var_ids],
             product_ids=[prod_id],
             category_ids=[cat_id],
             seller_ids=[seller1_id, seller2_id],

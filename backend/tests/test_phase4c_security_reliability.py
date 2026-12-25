@@ -9,6 +9,7 @@ failure-recovery scenarios. 100% offline with 0/11 enabled DB providers.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
@@ -19,7 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from httpx import AsyncClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import delete, func, select, text
@@ -515,14 +516,92 @@ async def test_failure_recovery_db_redis_celery_cache_and_restart(
             r_down = await client.get(f"/api/v1/variants/{var_id}/compare")
             assert r_down.status_code == 200
 
-        # 4. PostgreSQL unavailable (OperationalError) propagates — NEVER silently swallowed
-        async def _db_boom(*_a: Any, **_kw: Any) -> dict[str, Any]:
-            raise OperationalError("SELECT 1", {}, Exception("db unreachable"))
+        # 4. CF-01: Genuine PostgreSQL OperationalError propagation at DB execution boundary
+        # (does NOT replace evaluate_all_due_price_alerts or evaluate_due_price_alerts_batch)
+        class _RaisingSession:
+            def __init__(self) -> None:
+                self.execute_calls = 0
+
+            async def __aenter__(self) -> _RaisingSession:
+                return self
+
+            async def __aexit__(self, *_exc: object) -> None:
+                return None
+
+            async def execute(self, *_a: object, **_kw: object) -> Any:
+                self.execute_calls += 1
+                raise OperationalError("SELECT 1", {}, Exception("db unreachable"))
+
+        raising_session = _RaisingSession()
+        notif_count_before = 0
+        async with async_session_factory() as check_sess:
+            notif_count_before = int(
+                (
+                    await check_sess.execute(
+                        select(func.count(Notification.id)).where(Notification.user_id == uid)
+                    )
+                ).scalar_one()
+            )
+
+        # 4a. Direct batch call propagates OperationalError unmodified
+        with pytest.raises(OperationalError):
+            await notif_service.evaluate_due_price_alerts_batch(
+                raising_session,  # type: ignore[arg-type]
+                batch_size=10,
+                now=now,
+            )
+        assert raising_session.execute_calls == 1
+
+        # 4b. Service sweep call propagates OperationalError through the real service boundary
+        with monkeypatch.context() as mp:
+            mp.setattr(notif_service, "async_session_factory", lambda: _RaisingSession())
+            with pytest.raises(OperationalError):
+                await notif_service.evaluate_all_due_price_alerts(
+                    batch_size=10, max_batches=1, now=now
+                )
+
+        # 4c. Real Celery task evaluate_price_alerts catches OperationalError & invokes retry
+        retry_calls: list[dict[str, Any]] = []
+
+        def _capture_retry(*_args: Any, **kwargs: Any) -> None:
+            retry_calls.append(dict(kwargs))
+            raise Retry("db retry", exc=kwargs.get("exc"))
 
         with monkeypatch.context() as mp:
-            mp.setattr(notif_service, "evaluate_all_due_price_alerts", _db_boom)
-            with pytest.raises(OperationalError):
-                await notif_service.evaluate_all_due_price_alerts()
+            mp.setattr(notif_service, "async_session_factory", lambda: _RaisingSession())
+            mp.setattr(evaluate_price_alerts, "retry", _capture_retry)
+            with pytest.raises(Retry):
+                await asyncio.to_thread(
+                    evaluate_price_alerts.apply,
+                    kwargs={"batch_size": 10, "max_batches": 1},
+                    throw=True,
+                )
+        assert len(retry_calls) == 1
+        assert isinstance(retry_calls[0].get("exc"), OperationalError)
+        assert retry_calls[0].get("countdown") == 15.0
+
+        # 4d. Retry exhaustion returns controlled failed status (never false completed)
+        with monkeypatch.context() as mp:
+            mp.setattr(notif_service, "async_session_factory", lambda: _RaisingSession())
+            exhausted_async_res = await asyncio.to_thread(
+                evaluate_price_alerts.apply,
+                kwargs={"batch_size": 10, "max_batches": 1},
+                retries=evaluate_price_alerts.max_retries,
+                throw=True,
+            )
+            exhausted_res = exhausted_async_res.get()
+        assert exhausted_res == {"status": "failed", "error_type": "OperationalError"}
+
+        # 4e. Confirm zero partial notifications created during DB failure attempts
+        async with async_session_factory() as check_sess:
+            notif_count_after = int(
+                (
+                    await check_sess.execute(
+                        select(func.count(Notification.id)).where(Notification.user_id == uid)
+                    )
+                ).scalar_one()
+            )
+        assert notif_count_after == notif_count_before
 
         # 5. Celery worker SoftTimeLimitExceeded handled cleanly (status='soft_timeout')
         def _soft_timeout(*_a: Any, **_kw: Any) -> Any:
