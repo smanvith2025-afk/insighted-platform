@@ -25,6 +25,7 @@ from app.modules.auth_profiles.router import router as s1_router
 from app.modules.auth_profiles.router import verification_router as s1_verification_router
 from app.modules.budget.router import DESCRIPTOR as S10_DESC
 from app.modules.budget.router import router as s10_router
+from app.modules.budget.router import watchlist_router as s10_watchlist_router
 from app.modules.compatibility.router import DESCRIPTOR as S7_DESC
 from app.modules.compatibility.router import router as s7_router
 from app.modules.discovery.router import DESCRIPTOR as S3_DESC
@@ -114,6 +115,7 @@ for _router in (
     s8_router,
     s9_router,
     s10_router,
+    s10_watchlist_router,
     s11_router,
     s12_router,
     s13_router,

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
+import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from fastapi import Depends, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -18,18 +20,23 @@ from app.core.security import (
 )
 from app.modules._base import ModuleDescriptor, build_module_router
 from app.modules.auth_profiles.models import User
-from app.modules.budget import service
-from app.modules.budget.schemas import SemesterBudgetUpsertRequest
+from app.modules.budget import service, watchlist
+from app.modules.budget.schemas import (
+    SemesterBudgetUpsertRequest,
+    WatchlistCreateRequest,
+    WatchlistSortLiteral,
+    WatchlistUpdateRequest,
+)
 
 DESCRIPTOR = ModuleDescriptor(
     code="S10",
     name="Budget Planning & Kit Builder",
     package="budget",
     target_phase=4,
-    status="checkpoint_4c_d",
+    status="checkpoint_4c_e",
     summary=(
         "Deterministic Decimal EMI calculator, owner-scoped semester budgets CRUD, "
-        "and 4-bucket budget-aware semester shopping planner."
+        "4-bucket budget-aware semester shopping planner, and student watchlists."
     ),
 )
 
@@ -168,3 +175,109 @@ async def get_shopping_plan(
         include_stale=include_stale,
     )
     return _envelope(plan.model_dump(mode="json"), request)
+
+
+watchlist_router = APIRouter(
+    prefix="/watchlist",
+    tags=["S10: watchlist"],
+)
+
+
+def _page_meta(page: int, page_size: int, total: int) -> dict[str, int]:
+    return {
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": max(1, math.ceil(total / page_size)) if total > 0 else 1,
+    }
+
+
+@watchlist_router.get(
+    "",
+    summary="List the authenticated student's watched variants enriched with active new offers",
+)
+async def list_watchlist(
+    request: Request,
+    under_target_only: bool = Query(default=False),
+    sort: WatchlistSortLiteral = Query(default="created_at_desc"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    items, total = await watchlist.list_watchlist(
+        db,
+        current_user=current_user,
+        under_target_only=under_target_only,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    return _envelope(
+        [i.model_dump(mode="json") for i in items],
+        request,
+        _page_meta(page, page_size, total),
+    )
+
+
+@watchlist_router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add an exact active product variant to the student's watchlist (cap 100)",
+    dependencies=[Depends(rate_limit_ip("watchlist_write_ip", 60, 60, fail_closed_on_outage=True))],
+)
+async def add_watchlist_item(
+    payload: WatchlistCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    item = await watchlist.add_watchlist_item(
+        db,
+        current_user=current_user,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(item.model_dump(mode="json"), request)
+
+
+@watchlist_router.patch(
+    "/{variant_id}",
+    summary="Update target budget or notes on a watched variant (owner-only, 404 on foreign ID)",
+    dependencies=[Depends(rate_limit_ip("watchlist_write_ip", 60, 60, fail_closed_on_outage=True))],
+)
+async def update_watchlist_item(
+    payload: WatchlistUpdateRequest,
+    request: Request,
+    variant_id: uuid.UUID = Path(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    item = await watchlist.update_watchlist_item(
+        db,
+        current_user=current_user,
+        variant_id=variant_id,
+        payload=payload,
+        client_ip=extract_client_ip(request),
+    )
+    return _envelope(item.model_dump(mode="json"), request)
+
+
+@watchlist_router.delete(
+    "/{variant_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a watched variant from the student's watchlist (owner-only, 404 on foreign ID)",
+    dependencies=[Depends(rate_limit_ip("watchlist_write_ip", 60, 60, fail_closed_on_outage=True))],
+)
+async def remove_watchlist_item(
+    request: Request,
+    variant_id: uuid.UUID = Path(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await watchlist.remove_watchlist_item(
+        db,
+        current_user=current_user,
+        variant_id=variant_id,
+        client_ip=extract_client_ip(request),
+    )

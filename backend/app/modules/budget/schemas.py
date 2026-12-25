@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 EmiModeLiteral = Literal["zero_interest", "standard_reducing_balance"]
 PlannerBucketLiteral = Literal["priced", "unpriced", "unlinked_to_catalog", "owned_excluded"]
+WatchlistSortLiteral = Literal["created_at_desc", "delta_asc"]
 
 
 class EmiMonthRowDTO(BaseModel):
@@ -92,3 +94,42 @@ class ShoppingPlanResponseDTO(BaseModel):
     items_unlinked_to_catalog: list[PlannerItemDTO]
     items_owned_excluded: int
     warnings: list[str]
+
+
+class WatchlistCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    variant_id: uuid.UUID
+    target_budget_inr: Decimal | None = None
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class WatchlistUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_budget_inr: Decimal | None = None
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class WatchlistItemDTO(BaseModel):
+    id: uuid.UUID
+    variant_id: uuid.UUID
+    product_id: uuid.UUID
+    product_title: str
+    variant_label: str
+    product_is_active: bool
+    target_budget_inr: Decimal | None = None
+    notes: str | None = None
+    best_offer_id: uuid.UUID | None = None
+    seller_name: str | None = None
+    comparable_total_inr: Decimal | None = None
+    base_known_cost_inr: Decimal | None = None
+    shipping_unknown: bool | None = None
+    tax_status: str | None = None
+    price_state: str | None = None
+    freshness_tier: str | None = None
+    source_type: str | None = None
+    last_verified_at: datetime | None = None
+    target_delta_inr: Decimal | None = None
+    created_at: datetime
+    updated_at: datetime
