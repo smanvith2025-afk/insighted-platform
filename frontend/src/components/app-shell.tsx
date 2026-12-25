@@ -43,6 +43,12 @@ export function AppShell() {
                 Dashboard
               </Link>
             )}
+            <Link href="/discover" className={navLinkClass("/discover")}>
+              Discover
+            </Link>
+            <Link href="/budget" className={navLinkClass("/budget")}>
+              Budget &amp; EMI
+            </Link>
             <Link href="/academic/colleges" className={navLinkClass("/academic/colleges")}>
               Colleges
             </Link>
@@ -54,6 +60,9 @@ export function AppShell() {
             </Link>
             {user && (
               <>
+                <Link href="/watchlist" className={navLinkClass("/watchlist")}>
+                  Watchlist
+                </Link>
                 <Link href="/checklist" className={navLinkClass("/checklist")}>
                   Checklist
                 </Link>
