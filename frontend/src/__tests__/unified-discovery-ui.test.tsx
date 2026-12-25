@@ -198,7 +198,7 @@ describe("Student-first unified discovery UI/UX", () => {
     expect(screen.getByRole("link", { name: /InsightEd/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Discover" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Compare" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "AI Assistant" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /AI Assistant/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Student Ecosystem/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Saved/i })).toBeInTheDocument();
 

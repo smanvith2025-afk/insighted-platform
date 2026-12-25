@@ -92,28 +92,44 @@ _EXCLUDE_BRAND_RE = re.compile(
 
 _USE_CASE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ml_ai", ("ml", "machine learning", "ai/ml", "ai", "deep learning", "cuda", "pytorch")),
-    ("cad_3d", ("cad", "solidworks", "autocad", "blender", "3d render", "ansys", "simulation", "simulations")),
+    (
+        "cad_3d",
+        ("cad", "solidworks", "autocad", "blender", "3d render", "ansys", "matlab", "simulation", "simulations"),
+    ),
     ("gaming", ("gaming", "gamer", "esports", "fps", "rtx")),
     ("creator", ("creator", "video editing", "premiere", "davinci", "color grading", "colour grading")),
-    ("workstation", ("workstation", "engineering", "zbook", "precision", "thinkpad p")),
+    ("workstation", ("workstation", "engineering", "engineering workloads", "zbook", "precision", "thinkpad p")),
     ("ultrabook", ("ultrabook", "thin and light", "portable", "lightweight", "light weight", "light-weight")),
-    ("coding", ("coding", "programming", "software", "cs", "computer science", "developer", "dev")),
+    (
+        "coding",
+        ("coding", "programming", "software", "cs", "cse", "btech", "computer science", "developer", "dev",
+         "engineering student"),
+    ),
 )
 
 _FEATURE_PREF_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "good_display",
-        ("good display", "great display", "beautiful display", "oled", "amoled", "mini-led",
-         "color accurate", "colour accurate", "high contrast", "2.8k", "3k", "4k", "qhd", "retina"),
+        ("good display", "great display", "excellent display", "display quality", "vivid display",
+         "accurate display", "best display", "sharp display", "beautiful display", "oled", "amoled",
+         "mini-led", "color accurate", "colour accurate", "high contrast", "2.8k", "3k", "4k", "qhd", "retina"),
     ),
     (
         "lightweight",
         ("light weight", "lightweight", "light-weight", "thin and light", "portable", "ultrabook", "compact"),
     ),
-    ("long_battery", ("long battery", "battery life", "all day battery", "all-day battery")),
-    ("powerful_performance", ("powerful", "performance", "heavy", "multitasking", "simulation", "simulations")),
+    ("long_battery", ("long battery", "battery life", "all day battery", "all-day battery", "good battery")),
+    (
+        "powerful_performance",
+        ("powerful", "performance", "heavy", "multitasking", "simulation", "simulations",
+         "engineering workloads", "workloads"),
+    ),
     ("gaming_graphics", ("gaming", "gamer", "rtx", "dedicated gpu", "esports", "fps")),
-    ("programming", ("programming", "coding", "developer", "software dev", "computer science", "cs")),
+    (
+        "programming",
+        ("programming", "coding", "developer", "software dev", "computer science", "cs", "cse", "btech",
+         "all-round", "all round"),
+    ),
     ("ai_ml", ("ai/ml", "machine learning", "deep learning", "cuda", "pytorch", "ai")),
     ("video_editing", ("video editing", "creator", "premiere", "davinci", "blender", "color grading")),
     ("upgradeable_ram", ("upgradeable", "upgradable", "expandable ram")),
@@ -306,12 +322,14 @@ def understand_query(
         specs["cpu"] = re.sub(r"\s+", " ", m_cpu.group(1)).strip()
     if m_gpu := _GPU_RE.search(sanitized):
         specs["gpu"] = re.sub(r"\s+", " ", m_gpu.group(1)).strip().upper()
+        specs["gpu_comparator"] = "gte"
     if m_vram := _VRAM_RE.search(sanitized):
         specs["vram_gb"] = int(m_vram.group(1))
     for m_ram in _RAM_RE.finditer(sanitized):
         val = int(m_ram.group(1))
         if val in {4, 8, 12, 16, 24, 32, 36, 48, 64, 96, 128}:
             specs["ram_gb"] = val
+            specs["ram_comparator"] = "gte"
             if m_ram.group(2):
                 specs["ram_type"] = m_ram.group(2).upper()
             break

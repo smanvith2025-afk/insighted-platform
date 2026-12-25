@@ -171,30 +171,22 @@ def main() -> int:
         )
 
         # ------------------------------------------------------------------
-        # Journey 3: Prompt-to-BOM -> Group Purchase (Variant + MOQ + Deadline)
+        # Journey 3: Compatibility Check -> Group Purchase (Variant + MOQ + Deadline)
         # ------------------------------------------------------------------
-        s_bom, bom_resp = _api(
-            "POST",
-            "/api/v1/assistant/bom",
-            {"goal": "Arduino ESP32 IoT sensor kit", "budget_inr": 15000, "max_items": 5},
-        )
-        bom_items = bom_resp["data"]["items"]
-        has_safety = any(it["auto_added_accessory"] for it in bom_items)
         grp_payload = {
             "college_id": college_id,
-            "title": "E2E BOM IoT Batch",
+            "title": "E2E Semester IoT Batch",
             "variant_id": variant_id,
             "bom_items": [
                 {
-                    "variant_id": it.get("variant_id"),
-                    "title": it["title"],
-                    "model_number": it.get("model_number"),
-                    "quantity": it["quantity"],
-                    "unit_price_inr": float(it["unit_price_inr"]) if it.get("unit_price_inr") else None,
-                    "slot_role": it.get("slot_role"),
-                    "auto_added_accessory": it["auto_added_accessory"],
+                    "variant_id": variant_id,
+                    "title": "E2E Engineering Starter Kit",
+                    "model_number": None,
+                    "quantity": 1,
+                    "unit_price_inr": None,
+                    "slot_role": "primary",
+                    "auto_added_accessory": False,
                 }
-                for it in bom_items
             ],
             "moq": 2,
             "max_participants": 10,
@@ -213,18 +205,16 @@ def main() -> int:
             token=seller_tok,
         )
         record(
-            "J3_bom_to_group_purchase",
+            "J3_group_purchase_moq_and_deadline",
             (
-                s_bom == 200
-                and has_safety
-                and s_grp == 201
+                s_grp == 201
                 and grp_resp["data"]["variant_id"] == variant_id
                 and s_join == 200
                 and join_resp["data"]["status"] == "target_reached"
                 and s_dup == 409
                 and s_past == 422
             ),
-            f"bom={s_bom} safety={has_safety} grp={s_grp} target={join_resp['data']['status']} dup={s_dup} past={s_past}",
+            f"grp={s_grp} target={join_resp['data']['status']} dup={s_dup} past={s_past}",
         )
 
         # ------------------------------------------------------------------
@@ -347,30 +337,15 @@ def main() -> int:
         )
 
         # ------------------------------------------------------------------
-        # Journey 7: AI Companion SSE Streaming (Supported vs Unsupported Query)
+        # Journey 7: Removed AI Companion Endpoints Return 404
         # ------------------------------------------------------------------
-        page.goto(BASE_FE + "/assistant", wait_until="domcontentloaded", timeout=20000)
-        page.fill("input[placeholder*='SolidWorks']", "Find a Mitutoyo caliper under 90000")
-        page.get_by_role("button", name="Ask").click()
-        page.wait_for_selector("text=Numbers verified", timeout=15000)
-        sup_text = page.locator("body").inner_text()
-
-        # Unsupported query: must explicitly disclose no matches and NOT invent prices
-        s_unsup, unsup_resp = _api(
-            "POST",
-            "/api/v1/assistant/chat",
-            {"message": "Find a Zxqy999QuantumWidget non-existent product"},
-        )
-        ud = unsup_resp["data"]
+        fe_resp = page.goto(BASE_FE + "/assistant", wait_until="domcontentloaded", timeout=20000)
+        s_gone_status, _ = _api("GET", "/api/v1/assistant/status")
+        s_gone_chat, _ = _api("POST", "/api/v1/assistant/chat", {"message": "hi"})
         record(
-            "J7_ai_companion_sse_and_grounding",
-            "Numbers verified" in sup_text
-            and "Fallback:" in sup_text
-            and s_unsup == 200
-            and len(ud["citations"]) == 0
-            and len(ud["missing_information"]) >= 1
-            and ud["numeric_verification"]["verified"] is True,
-            f"sse_verified=True fallback_shown={'Fallback:' in sup_text} unsup_citations={len(ud['citations'])} missing={len(ud['missing_information'])}",
+            "J7_ai_companion_removed_404",
+            (fe_resp is not None and fe_resp.status == 404) and s_gone_status == 404 and s_gone_chat == 404,
+            f"fe={fe_resp.status if fe_resp else None} status={s_gone_status} chat={s_gone_chat}",
         )
 
         browser.close()

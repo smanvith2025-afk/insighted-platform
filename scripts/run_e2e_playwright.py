@@ -21,7 +21,6 @@ ROUTES = [
     "/discover",
     "/compare",
     "/compatibility",
-    "/assistant",
     "/marketplace",
     "/rentals",
     "/labs",
@@ -123,20 +122,17 @@ def main() -> int:
         page.wait_for_selector("text=Overall Verdict:", timeout=10000)
         print("[PASS] interactive /compatibility evaluates software matrix live")
 
-        # Interactive flow 3: /assistant Prompt-to-BOM generates real BOM + safety accessory
-        page.goto(BASE_FE + "/assistant", wait_until="domcontentloaded", timeout=20000)
-        page.get_by_role("button", name="Prompt-to-BOM").click()
-        page.get_by_role("button", name="Generate BOM").click()
-        page.wait_for_selector("text=Export CSV", timeout=10000)
-        page.wait_for_selector("text=logic-level shifter", timeout=10000)
-        print("[PASS] interactive /assistant Prompt-to-BOM injects safety accessory live")
+        # Removed AI companion route must return 404
+        gone = page.goto(BASE_FE + "/assistant", wait_until="domcontentloaded", timeout=20000)
+        assert gone is not None and gone.status == 404, f"Expected /assistant 404, got {gone.status if gone else None}"
+        print("[PASS] removed /assistant route returns HTTP 404")
 
         browser.close()
 
     if failures:
         print("E2E_FAILURES:", failures)
         return 1
-    print(f"E2E_ALL_PASSED ({len(ROUTES)} routes + 3 interactive live journeys)")
+    print(f"E2E_ALL_PASSED ({len(ROUTES)} routes + 2 interactive live journeys + /assistant 404)")
     return 0
 
 

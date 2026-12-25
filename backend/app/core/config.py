@@ -66,16 +66,6 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://redis:6379/1"
     celery_result_backend: str = "redis://redis:6379/2"
 
-    # LLM provider abstraction (Decision #8)
-    llm_provider: str = "ollama"
-    gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
-    ollama_enabled: bool = False
-    ollama_base_url: str = "http://host.docker.internal:11434"
-    ollama_model: str = "llama3.2:3b"
-    llm_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
-    llm_max_retries: int = Field(default=1, ge=0, le=3)
-
     # Free & authorized external connectors only (Decision #9)
     digikey_client_id: str = ""
     digikey_client_secret: str = ""
@@ -89,20 +79,11 @@ class Settings(BaseSettings):
     open_world_browser_max_concurrency: int = Field(default=2, ge=1, le=4)
     open_world_browser_timeout_seconds: float = Field(default=12.0, ge=3.0, le=30.0)
     open_world_max_page_bytes: int = Field(default=2_097_152, ge=65_536, le=5_242_880)
-    open_world_llm_fallback_enabled: bool = False
     open_icecat_username: str = "openicecat-live"
     open_icecat_app_key: str = ""
     brave_search_api_key: str = ""
     searxng_base_url: str = ""
     discovery_bot_user_agent: str = "InsightEdBot/0.1 (+https://insighted.local/bot)"
-
-    @field_validator("llm_provider")
-    @classmethod
-    def validate_llm_provider(cls, value: str) -> str:
-        normalized = value.strip().lower()
-        if normalized not in {"gemini", "ollama"}:
-            raise ValueError("LLM_PROVIDER must be 'gemini' or 'ollama'")
-        return normalized
 
     @field_validator("email_provider")
     @classmethod

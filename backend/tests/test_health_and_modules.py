@@ -1,11 +1,8 @@
-"""Tests for health probes, RFC 7807 errors, 13 registered modules, and LLMProvider contract."""
+"""Tests for health probes, RFC 7807 errors, and 12 registered logical modules."""
 
 from __future__ import annotations
 
 from httpx import AsyncClient
-
-from app.core.config import Settings
-from app.modules.ai_assistant.providers import GeminiProvider, OllamaProvider, build_llm_provider
 
 
 async def test_health_live(client: AsyncClient) -> None:
@@ -23,18 +20,18 @@ async def test_health_ready(client: AsyncClient) -> None:
     body = resp.json()
     assert body["status"] == "ready"
     assert body["checks"]["postgres"]["status"] == "ok"
-    assert body["checks"]["postgres"]["alembic_revision"] == "20261225_0007"
+    assert body["checks"]["postgres"]["alembic_revision"] == "20261226_0009"
     assert body["checks"]["redis"]["status"] == "ok"
     assert body["checks"]["celery_broker"]["status"] == "ok"
 
 
-async def test_all_13_modules_registered_and_reachable(client: AsyncClient) -> None:
+async def test_all_12_modules_registered_and_reachable(client: AsyncClient) -> None:
     resp = await client.get("/api/v1/modules")
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["meta"]["total_modules"] == 13
+    assert payload["meta"]["total_modules"] == 12
     codes = {item["code"] for item in payload["data"]}
-    assert codes == {f"S{i}" for i in range(1, 14)}
+    assert codes == {f"S{i}" for i in range(1, 14) if i != 9}
 
     prefixes = [
         "/api/v1/auth/status",
@@ -45,7 +42,6 @@ async def test_all_13_modules_registered_and_reachable(client: AsyncClient) -> N
         "/api/v1/specs/status",
         "/api/v1/compatibility/status",
         "/api/v1/recommendations/status",
-        "/api/v1/assistant/status",
         "/api/v1/budget/status",
         "/api/v1/marketplace/status",
         "/api/v1/notifications/status",
@@ -54,6 +50,11 @@ async def test_all_13_modules_registered_and_reachable(client: AsyncClient) -> N
     for path in prefixes:
         mod_resp = await client.get(path)
         assert mod_resp.status_code == 200, f"Module status failed: {path}"
+
+    # Verify removed AI companion endpoints return 404
+    for removed in ("/api/v1/assistant/status", "/api/v1/assistant/chat", "/api/v1/assistant/bom"):
+        gone = await client.get(removed) if removed.endswith("status") else await client.post(removed, json={})
+        assert gone.status_code == 404, f"Removed endpoint should be 404: {removed}"
 
 
 async def test_rfc7807_404_error_format(client: AsyncClient) -> None:
@@ -65,11 +66,3 @@ async def test_rfc7807_404_error_format(client: AsyncClient) -> None:
     assert "title" in body
     assert "detail" in body
     assert body["instance"] == "/api/v1/nonexistent-endpoint"
-
-
-def test_llm_provider_interchangeable_factory() -> None:
-    ollama_cfg = Settings(llm_provider="ollama")
-    assert isinstance(build_llm_provider(ollama_cfg), OllamaProvider)
-
-    gemini_cfg = Settings(llm_provider="gemini", gemini_api_key="")
-    assert isinstance(build_llm_provider(gemini_cfg), GeminiProvider)

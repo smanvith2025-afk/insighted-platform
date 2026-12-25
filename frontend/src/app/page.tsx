@@ -164,12 +164,12 @@ export default function HomePage() {
           </p>
         </Link>
         <Link
-          href="/assistant"
+          href="/compatibility"
           className="ie-surface rounded-2xl p-5 transition-all hover:border-[var(--accent)]"
         >
-          <h3 className="text-base font-semibold text-[var(--text-primary)]">Grounded AI Assistant</h3>
+          <h3 className="text-base font-semibold text-[var(--text-primary)]">Software Compatibility</h3>
           <p className="mt-1.5 text-sm text-[var(--text-secondary)]">
-            Ask in plain English or turn a project idea into an exportable Bill of Materials.
+            Check MATLAB, SolidWorks, PyTorch, and AutoCAD hardware readiness before you buy.
           </p>
         </Link>
         <Link

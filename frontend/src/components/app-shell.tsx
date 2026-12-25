@@ -86,9 +86,6 @@ export function AppShell() {
           <Link href="/compare" onClick={closeMenus} className={navClass(isActive("/compare"))}>
             Compare
           </Link>
-          <Link href="/assistant" onClick={closeMenus} className={navClass(isActive("/assistant"))}>
-            AI Assistant
-          </Link>
 
           {/* Student Ecosystem dropdown */}
           <div className="relative">
@@ -273,9 +270,6 @@ export function AppShell() {
             </Link>
             <Link href="/compare" onClick={closeMenus} className={`block ${navClass(isActive("/compare"))}`}>
               Compare
-            </Link>
-            <Link href="/assistant" onClick={closeMenus} className={`block ${navClass(isActive("/assistant"))}`}>
-              AI Assistant
             </Link>
             <Link href="/watchlist" onClick={closeMenus} className={`block ${navClass(isActive("/watchlist"))}`}>
               Saved &amp; Budget

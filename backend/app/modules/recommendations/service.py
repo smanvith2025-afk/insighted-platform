@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.discovery.models import Brand, Product, ProductVariant
 from app.modules.discovery.open_world.integrator import format_canonical_card
+from app.modules.discovery.open_world.query_understanding import understand_query
+from app.modules.discovery.open_world.ranking import score_and_annotate_card, sort_and_group_cards
 from app.modules.pricing.models import Offer
 from app.modules.specifications.models import ProductSpecification
 
@@ -31,7 +33,7 @@ async def recommend_products(
     include_unpriced: bool = True,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """Return unified, provenance-backed product recommendations."""
+    """Return unified, brand-neutral, provenance-backed product recommendations."""
     stmt = (
         select(ProductVariant, Product, Brand)
         .join(Product, Product.id == ProductVariant.product_id)
@@ -54,7 +56,7 @@ async def recommend_products(
                 | func.lower(func.coalesce(Brand.name, "")).contains(tok)
             )
 
-    rows = (await db.execute(stmt.limit(limit * 3))).all()
+    rows = (await db.execute(stmt.limit(max(limit * 5, 100)))).all()
     if not rows:
         return []
 
@@ -80,7 +82,12 @@ async def recommend_products(
     ).scalars().all():
         best_offer_by_var.setdefault(off.variant_id, off)
 
-    scored: list[tuple[Decimal, dict[str, Any]]] = []
+    intent = understand_query(
+        q or "",
+        category=category_slug,
+        budget_max_inr=max_budget_inr,
+    )
+    annotated: list[dict[str, Any]] = []
     for var, prod, b_obj in rows:
         best_offer = best_offer_by_var.get(var.id)
         if max_budget_inr is not None and best_offer is not None and best_offer.current_price > max_budget_inr:
@@ -89,17 +96,19 @@ async def recommend_products(
             continue
 
         specs = specs_by_var.get(var.id, [])
-        verified_spec_count = sum(1 for s in specs if s.is_verified)
-        score = Decimal("0.50")
-        score += Decimal(min(verified_spec_count, 5)) * Decimal("0.06")
-        if var.model_number:
-            score += Decimal("0.10")
-        if best_offer is not None:
-            score += Decimal("0.10")
         card = format_canonical_card(prod, var, b_obj, specs, best_offer)
-        card["recommendation_score"] = str(min(score, Decimal("1.00")).quantize(Decimal("0.01")))
-        card["price_eligible_without_offer"] = best_offer is None
-        scored.append((score, card))
+        scored_card, match_score, _, _ = score_and_annotate_card(card, intent, is_exact_sku=False)
+        scored_card["recommendation_score"] = str(
+            (Decimal(str(match_score)) / Decimal("100")).quantize(Decimal("0.01"))
+        )
+        scored_card["price_eligible_without_offer"] = best_offer is None
+        annotated.append(scored_card)
 
-    scored.sort(key=lambda item: (-item[0], item[1]["title"]))
-    return [card for _s, card in scored[:limit]]
+    should_group = not (intent.product_family or intent.sku or intent.model_number)
+    brand_cap = 2 if (should_group and not intent.brand) else None
+    return sort_and_group_cards(
+        annotated,
+        "relevance",
+        group_by_family=should_group,
+        max_per_brand_top=brand_cap,
+    )[:limit]

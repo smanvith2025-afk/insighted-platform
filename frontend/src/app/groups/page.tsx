@@ -41,7 +41,7 @@ export default function GroupsPage() {
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold text-[#e6ecf5]">Student Group Purchases</h1>
           <p className="text-sm text-[#98a4b8]">
-            Coordinate bulk demand for dev kits, lab supplies, and Prompt-to-BOM lists without
+            Coordinate bulk demand for dev kits, lab supplies, and semester requirement lists without
             holding funds or fabricating bulk discounts.
           </p>
         </div>
@@ -88,7 +88,7 @@ export default function GroupsPage() {
         <p className="text-sm text-[#98a4b8]">Loading group purchases…</p>
       ) : items.length === 0 ? (
         <div className="rounded-xl border border-[#232b3b] bg-[#121721] p-8 text-center text-sm text-[#98a4b8]">
-          No active purchasing groups yet. Start one from a product page or Prompt-to-BOM.
+          No active purchasing groups yet. Start one from a product page or semester checklist.
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">

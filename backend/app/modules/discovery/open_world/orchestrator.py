@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +21,8 @@ from app.modules.discovery.open_world.identity_and_evidence import resolve_and_v
 from app.modules.discovery.open_world.integrator import format_canonical_card, integrate_candidate
 from app.modules.discovery.open_world.models import DiscoveryCandidate, DiscoveryJob, DiscoverySource
 from app.modules.discovery.open_world.query_understanding import DiscoveryIntent, understand_query
+from app.modules.discovery.open_world.ranking import score_and_annotate_card as _brand_neutral_score
+from app.modules.discovery.open_world.ranking import sort_and_group_cards as _sort_and_group_cards
 from app.modules.discovery.open_world.search_providers import (
     OpenWorldSourceAdapter,
     RestrictedSourceStubAdapter,
@@ -106,29 +107,9 @@ _DESCRIPTOR_STOP = frozenset(
         "display", "screen", "programming", "coding", "gaming", "student", "students", "oled",
         "battery", "life", "long", "quiet", "cool", "powerful", "performance", "video", "editing",
         "simulations", "simulation", "upgradeable", "upgradable", "portable", "thin", "slim",
+        "all", "round", "all-round", "cse", "excellent", "quality", "workloads", "workload",
+        "development", "dev", "better", "higher", "engineering",
     }
-)
-
-_GAMING_FAMILIES = (
-    "rog", "zephyrus", "strix", "tuf", "legion", "loq", "victus",
-    "omen", "g15", "alienware", "predator", "nitro", "katana", "cyborg", "stealth",
-)
-_LIGHTWEIGHT_FAMILIES = (
-    "air", "slim", "g14", "zenbook", "xps 13", "xps 14", "gram", "swift",
-    "pavilion", "inspiron 14", "probook", "latitude", "thinkpad e14",
-    "thinkpad p14s", "thinkpad x1", "macbook pro 14", "13-inch", "14-inch", '14"',
-)
-_DISPLAY_FAMILIES = (
-    "oled", "macbook", "zephyrus", "zenbook", "proart", "xps",
-    "spectre", "yoga pro", "galaxy book", "p14s",
-)
-_PROGRAMMING_FAMILIES = (
-    "thinkpad", "macbook", "probook", "latitude", "inspiron", "zephyrus",
-    "ideapad", "vivobook", "loq", "p14s", "pavilion",
-)
-_WORKSTATION_FAMILIES = (
-    "workstation", "p14s", "p16", "precision", "zbook", "zephyrus",
-    "macbook pro", "loq", "g15", "legion", "proart",
 )
 
 
@@ -149,10 +130,6 @@ def _fmt_inr(val: Decimal) -> str:
         groups.append(rest)
     groups.reverse()
     return f"{sign}₹{','.join(groups)},{last3}"
-
-
-def _has_term(text: str, terms: tuple[str, ...]) -> bool:
-    return any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text) for t in terms)
 
 
 def _build_budget_resolution(intent: DiscoveryIntent) -> dict[str, Any]:
@@ -194,246 +171,23 @@ def _score_and_annotate_card(
     *,
     is_exact_sku: bool,
 ) -> tuple[dict[str, Any], float, float, float]:
-    """Return (annotated_card, relevance_score, perf_score, portability_score)."""
-    title = str(card.get("title") or "")
-    brand = str(card.get("brand") or "")
-    var_label = str(card.get("variant_label") or "")
-    model = str(card.get("model_number") or "")
-    hay = f"{title} {brand} {var_label} {model}".lower()
-    spec_text = " ".join(
-        f"{s.get('attr_key', '')} {s.get('value_text') or s.get('value_numeric') or ''}"
-        for s in (card.get("specifications") or [])
-    ).lower()
-    combined = f"{hay} {spec_text}"
+    """Delegate scoring to brand-neutral MCDA engine with separate evidence confidence."""
+    return _brand_neutral_score(card, intent, is_exact_sku=is_exact_sku)
 
-    score = 1.0
-    perf = 1.0
-    port = 1.0
-    reasons: list[str] = []
-    tradeoffs: list[str] = []
 
-    if is_exact_sku:
-        score += 10.0
-        reasons.append("Exact model/SKU match")
-    if intent.brand and brand.lower() == intent.brand.lower():
-        score += 2.0
-        reasons.append(f"Matches brand preference ({brand})")
-    if intent.product_family and intent.product_family in hay:
-        score += 3.5
-        reasons.append(f"Matches {intent.product_family.title()} product line")
-
-    is_gaming_line = _has_term(hay, _GAMING_FAMILIES)
-    is_light_line = _has_term(hay, _LIGHTWEIGHT_FAMILIES)
-    is_display_line = _has_term(hay, _DISPLAY_FAMILIES)
-    is_prog_line = _has_term(hay, _PROGRAMMING_FAMILIES)
-    is_ws_line = _has_term(hay, _WORKSTATION_FAMILIES)
-    has_16gb = "16gb" in combined or "32gb" in combined or "64gb" in combined
-    has_8gb = "8gb" in combined and not has_16gb
-    is_mac = "macbook" in hay or "apple" in brand.lower()
-
-    if is_gaming_line or is_ws_line:
-        perf += 3.0
-    if has_16gb:
-        perf += 1.0
-    if is_light_line:
-        port += 3.0
-    elif is_gaming_line and "g14" not in hay:
-        port -= 1.0
-
-    feats = set(intent.feature_preferences)
-    uses = set(intent.use_cases)
-
-    if "gaming_graphics" in feats or "gaming" in uses:
-        if is_gaming_line or "rtx" in combined or "gpu" in combined:
-            score += 3.0
-            reasons.append("Performance/gaming-oriented laptop line")
-        elif is_mac:
-            score -= 0.4
-            tradeoffs.append("macOS has limited native support for many PC games")
-        else:
-            tradeoffs.append("Not marketed as a dedicated gaming laptop — check GPU specs")
-
-    if "programming" in feats or "coding" in uses:
-        if is_prog_line:
-            score += 2.0
-            reasons.append("Well-suited family for coding & dev multitasking")
-        if has_16gb:
-            score += 1.2
-            reasons.append("16GB+ memory configuration listed")
-        elif has_8gb:
-            score -= 0.5
-            tradeoffs.append("8GB RAM configuration can feel tight for Docker/IDEs")
-
-    if "lightweight" in feats or "ultrabook" in uses:
-        if is_light_line:
-            score += 2.5
-            reasons.append("Compact/portable form factor (13–14\" or slim line)")
-        elif is_gaming_line:
-            tradeoffs.append("Gaming-class chassis is typically heavier than ultrabooks")
-
-    if "good_display" in feats or "creator" in uses or "video_editing" in feats:
-        if is_display_line:
-            score += 2.0
-            reasons.append("Series known for higher-tier display options — verify panel spec")
-        if "oled" in combined:
-            score += 2.0
-            reasons.append("OLED panel listed for deep contrast")
-
-    if "ai_ml" in feats or "ml_ai" in uses or "cad_3d" in uses:
-        if is_gaming_line or is_ws_line:
-            score += 2.2
-            reasons.append("Higher-tier compute/workstation class for heavy workloads")
-        if is_mac and "cad_3d" in uses:
-            tradeoffs.append("Windows-only CAD tools (e.g., SOLIDWORKS) require Windows hardware")
-
-    if "powerful_performance" in feats and (is_ws_line or is_gaming_line or has_16gb):
-        score += 1.5
-
-    if "long_battery" in feats and is_light_line:
-        score += 1.5
-        reasons.append("Ultrabook/portable line typically prioritizes battery efficiency")
-
-    # Query-specific GPU / spec token check (honest disclosure if unverified!)
-    req_gpu = str(intent.required_specs.get("gpu") or "").lower()
-    if req_gpu:
-        if req_gpu in combined:
-            score += 4.0
-            reasons.append(f"Listed with {req_gpu.upper()}")
-        elif is_gaming_line or is_ws_line:
-            tradeoffs.append(f"{req_gpu.upper()} not yet verified for this catalogue configuration")
-
-    price_str = card.get("price_inr")
-    if price_str is not None:
-        if intent.budget_max_inr is not None and Decimal(price_str) <= intent.budget_max_inr:
-            score += 1.5
-            reasons.append(f"Within {_fmt_inr(intent.budget_max_inr)} budget")
-    else:
-        tradeoffs.append("Live retail price currently unavailable — verify current seller pricing")
-
-    if not card.get("specifications"):
-        tradeoffs.append("Detailed hardware specs not yet verified in evidence")
-
-    if not reasons:
-        reasons.append("Matches your selected product category")
-
-    # Separate Evidence Confidence (never confuse high match potential with strong evidence!)
-    specs_list = card.get("specifications") or []
-    verified_specs = sum(1 for s in specs_list if s.get("is_verified"))
-    rev_sum = card.get("review_summary") or {}
-    pro_cnt = int(rev_sum.get("pro_review_count") or 0)
-    owner_cnt = int(rev_sum.get("owner_review_count") or 0)
-    has_price = price_str is not None
-
-    ev_points = (
-        (2 if verified_specs >= 5 else 1 if verified_specs >= 2 else 0)
-        + (1 if has_price else 0)
-        + (1 if pro_cnt > 0 else 0)
-        + (1 if owner_cnt > 0 else 0)
+def _sort_unified_cards(
+    cards: list[dict[str, Any]],
+    sort_by: str,
+    *,
+    group_by_family: bool = True,
+    max_per_brand_top: int | None = 2,
+) -> list[dict[str, Any]]:
+    return _sort_and_group_cards(
+        cards,
+        sort_by,
+        group_by_family=group_by_family,
+        max_per_brand_top=max_per_brand_top,
     )
-    evidence_confidence = "high" if ev_points >= 4 else ("medium" if ev_points >= 2 else "low")
-    if pro_cnt > 0:
-        pro_label = rev_sum.get("pro_score_label")
-        score += 1.5
-        reasons.append(f"Independent review: {pro_label}" if pro_label else f"{pro_cnt} professional review(s)")
-    if owner_cnt > 0:
-        score += 0.6
-
-    # Hard constraints check (explicit GPU/RAM/brand/budget)
-    satisfied_prefs: list[str] = []
-    failed_reqs: list[str] = []
-    if req_gpu:
-        if req_gpu in combined:
-            satisfied_prefs.append(req_gpu.upper())
-        else:
-            failed_reqs.append(f"{req_gpu.upper()} not verified")
-    req_ram = intent.required_specs.get("ram_gb")
-    if req_ram:
-        if f"{req_ram}gb" in combined.replace(" ", ""):
-            satisfied_prefs.append(f"{req_ram}GB RAM")
-        else:
-            failed_reqs.append(f"{req_ram}GB RAM not verified")
-    if "gaming_graphics" in feats and (is_gaming_line or "rtx" in combined):
-        satisfied_prefs.append("Gaming GPU")
-    if "programming" in feats and (is_prog_line or has_16gb):
-        satisfied_prefs.append("Programming")
-    if "lightweight" in feats and is_light_line:
-        satisfied_prefs.append("Lightweight")
-    if "good_display" in feats and (is_display_line or "oled" in combined):
-        satisfied_prefs.append("Display quality")
-    if "long_battery" in feats and ("battery_wh" in combined or is_light_line):
-        satisfied_prefs.append("Battery")
-    if price_str is not None and intent.budget_max_inr is not None:
-        if Decimal(price_str) <= intent.budget_max_inr:
-            satisfied_prefs.append(f"Within {_fmt_inr(intent.budget_max_inr)}")
-        else:
-            failed_reqs.append(f"Over {_fmt_inr(intent.budget_max_inr)}")
-
-    dedup_reasons = list(dict.fromkeys(reasons))[:4]
-    dedup_tradeoffs = list(dict.fromkeys(tradeoffs))[:3]
-    enriched = {
-        **card,
-        "match_score": round(min(100.0, max(5.0, score * 6.5)), 1),
-        "evidence_confidence": evidence_confidence,
-        "evidence_summary": {
-            "verified_spec_count": verified_specs,
-            "total_spec_count": len(specs_list),
-            "has_live_or_cached_price": has_price,
-            "pro_review_count": pro_cnt,
-            "owner_review_count": owner_cnt,
-        },
-        "satisfied_preferences": list(dict.fromkeys(satisfied_prefs)),
-        "failed_requirements": list(dict.fromkeys(failed_reqs)),
-        "match_reasons": dedup_reasons,
-        "tradeoffs": dedup_tradeoffs,
-        "_perf_score": perf,
-        "_port_score": port,
-    }
-    return enriched, score, perf, port
-
-
-def _sort_unified_cards(cards: list[dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
-    def _clean(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for c in items:
-            cp = dict(c)
-            cp.pop("_perf_score", None)
-            cp.pop("_port_score", None)
-            out.append(cp)
-        return out
-
-    if sort_by == "price_asc":
-        ordered = sorted(
-            cards,
-            key=lambda c: (
-                0 if c.get("price_inr") is not None else 1,
-                Decimal(c["price_inr"]) if c.get("price_inr") is not None else Decimal("999999999"),
-                -float(c.get("match_score") or 0),
-            ),
-        )
-    elif sort_by == "performance":
-        ordered = sorted(
-            cards,
-            key=lambda c: (
-                -float(c.get("_perf_score") or 0),
-                -float(c.get("match_score") or 0),
-                str(c.get("title")),
-            ),
-        )
-    elif sort_by == "portability":
-        ordered = sorted(
-            cards,
-            key=lambda c: (
-                -float(c.get("_port_score") or 0),
-                -float(c.get("match_score") or 0),
-                str(c.get("title")),
-            ),
-        )
-    else:
-        ordered = sorted(
-            cards,
-            key=lambda c: (-float(c.get("match_score") or 0), str(c.get("title") or "")),
-        )
-    return _clean(ordered)
 
 
 async def find_local_matches(
@@ -506,7 +260,7 @@ async def find_local_matches(
             )
         stmt = stmt.where(or_(*or_terms))
 
-    rows = (await db.execute(stmt.limit(60))).scalars().all()
+    rows = (await db.execute(stmt.limit(250))).scalars().all()
     for r in rows:
         if r.id not in seen_ids:
             variants.append(r)
@@ -524,7 +278,7 @@ async def find_local_matches(
                     Product.deleted_at.is_(None),
                     ProductCategory.slug == intent.category_slug,
                 )
-                .limit(40)
+                .limit(120)
             )
         ).scalars().all()
         for r in fb_rows:
@@ -551,7 +305,9 @@ async def find_local_matches(
         )
         filtered.append(scored)
 
-    ordered = _sort_unified_cards(filtered, sort_by)
+    should_group = not (intent.product_family or intent.sku or intent.model_number)
+    brand_cap = 2 if (should_group and not intent.brand) else None
+    ordered = _sort_unified_cards(filtered, sort_by, group_by_family=should_group, max_per_brand_top=brand_cap)
     return ordered[:limit], exact_found
 
 
@@ -645,16 +401,36 @@ async def _hydrate_variant_cards(
             specs_by_var.get(var.id, []),
             best_offer_by_var.get(var.id),
         )
-        pro_list = pro_by_var.get(var.id) or pro_by_prod.get(prod.id) or []
-        scored_pr = next((p for p in pro_list if p.score_value is not None), None)
+        exact_pro = list(pro_by_var.get(var.id) or [])
+        exact_pro_ids = {p.id for p in exact_pro}
+        family_pro = [p for p in (pro_by_prod.get(prod.id) or []) if p.id not in exact_pro_ids]
+        pro_list = exact_pro + family_pro
+        scored_exact = next((p for p in exact_pro if p.score_value is not None and p.score_scale), None)
+        scored_pr = scored_exact or next(
+            (p for p in family_pro if p.score_value is not None and p.score_scale), None
+        )
         pro_score_label = (
             f"{scored_pr.publication} {scored_pr.score_value:g}/{scored_pr.score_scale:g}"
+            + (" (family)" if scored_exact is None and scored_pr is not None else "")
             if scored_pr and scored_pr.score_value is not None and scored_pr.score_scale is not None
+            else None
+        )
+        pro_score_ratio = (
+            float(scored_pr.score_value) / float(scored_pr.score_scale)
+            if (
+                scored_pr
+                and scored_pr.score_value is not None
+                and scored_pr.score_scale
+                and float(scored_pr.score_scale) > 0
+            )
             else None
         )
         card["review_summary"] = {
             "pro_review_count": len(pro_list),
+            "pro_review_exact_count": len(exact_pro),
+            "pro_review_family_count": len(family_pro),
             "pro_score_label": pro_score_label,
+            "pro_score_ratio": round(pro_score_ratio, 4) if pro_score_ratio is not None else None,
             "owner_review_count": owner_cnt_by_var.get(var.id, 0),
             "topics": topics_by_var.get(var.id, [])[:5],
         }
@@ -801,7 +577,9 @@ async def run_discovery_search(
                     combined.append(scored)
                 else:
                     combined.append(c)
-        return _sort_unified_cards(combined, sort)
+        should_group = not (intent.product_family or intent.sku or intent.model_number)
+        brand_cap = 2 if (should_group and not intent.brand) else None
+        return _sort_unified_cards(combined, sort, group_by_family=should_group, max_per_brand_top=brand_cap)
 
     def _summary(unified: list[dict[str, Any]]) -> str:
         parts = [f"{len(unified)} matching option(s)"]
@@ -814,8 +592,8 @@ async def run_discovery_search(
     coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
-    # Always-on cache key (v3) — external discovery runs regardless of local match count
-    cache_key = f"cache:owd:query:v3:{intent.query_hash}"
+    # Always-on cache key (v4 — brand-neutral MCDA + multi-brand discovery)
+    cache_key = f"cache:owd:query:v4:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:

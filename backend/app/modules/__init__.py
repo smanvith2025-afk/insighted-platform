@@ -1,4 +1,4 @@
-"""Registry of all 13 bounded logical modules in the InsightEd modular monolith."""
+"""Registry of all 12 bounded logical modules in the InsightEd modular monolith."""
 
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ from app.modules.academic.router import DESCRIPTOR as S2_DESC
 from app.modules.academic.router import admin_academic_router as s2_admin_academic_router
 from app.modules.academic.router import checklist_router as s2_checklist_router
 from app.modules.academic.router import router as s2_router
-from app.modules.ai_assistant.router import DESCRIPTOR as S9_DESC
-from app.modules.ai_assistant.router import router as s9_router
 from app.modules.analytics_explainability.router import DESCRIPTOR as S13_DESC
 from app.modules.analytics_explainability.router import router as s13_router
 from app.modules.auth_profiles.router import DESCRIPTOR as S1_DESC
@@ -64,7 +62,6 @@ REGISTERED_MODULES: tuple[ModuleDescriptor, ...] = (
     S6_DESC,
     S7_DESC,
     S8_DESC,
-    S9_DESC,
     S10_DESC,
     S11_DESC,
     S12_DESC,
@@ -74,9 +71,9 @@ REGISTERED_MODULES: tuple[ModuleDescriptor, ...] = (
 api_v1_router = APIRouter()
 
 
-@api_v1_router.get("/modules", summary="List all 13 registered logical modules")
+@api_v1_router.get("/modules", summary="List all 12 registered logical modules")
 async def list_modules() -> dict[str, Any]:
-    """Return metadata for the 13 bounded logical modules."""
+    """Return metadata for the 12 bounded logical modules."""
     return {
         "data": [
             {
@@ -119,7 +116,6 @@ for _router in (
     s6_router,
     s7_router,
     s8_router,
-    s9_router,
     s10_router,
     s10_watchlist_router,
     s11_router,

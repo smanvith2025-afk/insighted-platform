@@ -199,6 +199,8 @@ def extract_family_identity(title: str, brand: str | None = None) -> tuple[str |
         (r"(?:lenovo\s+)?thinkbook\s+14x", "Lenovo ThinkBook 14x"),
         (r"(?:lenovo\s+)?ideapad\s+slim\s+5", "Lenovo IdeaPad Slim 5"),
         (r"(?:lenovo\s+)?yoga\s+pro\s+9i", "Lenovo Yoga Pro 9i"),
+        (r"(?:lenovo\s+)?yoga\s+pro\s+7", "Lenovo Yoga Pro 7"),
+        (r"(?:lenovo\s+)?yoga\s+slim\s+7", "Lenovo Yoga Slim 7"),
         (r"(?:hp\s+)?omen\s+transcend\s+14", "HP Omen Transcend 14"),
         (r"(?:hp\s+)?omen\s+16", "HP Omen 16"),
         (r"(?:hp\s+)?victus\s+15", "HP Victus 15"),
@@ -207,17 +209,24 @@ def extract_family_identity(title: str, brand: str | None = None) -> tuple[str |
         (r"(?:hp\s+)?spectre\s+x360", "HP Spectre x360"),
         (r"(?:hp\s+)?probook\s+450", "HP ProBook 450"),
         (r"(?:hp\s+)?probook\s+440", "HP ProBook 440"),
+        (r"(?:hp\s+)?pavilion\s+plus\s+14", "HP Pavilion Plus 14"),
         (r"(?:hp\s+)?pavilion\s+15", "HP Pavilion 15"),
         (r"(?:dell\s+)?xps\s+13", "Dell XPS 13"),
         (r"(?:dell\s+)?xps\s+14", "Dell XPS 14"),
         (r"(?:dell\s+)?xps\s+16", "Dell XPS 16"),
         (r"(?:dell\s+)?inspiron\s+14", "Dell Inspiron 14"),
+        (r"(?:dell\s+)?inspiron\s+16", "Dell Inspiron 16"),
         (r"(?:dell\s+)?latitude\s+5440", "Dell Latitude 5440"),
+        (r"(?:dell\s+)?latitude\s+5450", "Dell Latitude 5450"),
+        (r"(?:dell\s+)?g16", "Dell G16"),
         (r"(?:dell\s+)?g15", "Dell G15"),
         (r"(?:acer\s+)?predator\s+helios\s+neo\s+16", "Acer Predator Helios Neo 16"),
         (r"(?:acer\s+)?predator\s+helios\s+16", "Acer Predator Helios 16"),
         (r"(?:acer\s+)?nitro\s+v\s*15", "Acer Nitro V 15"),
+        (r"(?:acer\s+)?nitro\s+16", "Acer Nitro 16"),
         (r"(?:acer\s+)?swift\s+go\s+14", "Acer Swift Go 14"),
+        (r"(?:acer\s+)?swift\s+x\s+14", "Acer Swift X 14"),
+        (r"(?:acer\s+)?aspire\s+5", "Acer Aspire 5"),
         (r"(?:msi\s+)?stealth\s+16", "MSI Stealth 16"),
         (r"(?:msi\s+)?katana\s+15", "MSI Katana 15"),
         (r"(?:apple\s+)?macbook\s+pro\s+14", "Apple MacBook Pro 14"),
@@ -291,8 +300,8 @@ def _extract_specs_from_text(text: str) -> dict[str, str]:
     return specs
 
 
-def _select_search_terms(intent: DiscoveryIntent, *, max_terms: int = 3) -> list[str]:
-    """Dynamically pick 1-3 focused market search terms from user intent (never just one model)."""
+def _select_search_terms(intent: DiscoveryIntent, *, max_terms: int = 5) -> list[str]:
+    """Pick balanced, brand-neutral multi-brand search terms across ASUS/Lenovo/HP/Dell/Acer."""
     if intent.product_family:
         return [intent.product_family]
     if intent.model_number or intent.sku:
@@ -303,17 +312,29 @@ def _select_search_terms(intent: DiscoveryIntent, *, max_terms: int = 3) -> list
 
     uses = set(intent.use_cases)
     feats = set(intent.feature_preferences)
+    is_budget_mid = intent.budget_max_inr is not None and intent.budget_max_inr <= Decimal("105000")
     terms: list[str] = []
-    if "gaming" in uses or "gaming_graphics" in feats:
-        terms.extend(["Zephyrus G14", "Legion 5", "Victus 15"])
-    if "coding" in uses or "programming" in feats:
-        terms.extend(["ThinkPad", "MacBook Pro 14"])
-    if "good_display" in feats or "creator" in uses or "video_editing" in feats:
-        terms.extend(["Zenbook OLED", "Zephyrus G14"])
-    if "lightweight" in feats or "ultrabook" in uses:
-        terms.extend(["Zephyrus G14", "XPS 14", "LG Gram"])
-    if not terms:
-        terms = [intent.raw_query.strip() or "ThinkPad"]
+
+    if is_budget_mid and ("coding" in uses or "programming" in feats):
+        terms.extend(["Lenovo IdeaPad", "HP Pavilion", "Acer Swift Go 14", "Dell Inspiron 14", "ASUS Vivobook"])
+        if "creator" in uses or "video_editing" in feats or "gaming" in uses:
+            terms.extend(["Lenovo LOQ 15", "HP Victus 15", "Acer Nitro V 15", "ASUS TUF"])
+    elif "ml_ai" in uses or "ai_ml" in feats or "cad_3d" in uses or "workstation" in uses:
+        terms.extend(["Lenovo Legion", "HP Omen 16", "Acer Predator Helios", "Dell G16", "ASUS ROG Strix"])
+    elif "gaming" in uses or "gaming_graphics" in feats:
+        if is_budget_mid:
+            terms.extend(["Lenovo LOQ 15", "HP Victus 15", "Acer Nitro V 15", "Dell G15", "ASUS TUF"])
+        else:
+            terms.extend(["Lenovo Legion", "HP Omen 16", "Acer Predator Helios", "Dell G15", "ASUS Zephyrus G14"])
+    elif "lightweight" in feats or "ultrabook" in uses or "good_display" in feats:
+        terms.extend(["Lenovo Yoga", "Dell XPS 14", "Acer Swift Go 14", "HP Pavilion Plus", "ASUS Zenbook OLED"])
+    elif "coding" in uses or "programming" in feats:
+        terms.extend(["Lenovo IdeaPad", "Dell Inspiron 14", "HP Pavilion", "Acer Swift Go 14", "ASUS Vivobook"])
+    else:
+        raw = intent.raw_query.strip()
+        if raw and len(raw.split()) <= 3:
+            terms.append(raw)
+        terms.extend(["Lenovo IdeaPad", "HP Pavilion", "Dell Inspiron 14", "Acer Swift Go 14", "ASUS Vivobook"])
     return list(dict.fromkeys(terms))[:max_terms]
 
 
@@ -327,7 +348,7 @@ class NotebookcheckAdapter:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: DnsResolver | None = None,
-        max_pages: int = 5,
+        max_pages: int = 10,
     ) -> None:
         self._transport = transport
         self._resolver = resolver
@@ -630,7 +651,8 @@ class NotebookcheckAdapter:
         _ = source
         start = time.monotonic()
         client = self._client()
-        terms = _select_search_terms(intent, max_terms=2)
+        terms = _select_search_terms(intent, max_terms=5)
+        per_term_limit = 5 if (intent.product_family or intent.brand) else 2
         all_urls: list[str] = []
         last_err: str | None = None
 
@@ -650,7 +672,7 @@ class NotebookcheckAdapter:
                         self.parse_search_links(
                             resp.body.decode("utf-8", errors="replace"),
                             query_tokens=q_tokens,
-                            limit=4,
+                            limit=per_term_limit,
                         )
                     )
             except SafeHttpError as exc:
@@ -807,7 +829,20 @@ class AsusIndiaCatalogAdapter:
                 reason=f"Skipped ASUS India API for brand={intent.brand}.",
                 latency_ms=int((time.monotonic() - start) * 1000),
             )
-        search_key = intent.product_family or ("Zephyrus G14" if "gaming" in intent.use_cases else "Zenbook OLED")
+        # Choose budget/intent-appropriate ASUS line; cap to 2 items on generic multi-brand queries
+        # so ASUS's public JSON API never drowns out OEMs without a public catalog API.
+        is_budget_mid = intent.budget_max_inr is not None and intent.budget_max_inr <= Decimal("105000")
+        if intent.product_family:
+            search_key = intent.product_family
+        elif "gaming" in intent.use_cases:
+            search_key = "TUF Gaming" if is_budget_mid else "ROG Strix"
+        elif is_budget_mid or "coding" in intent.use_cases:
+            search_key = "Vivobook"
+        elif "lightweight" in intent.feature_preferences or "good_display" in intent.feature_preferences:
+            search_key = "Zenbook OLED"
+        else:
+            search_key = "Vivobook"
+        effective_limit = self._max_items if (intent.brand or intent.product_family) else min(2, self._max_items)
         sys_code = "rog" if any(k in search_key.lower() for k in ("rog", "zephyrus", "strix")) else "asus"
         client = self._client()
         try:
@@ -820,7 +855,7 @@ class AsusIndiaCatalogAdapter:
                     "SearchKey": search_key,
                     "SearchType": "products",
                     "Pages": "1",
-                    "PageSize": str(self._max_items),
+                    "PageSize": str(effective_limit),
                     "Sort": "Recommended",
                 },
                 headers={"User-Agent": settings.discovery_bot_user_agent},
@@ -839,7 +874,7 @@ class AsusIndiaCatalogAdapter:
             data = json.loads(resp.body.decode("utf-8", errors="replace"))
             items = (data.get("Result") or {}).get("List") or []
             cands: list[DiscoveredCandidatePayload] = []
-            for row in items[: self._max_items]:
+            for row in items[:effective_limit]:
                 if isinstance(row, dict):
                     c = self.parse_asus_item(row)
                     if c is not None:
@@ -973,14 +1008,14 @@ class PrimeABGBIndiaAdapter:
         start = time.monotonic()
         terms = _select_search_terms(intent, max_terms=2)
         if not intent.product_family and not intent.brand:
-            # PrimeABGB specializes in gaming/creator laptops (Zephyrus, LOQ, XPS)
-            terms = ["Zephyrus", "LOQ", "XPS"]
+            # Brand-balanced INR price discovery across major OEMs carried by PrimeABGB
+            terms = ["Lenovo", "HP", "Acer", "Dell", "ASUS"]
         client = self._client()
         cands: list[DiscoveredCandidatePayload] = []
         seen_urls: set[str] = set()
         last_err: str | None = None
 
-        for term in terms[:3]:
+        for term in terms[:5]:
             try:
                 resp = await client.request(
                     "GET",

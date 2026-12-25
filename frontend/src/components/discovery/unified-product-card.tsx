@@ -32,21 +32,41 @@ export interface UnifiedDiscoveryCardData {
   price_notice: string | null;
   match_score?: number;
   evidence_confidence?: "high" | "medium" | "low";
+  evidence_score?: number;
+  hard_constraints_status?: "satisfied" | "unverified" | "failed";
+  sibling_config_count?: number;
+  ranking_breakdown?: {
+    weights: Record<string, number>;
+    dimensions: Record<string, number | null>;
+    verified_attributes: string[];
+    missing_attributes: string[];
+    review_scope: "exact_config" | "family_only" | "none";
+    neutral_midpoint?: number;
+    note?: string;
+  };
   evidence_summary?: {
     verified_spec_count: number;
     total_spec_count: number;
     has_live_or_cached_price: boolean;
     pro_review_count: number;
+    pro_review_exact_count?: number;
+    pro_review_family_count?: number;
     owner_review_count: number;
+    review_scope?: "exact_config" | "family_only" | "none";
   };
   review_summary?: {
     pro_review_count: number;
+    pro_review_exact_count?: number;
+    pro_review_family_count?: number;
     pro_score_label: string | null;
+    pro_score_ratio?: number | null;
     owner_review_count: number;
     topics: string[];
   };
+  satisfied_requirements?: string[];
   satisfied_preferences?: string[];
   failed_requirements?: string[];
+  unverified_requirements?: string[];
   match_reasons?: string[];
   tradeoffs?: string[];
 }
@@ -101,6 +121,7 @@ export function UnifiedProductCard({
   onToggleCompare: (variantId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [showRanking, setShowRanking] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const visual = getCategoryVisual(item.title);
   const pBadge = priceBadge(item.price_state);
@@ -108,7 +129,9 @@ export function UnifiedProductCard({
   const verifiedSpecCount = item.specifications.filter((s) => s.is_verified).length;
   const specPreview = item.specifications.slice(0, expanded ? 12 : 4);
   const detailHref = `/products/${encodeURIComponent(item.slug)}?variant=${encodeURIComponent(item.variant_id)}`;
+  const configsHref = `/products/${encodeURIComponent(item.slug)}#configuration`;
   const showImage = Boolean(item.image_url && item.image_url.startsWith("https://") && !imgFailed);
+  const siblingCount = item.sibling_config_count ?? 0;
 
   return (
     <article className="ie-surface flex flex-col justify-between rounded-2xl p-5 transition-all hover:border-[var(--border-strong)]">
@@ -157,6 +180,14 @@ export function UnifiedProductCard({
                   Uncertain ID
                 </span>
               )}
+              {siblingCount > 0 && (
+                <Link
+                  href={configsHref}
+                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:underline"
+                >
+                  +{siblingCount} more config{siblingCount === 1 ? "" : "s"}
+                </Link>
+              )}
             </div>
             <h3 className="text-base font-semibold leading-snug text-[var(--text-primary)]">
               <Link href={detailHref} className="hover:text-[var(--accent)]">
@@ -193,9 +224,19 @@ export function UnifiedProductCard({
                 ? ` · ${item.review_summary.owner_review_count} owner report(s)`
                 : ""}
             </span>
-            <span className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${eBadge.style}`}>
-              {eBadge.label}
-            </span>
+            <div className="flex items-center gap-1.5">
+              {typeof item.match_score === "number" && (
+                <span
+                  title="Requirement fit score (brand-neutral, independent of evidence volume)"
+                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)]"
+                >
+                  Fit {Math.round(item.match_score)}/100
+                </span>
+              )}
+              <span className={`rounded-md px-2 py-0.5 text-[10px] font-medium ${eBadge.style}`}>
+                {eBadge.label}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -267,6 +308,55 @@ export function UnifiedProductCard({
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {/* Transparent Ranking Breakdown (Progressive Disclosure) */}
+        {item.ranking_breakdown && (
+          <div className="border-t border-[var(--border-subtle)]/60 pt-2">
+            <button
+              type="button"
+              aria-expanded={showRanking}
+              onClick={() => setShowRanking((v) => !v)}
+              className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+            >
+              {showRanking ? "Hide ranking breakdown" : "Why it ranked here"}
+            </button>
+            {showRanking && (
+              <div className="mt-2 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[11px] text-[var(--text-secondary)]">
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                  {Object.entries(item.ranking_breakdown.dimensions).map(([dim, val]) => (
+                    <div key={dim} className="flex items-center justify-between gap-2">
+                      <span className="capitalize text-[var(--text-muted)]">
+                        {dim.replace(/_/g, " ")}
+                      </span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {val === null ? "Unknown" : `${Math.round(val)}/100`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {item.failed_requirements && item.failed_requirements.length > 0 && (
+                  <div className="text-[var(--warn-text)]">
+                    Failed: {item.failed_requirements.join(" · ")}
+                  </div>
+                )}
+                {item.unverified_requirements && item.unverified_requirements.length > 0 && (
+                  <div className="text-[var(--text-muted)]">
+                    Unverified: {item.unverified_requirements.join(" · ")}
+                  </div>
+                )}
+                <div className="text-[10px] text-[var(--text-muted)]">
+                  Review scope:{" "}
+                  {item.ranking_breakdown.review_scope === "exact_config"
+                    ? "Exact configuration"
+                    : item.ranking_breakdown.review_scope === "family_only"
+                      ? "Family-level only"
+                      : "None yet"}
+                  . Missing attributes stay neutral (50/100) — never treated as poor performance.
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

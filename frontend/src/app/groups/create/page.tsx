@@ -135,7 +135,7 @@ function CreateGroupForm() {
         </div>
         {bomItems.length > 0 && (
           <div className="rounded-lg border border-[#38bdf8]/30 bg-[#0b0e14] p-3">
-            <div className="font-semibold text-[#38bdf8]">Imported {bomItems.length} BOM item(s) from AI Companion:</div>
+            <div className="font-semibold text-[#38bdf8]">Imported {bomItems.length} requirement item(s):</div>
             {bomItems.map((b, i) => <div key={i} className="text-[#98a4b8]">{b.quantity}× {b.title}</div>)}
           </div>
         )}
