@@ -38,3 +38,7 @@ Thumbs.db
 
 # Raw ML training datasets (keep out of Git)
 backend/ml/data/
+
+# Local database backups (never commit dumps)
+backups/
+*.dump

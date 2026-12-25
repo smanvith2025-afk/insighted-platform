@@ -1,0 +1,88 @@
+# InsightEd Production Docker Compose Override
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# NOTE: Do NOT publicly deploy without completing docs/phase-10/RELEASE_CHECKLIST.md.
+
+services:
+  postgres:
+    ports: []
+    restart: always
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - max_connections=100
+      - -c
+      - work_mem=8MB
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+
+  redis:
+    ports: []
+    restart: always
+    command:
+      - redis-server
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --appendonly
+      - "yes"
+
+  backend:
+    ports: []
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      COOKIE_SECURE: "true"
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_FAIL_CLOSED: "true"
+      EMAIL_PROVIDER: smtp
+      OPEN_WORLD_BROWSER_ENABLED: "false"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+
+  celery-worker:
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_FAIL_CLOSED: "true"
+      OPEN_WORLD_BROWSER_ENABLED: "false"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+
+  celery-beat:
+    restart: always
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+
+  frontend:
+    ports: []
+    restart: always
+    environment:
+      NODE_ENV: production
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: insighted-nginx
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/certs:/etc/nginx/certs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    mem_limit: 128m

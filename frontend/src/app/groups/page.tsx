@@ -12,9 +12,11 @@ export default function GroupsPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setErr(null);
     try {
       const r = await searchGroupBuys({
         q: q || undefined,
@@ -22,6 +24,8 @@ export default function GroupsPage() {
         invite_code: inviteCode || undefined,
       });
       setItems(r.data);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed to load group purchases.");
     } finally {
       setLoading(false);
     }
@@ -73,6 +77,12 @@ export default function GroupsPage() {
         </select>
         <input value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="Invite code (GRP-...)" aria-label="Invite code" className="rounded-md border border-[#232b3b] bg-[#0b0e14] px-3 py-2 font-mono text-xs text-[#e6ecf5]" />
       </form>
+
+      {err && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-200">
+          {err}
+        </div>
+      )}
 
       {loading ? (
         <p className="text-sm text-[#98a4b8]">Loading group purchases…</p>
