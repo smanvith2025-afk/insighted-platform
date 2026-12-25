@@ -203,7 +203,13 @@ async def upsert_semester_budget(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
-        alloc_sum = quantize_inr(alloc_sum + val_q)
+        try:
+            alloc_sum = alloc_sum + val_q
+        except (InvalidOperation, Overflow) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid sum of category_allocations: {exc}",
+            ) from exc
         normalized_alloc[clean_key] = str(val_q)
 
     if alloc_sum > total_cap_q:

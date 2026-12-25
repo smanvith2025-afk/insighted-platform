@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Deterministic EMI & Budget Planner
 
-**Document Status**: Implemented (Phase 4C-D) — Awaiting Independent Read-Only Audit  
+**Document Status**: Implemented & Remediated (`CD-01`–`CD-04`) — Awaiting Independent Read-Only Re-Audit  
 **Date**: `2026-12-25`  
 **Implementation**: `backend/app/modules/budget/{emi,planner,repository,schemas,service,router}.py` (+ DPDP budget purge compatibility hook in `auth_profiles/service.py`)  
 **Database Migration**: Reuses `#32 budgets` and `semesters (1..10)` @ `20261224_0006` (`58` application tables; zero new migrations)
@@ -20,6 +20,8 @@ All calculations use Python `Decimal` (`prec = 28`, quantized to `Decimal("0.01"
 | `tenure_months` | `1 .. 60` (int) | Required | Monthly installments |
 | `processing_fee_inr` | `0.00 .. 50,000.00` | `0.00` | Upfront bank/merchant fee |
 | `fee_gst_pct` | `0.00 .. 28.00` | `18.00` | Indian GST rate on processing fee |
+
+All min/max bounds are enforced against raw unrounded `Decimal` inputs before quantization (e.g., `99.995`, `1000000.004`, `50000.004`, `48.004`, and `28.004` are rejected with `422`). Positive `annual_rate_pct` values below `0.005%` (which would round to `0.00%`) are rejected with `422` rather than silently downgrading to `zero_interest`. Signed zero (`-0.00`) is normalized to `0.00` before serialization.
 
 ### Exact Formulas
 ```text
@@ -71,5 +73,15 @@ For months `m = 1 .. tenure_months`:
 
 ```text
 remaining_budget_inr = budget_cap_inr - total_confirmed_tac_inr   (when budget_cap_inr provided)
+minimum_known_spend  = total_confirmed_tac_inr + total_unconfirmed_shipping_base_inr
+over_budget          = (total_confirmed_tac_inr > budget_cap_inr) OR (minimum_known_spend > budget_cap_inr)
 ```
-Response always emits explicit warning whenever `len(items_unpriced) > 0`, `len(items_unlinked_to_catalog) > 0`, or `total_unconfirmed_shipping_base_inr > 0`, preventing misleading "under budget" conclusions when costs are incomplete.
+Offer selection strictly prefers official verified offers over `community_verified` offers before comparing offer tier (`confirmed` → `unconfirmed_shipping` → `tax_excluded`), lowest price, freshness tier, verification timestamp, and deterministic UUID order.
+
+Response always emits explicit warning whenever:
+- `len(items_unpriced) > 0`, `len(items_unlinked_to_catalog) > 0`, or `total_unconfirmed_shipping_base_inr > 0`;
+- confirmed delivered costs alone exceed `budget_cap_inr`;
+- confirmed delivered costs plus known unconfirmed base costs exceed `budget_cap_inr` (explicitly noting that final affordability remains uncertain); or
+- known prices are within `budget_cap_inr`, but unpriced/unlinked/unconfirmed items prevent a definitive affordability conclusion.
+
+*Deferred LOW observation*: `CD-05` (`shopping-plan` `400` vs `422` inconsistency on invalid `budget_cap_inr`, `Cache-Control` headers on authenticated budget routes, minor API-contract doc sync, and DPDP test audit-row cleanup) remains deferred and non-blocking.

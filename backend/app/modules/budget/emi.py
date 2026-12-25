@@ -78,9 +78,12 @@ class EmiCalculationResult:
 
 def _round2(value: Decimal) -> Decimal:
     try:
-        return value.quantize(_QUANT_2DP, rounding=ROUND_HALF_UP)
+        quantized = value.quantize(_QUANT_2DP, rounding=ROUND_HALF_UP)
     except (InvalidOperation, Overflow) as exc:
         raise EmiValidationError(f"Decimal rounding overflow or invalid operation: {exc}") from exc
+    if quantized == _ZERO:
+        return _ZERO
+    return quantized
 
 
 def _require_decimal(value: Decimal, field_name: str) -> Decimal:
@@ -116,8 +119,16 @@ def calculate_emi(
 
     if raw_price < Decimal("0") or raw_down < Decimal("0") or raw_fee < Decimal("0"):
         raise EmiValidationError("Monetary inputs cannot be negative.")
+    if raw_price < MIN_ITEM_PRICE_INR or raw_price > MAX_ITEM_PRICE_INR:
+        raise EmiValidationError(
+            f"item_price_inr must be between {MIN_ITEM_PRICE_INR} and {MAX_ITEM_PRICE_INR}."
+        )
+    if raw_down >= raw_price:
+        raise EmiValidationError("down_payment_inr must be strictly less than item_price_inr.")
     if raw_rate < Decimal("0") or raw_rate > MAX_ANNUAL_RATE_PCT:
         raise EmiValidationError(f"annual_rate_pct must be between 0.00 and {MAX_ANNUAL_RATE_PCT}.")
+    if raw_fee > MAX_PROCESSING_FEE_INR:
+        raise EmiValidationError(f"processing_fee_inr cannot exceed {MAX_PROCESSING_FEE_INR}.")
     if raw_gst < Decimal("0") or raw_gst > MAX_FEE_GST_PCT:
         raise EmiValidationError(f"fee_gst_pct must be between 0.00 and {MAX_FEE_GST_PCT}.")
 
@@ -127,14 +138,12 @@ def calculate_emi(
     fee_q = _round2(raw_fee)
     gst_pct_q = _round2(raw_gst)
 
-    if price_q < MIN_ITEM_PRICE_INR or price_q > MAX_ITEM_PRICE_INR:
-        raise EmiValidationError(
-            f"item_price_inr must be between {MIN_ITEM_PRICE_INR} and {MAX_ITEM_PRICE_INR}."
-        )
     if down_q >= price_q:
         raise EmiValidationError("down_payment_inr must be strictly less than item_price_inr.")
-    if fee_q > MAX_PROCESSING_FEE_INR:
-        raise EmiValidationError(f"processing_fee_inr cannot exceed {MAX_PROCESSING_FEE_INR}.")
+    if raw_rate > Decimal("0") and rate_q == _ZERO:
+        raise EmiValidationError(
+            "annual_rate_pct is below minimum supported precision (0.01%) and would round to 0.00%."
+        )
 
     with localcontext() as ctx:
         ctx.prec = 28

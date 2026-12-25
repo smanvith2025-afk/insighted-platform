@@ -140,8 +140,8 @@ def _select_best_offer(
     return min(
         candidates,
         key=lambda c: (
-            c.tier,
             c.is_community,
+            c.tier,
             (
                 c.comparable_total_inr
                 if c.is_confirmed_delivered and c.comparable_total_inr is not None
@@ -311,13 +311,20 @@ def build_semester_shopping_plan(
             )
         )
 
+    minimum_known_spend = (total_confirmed + total_unconfirmed_base).quantize(
+        _QUANT_2DP, rounding=ROUND_HALF_UP
+    )
     remaining_budget: Decimal | None = None
     over_budget = False
+    confirmed_over_budget = False
+    known_min_over_budget = False
     if budget_cap_inr is not None:
         remaining_budget = (budget_cap_inr - total_confirmed).quantize(
             _QUANT_2DP, rounding=ROUND_HALF_UP
         )
-        over_budget = remaining_budget < _ZERO
+        confirmed_over_budget = remaining_budget < _ZERO
+        known_min_over_budget = minimum_known_spend > budget_cap_inr
+        over_budget = confirmed_over_budget or known_min_over_budget
 
     warnings: list[str] = []
     if items_unpriced:
@@ -343,9 +350,24 @@ def build_semester_shopping_plan(
         warnings.append(
             "One or more selected offers are student-submitted community_verified entries."
         )
-    if over_budget and remaining_budget is not None:
+    if confirmed_over_budget and remaining_budget is not None:
         warnings.append(
             f"Confirmed delivered total exceeds semester budget cap by INR {abs(remaining_budget)}."
+        )
+    elif known_min_over_budget and budget_cap_inr is not None:
+        known_overage = (minimum_known_spend - budget_cap_inr).quantize(
+            _QUANT_2DP, rounding=ROUND_HALF_UP
+        )
+        warnings.append(
+            f"Confirmed delivered total plus known unconfirmed-shipping/tax-excluded base prices "
+            f"(INR {minimum_known_spend}) already exceeds semester budget cap by at least "
+            f"INR {known_overage}; final affordability remains uncertain and actual cost will be "
+            "higher once unknown shipping/tax are confirmed."
+        )
+    elif budget_cap_inr is not None and (items_unpriced or items_unlinked or total_unconfirmed_base > _ZERO):
+        warnings.append(
+            "Known prices are within semester budget cap, but final affordability cannot be confirmed "
+            "because unpriced, unlinked, or unconfirmed-shipping/tax-excluded items remain."
         )
 
     return ShoppingPlanResponseDTO(
