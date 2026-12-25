@@ -55,6 +55,18 @@ export function AppShell() {
             <Link href="/assistant" className={navLinkClass("/assistant")}>
               Assistant
             </Link>
+            <Link href="/marketplace" className={navLinkClass("/marketplace")}>
+              Marketplace
+            </Link>
+            <Link href="/rentals" className={navLinkClass("/rentals")}>
+              Rentals
+            </Link>
+            <Link href="/labs" className={navLinkClass("/labs")}>
+              Labs
+            </Link>
+            <Link href="/groups" className={navLinkClass("/groups")}>
+              Groups
+            </Link>
             <Link href="/budget" className={navLinkClass("/budget")}>
               Budget &amp; EMI
             </Link>

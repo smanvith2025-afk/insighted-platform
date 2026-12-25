@@ -774,6 +774,50 @@ export default function ProductDetailPage() {
           </div>
         </section>
       )}
+
+      {selectedVariantId && (
+        <section className="space-y-3 rounded-xl border border-[#232b3b] bg-[#121721] p-6">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-[#e6ecf5]">Student Ecosystem Options</h2>
+            <p className="text-xs text-[#98a4b8]">
+              Explore peer used listings, short-term rentals, lab access, or coordinate a bulk
+              group purchase linked to this exact variant.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <Link
+              href={`/marketplace/create?variantId=${encodeURIComponent(selectedVariantId)}`}
+              className="rounded-lg bg-[#38bdf8] px-3 py-1.5 font-semibold text-[#0b0e14]"
+            >
+              Sell Yours Used
+            </Link>
+            <Link
+              href={`/groups/create?variantId=${encodeURIComponent(selectedVariantId)}`}
+              className="rounded-lg border border-[#38bdf8]/50 bg-[#171d2a] px-3 py-1.5 text-[#38bdf8]"
+            >
+              Start Group Buy
+            </Link>
+            <Link
+              href="/marketplace"
+              className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-1.5 text-[#e6ecf5]"
+            >
+              Browse Marketplace
+            </Link>
+            <Link
+              href="/rentals"
+              className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-1.5 text-[#e6ecf5]"
+            >
+              Browse Rentals
+            </Link>
+            <Link
+              href="/labs"
+              className="rounded-lg border border-[#232b3b] bg-[#0b0e14] px-3 py-1.5 text-[#e6ecf5]"
+            >
+              Check Lab Availability
+            </Link>
+          </div>
+        </section>
+      )}
     </main>
   );
 }

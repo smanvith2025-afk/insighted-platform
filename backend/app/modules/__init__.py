@@ -35,6 +35,9 @@ from app.modules.discovery.router import products_router as s3_products_router
 from app.modules.discovery.router import router as s3_router
 from app.modules.discovery.router import variants_router as s3_variants_router
 from app.modules.marketplace.router import DESCRIPTOR as S11_DESC
+from app.modules.marketplace.router import groups_router as s11_groups_router
+from app.modules.marketplace.router import labs_router as s11_labs_router
+from app.modules.marketplace.router import rentals_router as s11_rentals_router
 from app.modules.marketplace.router import router as s11_router
 from app.modules.notifications.router import DESCRIPTOR as S12_DESC
 from app.modules.notifications.router import price_alerts_router as s12_price_alerts_router
@@ -120,6 +123,9 @@ for _router in (
     s10_router,
     s10_watchlist_router,
     s11_router,
+    s11_rentals_router,
+    s11_labs_router,
+    s11_groups_router,
     s12_router,
     s12_price_alerts_router,
     s13_router,

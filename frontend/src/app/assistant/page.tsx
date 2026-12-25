@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { StatusBadge } from "@/components/status-badge";
 import { API_BASE_URL } from "@/lib/api";
 import { formatINR } from "@/lib/format";
@@ -51,6 +52,7 @@ interface BomResult {
 }
 
 export default function AssistantPage() {
+  const router = useRouter();
   const [tab, setTab] = useState<"chat" | "bom">("chat");
   const [message, setMessage] = useState("");
   const [budgetCap, setBudgetCap] = useState("");
@@ -275,13 +277,28 @@ export default function AssistantPage() {
                   {formatINR(Number(bomResult.remaining_budget_inr))} · Unpriced items:{" "}
                   {bomResult.unpriced_items_count}
                 </div>
-                <button
-                  type="button"
-                  onClick={downloadCsv}
-                  className="rounded-md border border-[#38bdf8]/50 bg-[#171d2a] px-3 py-1.5 text-xs text-[#38bdf8]"
-                >
-                  Export CSV
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.sessionStorage.setItem(
+                        "insighted_bom_draft",
+                        JSON.stringify({ goal: bomResult.goal, items: bomResult.items }),
+                      );
+                      router.push("/groups/create?fromBom=1");
+                    }}
+                    className="rounded-md bg-[#38bdf8] px-3 py-1.5 text-xs font-semibold text-[#0b0e14]"
+                  >
+                    Create Group Purchase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadCsv}
+                    className="rounded-md border border-[#38bdf8]/50 bg-[#171d2a] px-3 py-1.5 text-xs text-[#38bdf8]"
+                  >
+                    Export CSV
+                  </button>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">

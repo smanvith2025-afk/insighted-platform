@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import AssistantPage from "@/app/assistant/page";
 import CompatibilityPage from "@/app/compatibility/page";
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+
 describe("Phase 6 & 7 Compatibility & AI Assistant UI", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
