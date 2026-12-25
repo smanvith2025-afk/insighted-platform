@@ -1,7 +1,9 @@
 # InsightEd — Phase 4C Deterministic EMI & Budget Planner
 
-**Document Status**: Planning Only — Zero Code Implemented  
-**Date**: `2026-12-24`
+**Document Status**: Implemented (Phase 4C-D) — Awaiting Independent Read-Only Audit  
+**Date**: `2026-12-25`  
+**Implementation**: `backend/app/modules/budget/{emi,planner,repository,schemas,service,router}.py` (+ DPDP budget purge compatibility hook in `auth_profiles/service.py`)  
+**Database Migration**: Reuses `#32 budgets` and `semesters (1..10)` @ `20261224_0006` (`58` application tables; zero new migrations)
 
 ---
 

@@ -6,6 +6,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -772,11 +773,20 @@ async def erase_profile_dpdp(
         profile.academic_year_id = None
         profile.current_semester = None
         profile.graduation_year = None
+        profile.semester_budget_inr = Decimal("0.00")
         profile.bio = None
         profile.interests = {}
         profile.ranking_preferences = {}
         profile.existing_equipment = []
         profile.onboarding_completed_at = None
+
+    # Phase 4C-D DPDP erasure compatibility: purge user-owned semester budgets on in-place anonymization.
+    from sqlalchemy import delete as sa_delete
+
+    from app.modules.budget.models import Budget
+
+    budget_del = await db.execute(sa_delete(Budget).where(Budget.user_id == user.id))
+    purged_budgets = int(getattr(budget_del, "rowcount", 0) or 0)
 
     await repository.revoke_all_user_sessions(db, user.id, now)
     await repository.invalidate_open_reset_tokens(db, user.id, now)
@@ -789,7 +799,10 @@ async def erase_profile_dpdp(
         resource_type="user",
         resource_id=str(user.id),
         ip_hash=hash_ip(client_ip),
-        metadata={"purged_ephemeral_documents": purged_files},
+        metadata={
+            "purged_ephemeral_documents": purged_files,
+            "purged_budgets": purged_budgets,
+        },
     )
     await db.commit()
 
