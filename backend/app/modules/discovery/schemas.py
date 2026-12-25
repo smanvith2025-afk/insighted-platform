@@ -57,6 +57,9 @@ class VariantDTO(BaseModel):
     gtin: str | None
     model_number: str | None
     region_code: str
+    generation_year: int | None = None
+    identity_status: str = "verified"
+    primary_image_url: str | None = None
     is_demo_seed: bool
     specifications: list[SpecificationDTO] = Field(default_factory=list)
 
@@ -65,6 +68,8 @@ class ProductSearchCardDTO(BaseModel):
     id: uuid.UUID
     slug: str
     title: str
+    family_slug: str | None = None
+    family_name: str | None = None
     description: str | None
     category_slug: str
     category_name: str
@@ -96,6 +101,8 @@ class ProductDetailDTO(BaseModel):
     id: uuid.UUID
     slug: str
     title: str
+    family_slug: str | None = None
+    family_name: str | None = None
     description: str | None
     is_active: bool
     is_demo_seed: bool

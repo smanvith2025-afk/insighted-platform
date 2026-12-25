@@ -76,10 +76,53 @@ class ReviewItemDTO(BaseModel):
     title: str | None
     body: str
     verified_purchase: bool
+    config_match_level: str = "exact_configuration"
+    source_url: str | None = None
     reviewed_at: datetime
     assessment_label: AuthenticityLabelLiteral | None = None
     assessment_confidence: Decimal | None = None
     assessment_disclaimer: str | None = None
+    shap_drivers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ProfessionalReviewDTO(BaseModel):
+    id: uuid.UUID
+    publication: str
+    author: str | None = None
+    headline: str
+    summary: str | None = None
+    review_url: str
+    score_value: Decimal | None = None
+    score_scale: Decimal | None = None
+    pros: list[str] = Field(default_factory=list)
+    cons: list[str] = Field(default_factory=list)
+    config_match_level: str = "exact_configuration"
+    published_at: datetime | None = None
+
+
+class BenchmarkDTO(BaseModel):
+    id: uuid.UUID
+    category: str
+    metric_name: str
+    value_numeric: Decimal | None = None
+    value_text: str | None = None
+    unit: str | None = None
+    test_methodology: str | None = None
+    is_independently_measured: bool = True
+    source_name: str
+    source_url: str
+    measured_at: datetime | None = None
+
+
+class TopicSentimentDTO(BaseModel):
+    topic: str
+    positive_count: int
+    negative_count: int
+    mixed_count: int
+    recurring_praise: list[str] = Field(default_factory=list)
+    recurring_complaints: list[str] = Field(default_factory=list)
+    sample_excerpts: list[dict[str, Any]] = Field(default_factory=list)
+    config_match_level: str = "exact_configuration"
 
 
 class BrandReliabilityDTO(BaseModel):
@@ -93,7 +136,12 @@ class BrandReliabilityDTO(BaseModel):
 
 class VariantReviewsSummaryDTO(BaseModel):
     variant_id: uuid.UUID
+    research_status: Literal["researched", "not_yet_researched"] = "not_yet_researched"
     review_count: int
+    total_reviews_collected: int = 0
+    deduplicated_review_count: int = 0
+    exact_config_review_count: int = 0
+    family_level_review_count: int = 0
     student_experience_count: int
     endorsement_counts: dict[str, int]
     authenticity_distribution: dict[str, int]
@@ -102,6 +150,9 @@ class VariantReviewsSummaryDTO(BaseModel):
     common_failure_components: dict[str, int]
     average_months_owned: Decimal | None
     reviews: list[ReviewItemDTO]
+    professional_reviews: list[ProfessionalReviewDTO] = Field(default_factory=list)
+    benchmarks: list[BenchmarkDTO] = Field(default_factory=list)
+    topic_sentiments: list[TopicSentimentDTO] = Field(default_factory=list)
     student_experiences: list[StudentExperienceDTO]
     brand_reliability: BrandReliabilityDTO | None = None
     trust_notice: str

@@ -136,9 +136,18 @@ describe("Student-first unified discovery UI/UX", () => {
           variant_id: "v1",
           slug: "lenovo-loq-gaming-cad-laptop",
           title: "Lenovo LOQ Gaming CAD Laptop",
+          family_name: "Lenovo LOQ 15",
           brand: "Lenovo",
           variant_label: "Standard configuration",
           model_number: null,
+          generation_year: 2026,
+          evidence_confidence: "medium",
+          review_summary: {
+            pro_review_count: 1,
+            pro_score_label: "Notebookcheck 90/100",
+            owner_review_count: 3,
+            topics: ["display", "battery"],
+          },
           is_demo_seed: true,
           origin: "demo_seed",
           specifications: [],
@@ -154,7 +163,10 @@ describe("Student-first unified discovery UI/UX", () => {
       />,
     );
 
-    expect(screen.getByText("Lenovo LOQ Gaming CAD Laptop")).toBeInTheDocument();
+    expect(screen.getByText("Lenovo LOQ 15")).toBeInTheDocument();
+    expect(screen.getByText("2026")).toBeInTheDocument();
+    expect(screen.getByText("Medium evidence")).toBeInTheDocument();
+    expect(screen.getByText(/Notebookcheck 90\/100/i)).toBeInTheDocument();
     expect(screen.getAllByText("Price unavailable").length).toBeGreaterThan(0);
     expect(screen.getByText("Matches gaming & CAD query")).toBeInTheDocument();
     expect(screen.getByText("Live retail price unavailable")).toBeInTheDocument();

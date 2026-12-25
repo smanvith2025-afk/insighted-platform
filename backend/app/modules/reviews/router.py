@@ -83,6 +83,26 @@ async def create_student_experience(
 
 
 @router.post(
+    "/variants/{variant_id}/research",
+    summary="Research live owner discussions & independent professional reviews for a variant",
+    dependencies=[Depends(rate_limit_ip("reviews_research", 15, 60))],
+)
+async def research_variant_reviews(
+    variant_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from app.modules.reviews.collector import collect_reviews_for_variant
+
+    outcome = await collect_reviews_for_variant(db, variant_id)
+    await db.commit()
+    summary = await service.get_variant_reviews_summary(db, variant_id)
+    data = summary.model_dump(mode="json")
+    data["research_outcome"] = outcome
+    return _envelope(data, request)
+
+
+@router.post(
     "/audit-text",
     summary="Run calibrated LightGBM + exact TreeSHAP authenticity audit (with transparent heuristic fallback)",
     dependencies=[Depends(rate_limit_ip("reviews_audit_text", 30, 60))],

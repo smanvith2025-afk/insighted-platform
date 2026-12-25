@@ -155,6 +155,20 @@ class DiscoveryIntent:
     budget_source: str = "none"
 
     def to_dict(self) -> dict[str, Any]:
+        hard_constraints: dict[str, Any] = {}
+        if self.budget_max_inr is not None:
+            hard_constraints["budget_max_inr"] = str(self.budget_max_inr)
+        if self.budget_min_inr is not None:
+            hard_constraints["budget_min_inr"] = str(self.budget_min_inr)
+        if self.brand:
+            hard_constraints["brand"] = self.brand
+        if self.required_specs.get("gpu"):
+            hard_constraints["gpu"] = self.required_specs["gpu"]
+        if self.required_specs.get("ram_gb"):
+            hard_constraints["ram_gb"] = self.required_specs["ram_gb"]
+        if self.exclusions:
+            hard_constraints["exclusions"] = dict(self.exclusions)
+        soft_prefs = list(dict.fromkeys([*self.feature_preferences, *self.use_cases]))
         return {
             "raw_query": self.raw_query,
             "normalized_query": self.normalized_query,
@@ -174,6 +188,8 @@ class DiscoveryIntent:
             "currency": self.currency,
             "market": self.market,
             "required_specs": dict(self.required_specs),
+            "hard_constraints": hard_constraints,
+            "soft_preferences": soft_prefs,
             "intended_use": self.intended_use,
             "use_cases": list(self.use_cases),
             "feature_preferences": list(self.feature_preferences),

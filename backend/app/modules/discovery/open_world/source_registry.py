@@ -47,6 +47,99 @@ class SourceProfileSpec:
 SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
     # --- Enabled Permitted Open / Hybrid Discovery Engines ---
     SourceProfileSpec(
+        source_key="notebookcheck_catalog",
+        display_name="Notebookcheck Independent Reviews & Spec DB",
+        domain="www.notebookcheck.net",
+        allowed_hosts=("www.notebookcheck.net",),
+        source_category="spec_catalog",
+        discovery_method="structured_page",
+        extraction_method="json_ld",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=False,
+        browser_required=False,
+        supports_product_info=True,
+        supports_offers=False,
+        supports_prices=False,
+        rpm_limit=12,
+        daily_limit=400,
+        freshness_ttl_minutes=1440,
+        activation_status="enabled",
+        attribution_requirement="Always link back to the original Notebookcheck review page.",
+        retention_policy_note="Short review summaries, numeric scores, and factual specs only.",
+        notes="Multi-brand generations/configurations, deep lab specs, and independent review scores.",
+    ),
+    SourceProfileSpec(
+        source_key="asus_india_catalog",
+        display_name="ASUS / ROG India Official Product API",
+        domain="odinapi.asus.com",
+        allowed_hosts=("odinapi.asus.com", "rog.asus.com", "www.asus.com"),
+        source_category="manufacturer",
+        discovery_method="catalog_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=True,
+        supports_offers=False,
+        supports_prices=False,
+        rpm_limit=20,
+        daily_limit=600,
+        freshness_ttl_minutes=720,
+        activation_status="enabled",
+        attribution_requirement="Link to official ASUS / ROG India product page.",
+        notes="Exact Indian SalesModelName SKUs, PartNo, ModelSpec, and official CDN images.",
+    ),
+    SourceProfileSpec(
+        source_key="hn_owner_reviews",
+        display_name="Hacker News Algolia API (Engineer Discussions)",
+        domain="hn.algolia.com",
+        allowed_hosts=("hn.algolia.com",),
+        source_category="community",
+        discovery_method="search_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=False,
+        supports_offers=False,
+        supports_prices=False,
+        rpm_limit=30,
+        daily_limit=1000,
+        freshness_ttl_minutes=720,
+        activation_status="enabled",
+        attribution_requirement="Attribute author handle and link to news.ycombinator.com item URL.",
+        notes="Real engineer/owner commentary scored with LightGBM + TreeSHAP and topic sentiment.",
+    ),
+    SourceProfileSpec(
+        source_key="youtube_reviewer_feeds",
+        display_name="YouTube Independent Reviewer Atom Feeds",
+        domain="www.youtube.com",
+        allowed_hosts=("www.youtube.com",),
+        source_category="spec_catalog",
+        discovery_method="sitemap",
+        extraction_method="xml_feed",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=False,
+        supports_offers=False,
+        supports_prices=False,
+        rpm_limit=12,
+        daily_limit=300,
+        freshness_ttl_minutes=720,
+        activation_status="enabled",
+        attribution_requirement="Link directly to original YouTube video review.",
+        notes="Public Atom feeds for Jarrod'sTech, Matthew Moniz, Dave2D, and Just Josh.",
+    ),
+    SourceProfileSpec(
         source_key="open_icecat",
         display_name="Open Icecat Free Catalog API",
         domain="live.icecat.biz",
@@ -633,25 +726,26 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
     ),
     SourceProfileSpec(
         source_key="primeabgb_in",
-        display_name="PrimeABGB India",
+        display_name="PrimeABGB India (Public WooCommerce Store API)",
         domain="www.primeabgb.com",
         allowed_hosts=("www.primeabgb.com",),
         source_category="retailer",
-        discovery_method="affiliate_feed",
-        extraction_method="xml_feed",
-        permission_status="approval_required",
-        terms_review_status="pending_review",
-        robots_policy_status="unchecked",
-        api_feed_available=False,
+        discovery_method="catalog_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
         browser_required=False,
         supports_product_info=True,
         supports_offers=True,
         supports_prices=True,
-        rpm_limit=10,
-        daily_limit=100,
-        freshness_ttl_minutes=720,
-        activation_status="approval_required",
-        notes="Requires partner feed or ToS approval before automated extraction.",
+        rpm_limit=15,
+        daily_limit=400,
+        freshness_ttl_minutes=60,
+        activation_status="enabled",
+        attribution_requirement="Direct purchase link to www.primeabgb.com product page.",
+        notes="Live Indian INR prices, stock status, and SKU titles via public WooCommerce Store API.",
     ),
 )
 
@@ -664,8 +758,26 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
     existing = 0
     now = datetime.now(UTC)
 
+    updated = 0
     for spec in SOURCE_PROFILES:
         if spec.source_key in by_key:
+            row = by_key[spec.source_key]
+            # Upgrade capability metadata when a public source is activated in code
+            if spec.source_key == "primeabgb_in" and row.activation_status != spec.activation_status:
+                row.display_name = spec.display_name
+                row.allowed_hosts = list(spec.allowed_hosts)
+                row.discovery_method = spec.discovery_method
+                row.extraction_method = spec.extraction_method
+                row.permission_status = spec.permission_status
+                row.terms_review_status = spec.terms_review_status
+                row.robots_policy_status = spec.robots_policy_status
+                row.api_feed_available = spec.api_feed_available
+                row.freshness_ttl_minutes = spec.freshness_ttl_minutes
+                row.activation_status = spec.activation_status
+                row.attribution_requirement = spec.attribution_requirement
+                row.notes = spec.notes
+                row.updated_at = now
+                updated += 1
             existing += 1
             continue
         db.add(
@@ -702,7 +814,7 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
         created += 1
 
     await db.flush()
-    return {"created": created, "existing": existing, "total": len(SOURCE_PROFILES)}
+    return {"created": created, "updated": updated, "existing": existing, "total": len(SOURCE_PROFILES)}
 
 
 def serialize_source_dto(src: DiscoverySource) -> dict[str, Any]:

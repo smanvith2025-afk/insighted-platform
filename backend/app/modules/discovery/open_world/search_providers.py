@@ -52,6 +52,13 @@ class DiscoveredCandidatePayload:
     offer: ExtractedOffer | None = None
     seller_name: str | None = None
     seller_domain: str | None = None
+    family_slug: str | None = None
+    family_name: str | None = None
+    generation_year: int | None = None
+    image_url: str | None = None
+    identity_status: str = "verified"
+    professional_review: dict[str, Any] | None = None
+    benchmarks: list[dict[str, Any]] = field(default_factory=list)
     retrieved_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     @property
@@ -773,7 +780,16 @@ class SearXNGSearchAdapter:
 
 def build_default_open_world_adapters() -> dict[str, OpenWorldSourceAdapter]:
     """Instantiate default compliant adapters for the Open-World Discovery orchestrator."""
+    from app.modules.discovery.open_world.live_adapters import (
+        AsusIndiaCatalogAdapter,
+        NotebookcheckAdapter,
+        PrimeABGBIndiaAdapter,
+    )
+
     return {
+        "notebookcheck_catalog": NotebookcheckAdapter(),
+        "asus_india_catalog": AsusIndiaCatalogAdapter(),
+        "primeabgb_in": PrimeABGBIndiaAdapter(),
         "open_icecat": OpenIcecatAdapter(),
         "wikidata_catalog": WikidataProductAdapter(),
         "manufacturer_sitemap": SitemapDiscoveryAdapter(),

@@ -104,6 +104,9 @@ export interface ProductVariant {
   gtin: string | null;
   model_number: string | null;
   region_code: string;
+  generation_year?: number | null;
+  identity_status?: string;
+  primary_image_url?: string | null;
   is_demo_seed: boolean;
   specifications: VariantSpec[];
 }
@@ -143,6 +146,8 @@ export interface ProductDetail {
   id: string;
   slug: string;
   title: string;
+  family_slug?: string | null;
+  family_name?: string | null;
   description: string | null;
   is_active: boolean;
   is_demo_seed: boolean;
@@ -966,20 +971,74 @@ export interface ReviewItem {
   title: string | null;
   body: string;
   verified_purchase: boolean;
+  config_match_level?: "exact_configuration" | "family_level" | string;
+  source_url?: string | null;
   reviewed_at: string;
   assessment_label: "likely_genuine" | "suspicious" | "insufficient_evidence" | null;
   assessment_confidence: string | null;
   assessment_disclaimer: string | null;
+  shap_drivers?: Array<Record<string, unknown>>;
+}
+
+export interface ProfessionalReviewDTO {
+  id: string;
+  publication: string;
+  author: string | null;
+  headline: string;
+  summary: string | null;
+  review_url: string;
+  score_value: string | null;
+  score_scale: string | null;
+  pros: string[];
+  cons: string[];
+  config_match_level: string;
+  published_at: string | null;
+}
+
+export interface BenchmarkDTO {
+  id: string;
+  category: string;
+  metric_name: string;
+  value_numeric: string | null;
+  value_text: string | null;
+  unit: string | null;
+  test_methodology: string | null;
+  is_independently_measured: boolean;
+  source_name: string;
+  source_url: string;
+  measured_at: string | null;
+}
+
+export interface TopicSentimentDTO {
+  topic: string;
+  positive_count: number;
+  negative_count: number;
+  mixed_count: number;
+  recurring_praise: string[];
+  recurring_complaints: string[];
+  sample_excerpts: Array<{ text: string; polarity: string; source: string; url: string }>;
+  config_match_level: string;
 }
 
 export interface VariantReviewsSummary {
   variant_id: string;
+  research_status?: "researched" | "not_yet_researched";
   review_count: number;
+  total_reviews_collected?: number;
+  deduplicated_review_count?: number;
+  exact_config_review_count?: number;
+  family_level_review_count?: number;
   student_experience_count: number;
   endorsement_counts: Record<string, number>;
+  authenticity_distribution?: Record<string, number>;
+  source_coverage?: Record<string, number>;
   failure_reports_count: number;
+  common_failure_components?: Record<string, number>;
   average_months_owned: string | null;
   reviews: ReviewItem[];
+  professional_reviews?: ProfessionalReviewDTO[];
+  benchmarks?: BenchmarkDTO[];
+  topic_sentiments?: TopicSentimentDTO[];
   student_experiences: StudentExperienceItem[];
   brand_reliability: {
     brand_id: string;
@@ -1099,6 +1158,14 @@ export async function getVariantReviews(
   variantId: string,
 ): Promise<Envelope<VariantReviewsSummary>> {
   return requestJson(`/api/v1/reviews/variants/${encodeURIComponent(variantId)}`);
+}
+
+export async function triggerVariantReviewResearch(
+  variantId: string,
+): Promise<Envelope<VariantReviewsSummary>> {
+  return requestJson(`/api/v1/reviews/variants/${encodeURIComponent(variantId)}/research`, {
+    method: "POST",
+  });
 }
 
 export async function submitStudentExperience(

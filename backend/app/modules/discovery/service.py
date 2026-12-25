@@ -259,6 +259,9 @@ async def get_product_detail(
                 gtin=var.gtin,
                 model_number=var.model_number,
                 region_code=var.region_code,
+                generation_year=var.generation_year,
+                identity_status=var.identity_status,
+                primary_image_url=var.primary_image_url,
                 is_demo_seed=var.is_demo_seed,
                 specifications=spec_dtos,
             )
@@ -274,6 +277,8 @@ async def get_product_detail(
         id=prod.id,
         slug=prod.slug,
         title=prod.title,
+        family_slug=prod.family_slug,
+        family_name=prod.family_name,
         description=prod.description,
         is_active=prod.is_active,
         is_demo_seed=prod.is_demo_seed,

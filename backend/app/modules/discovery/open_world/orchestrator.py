@@ -30,6 +30,7 @@ from app.modules.discovery.open_world.search_providers import (
 )
 from app.modules.discovery.open_world.source_registry import seed_discovery_sources
 from app.modules.pricing.models import Offer
+from app.modules.reviews.models import ProfessionalReview, Review, ReviewTopicSentiment
 from app.modules.specifications.models import ProductSpecification
 
 logger = structlog.get_logger(__name__)
@@ -315,11 +316,73 @@ def _score_and_annotate_card(
     if not reasons:
         reasons.append("Matches your selected product category")
 
-    dedup_reasons = list(dict.fromkeys(reasons))[:3]
-    dedup_tradeoffs = list(dict.fromkeys(tradeoffs))[:2]
+    # Separate Evidence Confidence (never confuse high match potential with strong evidence!)
+    specs_list = card.get("specifications") or []
+    verified_specs = sum(1 for s in specs_list if s.get("is_verified"))
+    rev_sum = card.get("review_summary") or {}
+    pro_cnt = int(rev_sum.get("pro_review_count") or 0)
+    owner_cnt = int(rev_sum.get("owner_review_count") or 0)
+    has_price = price_str is not None
+
+    ev_points = (
+        (2 if verified_specs >= 5 else 1 if verified_specs >= 2 else 0)
+        + (1 if has_price else 0)
+        + (1 if pro_cnt > 0 else 0)
+        + (1 if owner_cnt > 0 else 0)
+    )
+    evidence_confidence = "high" if ev_points >= 4 else ("medium" if ev_points >= 2 else "low")
+    if pro_cnt > 0:
+        pro_label = rev_sum.get("pro_score_label")
+        score += 1.5
+        reasons.append(f"Independent review: {pro_label}" if pro_label else f"{pro_cnt} professional review(s)")
+    if owner_cnt > 0:
+        score += 0.6
+
+    # Hard constraints check (explicit GPU/RAM/brand/budget)
+    satisfied_prefs: list[str] = []
+    failed_reqs: list[str] = []
+    if req_gpu:
+        if req_gpu in combined:
+            satisfied_prefs.append(req_gpu.upper())
+        else:
+            failed_reqs.append(f"{req_gpu.upper()} not verified")
+    req_ram = intent.required_specs.get("ram_gb")
+    if req_ram:
+        if f"{req_ram}gb" in combined.replace(" ", ""):
+            satisfied_prefs.append(f"{req_ram}GB RAM")
+        else:
+            failed_reqs.append(f"{req_ram}GB RAM not verified")
+    if "gaming_graphics" in feats and (is_gaming_line or "rtx" in combined):
+        satisfied_prefs.append("Gaming GPU")
+    if "programming" in feats and (is_prog_line or has_16gb):
+        satisfied_prefs.append("Programming")
+    if "lightweight" in feats and is_light_line:
+        satisfied_prefs.append("Lightweight")
+    if "good_display" in feats and (is_display_line or "oled" in combined):
+        satisfied_prefs.append("Display quality")
+    if "long_battery" in feats and ("battery_wh" in combined or is_light_line):
+        satisfied_prefs.append("Battery")
+    if price_str is not None and intent.budget_max_inr is not None:
+        if Decimal(price_str) <= intent.budget_max_inr:
+            satisfied_prefs.append(f"Within {_fmt_inr(intent.budget_max_inr)}")
+        else:
+            failed_reqs.append(f"Over {_fmt_inr(intent.budget_max_inr)}")
+
+    dedup_reasons = list(dict.fromkeys(reasons))[:4]
+    dedup_tradeoffs = list(dict.fromkeys(tradeoffs))[:3]
     enriched = {
         **card,
-        "match_score": round(score, 2),
+        "match_score": round(min(100.0, max(5.0, score * 6.5)), 1),
+        "evidence_confidence": evidence_confidence,
+        "evidence_summary": {
+            "verified_spec_count": verified_specs,
+            "total_spec_count": len(specs_list),
+            "has_live_or_cached_price": has_price,
+            "pro_review_count": pro_cnt,
+            "owner_review_count": owner_cnt,
+        },
+        "satisfied_preferences": list(dict.fromkeys(satisfied_prefs)),
+        "failed_requirements": list(dict.fromkeys(failed_reqs)),
         "match_reasons": dedup_reasons,
         "tradeoffs": dedup_tradeoffs,
         "_perf_score": perf,
@@ -529,21 +592,73 @@ async def _hydrate_variant_cards(
     ).scalars().all():
         best_offer_by_var.setdefault(off.variant_id, off)
 
+    # Hydrate real review intelligence summary (professional + owner + topic counts)
+    pro_by_var: dict[uuid.UUID, list[ProfessionalReview]] = {vid: [] for vid in var_ids}
+    pro_by_prod: dict[uuid.UUID, list[ProfessionalReview]] = {pid: [] for pid in prod_ids}
+    for pr in (
+        await db.execute(
+            select(ProfessionalReview).where(
+                (ProfessionalReview.variant_id.in_(var_ids))
+                | (ProfessionalReview.product_id.in_(prod_ids))
+            )
+        )
+    ).scalars().all():
+        if pr.variant_id in pro_by_var:
+            pro_by_var[pr.variant_id].append(pr)
+        if pr.product_id in pro_by_prod:
+            pro_by_prod[pr.product_id].append(pr)
+
+    owner_cnt_by_var: dict[uuid.UUID, int] = {vid: 0 for vid in var_ids}
+    seen_clusters_by_var: dict[uuid.UUID, set[str]] = {vid: set() for vid in var_ids}
+    for rv_vid, rv_chash, rv_dhash in (
+        await db.execute(
+            select(Review.variant_id, Review.content_hash, Review.dedup_cluster_hash).where(
+                Review.variant_id.in_(var_ids)
+            )
+        )
+    ).all():
+        ck = rv_dhash or rv_chash
+        if ck not in seen_clusters_by_var[rv_vid]:
+            seen_clusters_by_var[rv_vid].add(ck)
+            owner_cnt_by_var[rv_vid] += 1
+
+    topics_by_var: dict[uuid.UUID, list[str]] = {vid: [] for vid in var_ids}
+    for tv_vid, tv_topic in (
+        await db.execute(
+            select(ReviewTopicSentiment.variant_id, ReviewTopicSentiment.topic).where(
+                ReviewTopicSentiment.variant_id.in_(var_ids)
+            )
+        )
+    ).all():
+        topics_by_var[tv_vid].append(tv_topic)
+
     cards: list[dict[str, Any]] = []
     for var in variants:
         prod = prods.get(var.product_id)
         if prod is None:
             continue
         brand = brands.get(prod.brand_id) if prod.brand_id else None
-        cards.append(
-            format_canonical_card(
-                prod,
-                var,
-                brand,
-                specs_by_var.get(var.id, []),
-                best_offer_by_var.get(var.id),
-            )
+        card = format_canonical_card(
+            prod,
+            var,
+            brand,
+            specs_by_var.get(var.id, []),
+            best_offer_by_var.get(var.id),
         )
+        pro_list = pro_by_var.get(var.id) or pro_by_prod.get(prod.id) or []
+        scored_pr = next((p for p in pro_list if p.score_value is not None), None)
+        pro_score_label = (
+            f"{scored_pr.publication} {scored_pr.score_value:g}/{scored_pr.score_scale:g}"
+            if scored_pr and scored_pr.score_value is not None and scored_pr.score_scale is not None
+            else None
+        )
+        card["review_summary"] = {
+            "pro_review_count": len(pro_list),
+            "pro_score_label": pro_score_label,
+            "owner_review_count": owner_cnt_by_var.get(var.id, 0),
+            "topics": topics_by_var.get(var.id, [])[:5],
+        }
+        cards.append(card)
     return cards
 
 
@@ -654,9 +769,19 @@ async def run_discovery_search(
         features=features,
     )
     budget_res = _build_budget_resolution(intent)
-    local_cards, exact_found = await find_local_matches(db, intent, limit=24, sort_by=sort)
-    if local_cards:
-        await _incr_metric("local_hits")
+    # Independent internal catalogue retrieval (failures NEVER suppress external discovery!)
+    catalogue_status = "succeeded"
+    catalogue_error: str | None = None
+    local_cards: list[dict[str, Any]] = []
+    exact_found = False
+    try:
+        local_cards, exact_found = await find_local_matches(db, intent, limit=24, sort_by=sort)
+        if local_cards:
+            await _incr_metric("local_hits")
+    except Exception as exc:
+        catalogue_status = "failed"
+        catalogue_error = type(exc).__name__
+        logger.warning("catalogue_retrieval_failed", error=catalogue_error)
 
     def _merge_unified(local_list: list[dict[str, Any]], ext_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen: set[str] = set()
@@ -689,11 +814,11 @@ async def run_discovery_search(
     coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
-    # Check normalized query cache (never claims cached results are live prices)
-    cache_key = f"cache:owd:query:v2:{intent.query_hash}"
+    # Always-on cache key (v3) — external discovery runs regardless of local match count
+    cache_key = f"cache:owd:query:v3:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
-    if not bypass_cache and coverage.needs_external_discovery and trigger_external:
+    if not bypass_cache and trigger_external:
         try:
             raw_cached = await get_redis().get(cache_key)
             if raw_cached:
@@ -712,11 +837,7 @@ async def run_discovery_search(
         parsed_intent_json=intent.to_dict(),
         category_slug=intent.category_slug,
         market=intent.market,
-        status=(
-            "running"
-            if (coverage.needs_external_discovery and trigger_external and not cache_hit)
-            else "completed"
-        ),
+        status=("running" if (trigger_external and not cache_hit) else "completed"),
         coverage_assessment_json=coverage.to_dict(),
         local_match_count=len(local_cards),
         cache_hit=cache_hit,
@@ -734,12 +855,13 @@ async def run_discovery_search(
         job.candidates_discovered = int(cached_payload.get("candidates_discovered", 0))
         job.candidates_verified = int(cached_payload.get("candidates_verified", 0))
         await db.flush()
-        # Re-hydrate canonical cards cleanly from DB so price_state stays honest
         fresh_cards, _ = await find_local_matches(db, intent, limit=24, sort_by=sort)
         unified = _merge_unified(fresh_cards, [])
         return {
             "job_id": str(job.id),
             "status": job.status,
+            "catalogue_status": catalogue_status,
+            "catalogue_error": catalogue_error,
             "cache_hit": True,
             "query_intent": intent.to_dict(),
             "coverage_assessment": coverage.to_dict(),
@@ -752,14 +874,17 @@ async def run_discovery_search(
             "source_status_summary": job.sources_attempted_json,
         }
 
-    if not coverage.needs_external_discovery or not trigger_external:
-        job.status = "completed"
+    # Always-on rule: ONLY skip external discovery when caller explicitly sets trigger_external=False!
+    if not trigger_external:
+        job.status = "completed" if catalogue_status == "succeeded" else "failed"
         job.finished_at = now
         await db.flush()
         unified = _merge_unified(local_cards, [])
         return {
             "job_id": str(job.id),
             "status": job.status,
+            "catalogue_status": catalogue_status,
+            "catalogue_error": catalogue_error,
             "cache_hit": False,
             "query_intent": intent.to_dict(),
             "coverage_assessment": coverage.to_dict(),
@@ -940,6 +1065,8 @@ async def run_discovery_search(
     return {
         "job_id": str(job.id),
         "status": job.status,
+        "catalogue_status": catalogue_status,
+        "catalogue_error": catalogue_error,
         "cache_hit": False,
         "query_intent": intent.to_dict(),
         "coverage_assessment": coverage.to_dict(),

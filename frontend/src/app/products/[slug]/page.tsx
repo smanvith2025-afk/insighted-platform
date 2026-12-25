@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth-provider";
 import { DemoDataBanner } from "@/components/demo-data-banner";
 import {
@@ -22,6 +22,7 @@ import {
   listVariantOffers,
   submitCommunityOfferReport,
   submitStudentExperience,
+  triggerVariantReviewResearch,
   type ComparisonResponse,
   type OfferDTO,
   type PriceHistoryResponse,
@@ -43,16 +44,17 @@ const WINNER_LABELS: Array<{
 
 const SECTION_LINKS: Array<{ id: string; label: string }> = [
   { id: "overview", label: "Overview" },
+  { id: "configuration", label: "Configurations" },
   { id: "specifications", label: "Specs" },
-  { id: "display", label: "Display" },
-  { id: "performance", label: "CPU / GPU" },
-  { id: "portability", label: "Portability" },
-  { id: "programming", label: "Programming" },
-  { id: "gaming", label: "Gaming" },
-  { id: "reviews", label: "Reviews" },
-  { id: "pricing", label: "Prices & Offers" },
+  { id: "display-performance", label: "Display & Perf" },
+  { id: "suitability", label: "Gaming & Coding" },
+  { id: "pro-reviews", label: "Pro Reviews" },
+  { id: "owner-reviews", label: "Owner Reviews" },
+  { id: "review-trust", label: "Trust & Topics" },
+  { id: "seller-offers", label: "Prices & Offers" },
+  { id: "price-history", label: "Price History" },
   { id: "compatibility", label: "Compatibility" },
-  { id: "evidence", label: "Evidence & Ecosystem" },
+  { id: "evidence", label: "Evidence" },
 ];
 
 interface SpecRow {
@@ -62,6 +64,7 @@ interface SpecRow {
   unit: string | null;
   value_bool: boolean | null;
   is_verified: boolean;
+  source_type?: string | null;
 }
 
 function formatSpecValue(s: SpecRow): string {
@@ -73,56 +76,41 @@ function formatSpecValue(s: SpecRow): string {
   return "—";
 }
 
-function filterSpecsByKeywords(specs: SpecRow[], keywords: string[]): SpecRow[] {
-  return specs.filter((s) => {
-    const k = s.attr_key.toLowerCase();
-    return keywords.some((kw) => k.includes(kw));
-  });
-}
-
 function UnverifiedSpecEmptyState({ topic }: { topic: string }) {
   return (
     <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 text-xs text-[var(--text-muted)]">
-      {topic} specifications are <strong className="font-medium text-[var(--text-secondary)]">not yet verified in specification evidence</strong>. InsightEd does not fabricate missing benchmark numbers, panels, or battery runtimes.
+      {topic} specifications are{" "}
+      <strong className="font-medium text-[var(--text-secondary)]">
+        not yet verified in specification evidence
+      </strong>
+      . InsightEd never fabricates missing specs, panels, or runtimes.
     </div>
   );
 }
 
-function SpecMiniGrid({ specs }: { specs: SpecRow[] }) {
-  return (
-    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-      {specs.map((s) => (
-        <div
-          key={s.attr_key}
-          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-[11px] text-[var(--text-muted)]">
-              {s.attr_key.replace(/_/g, " ")}
-            </span>
-            <StatusBadge
-              label={s.is_verified ? "Verified" : "Unverified"}
-              tone={s.is_verified ? "ok" : "warn"}
-            />
-          </div>
-          <div className="mt-1 text-sm font-medium text-[var(--text-primary)]">
-            {formatSpecValue(s)}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
+const SPEC_GROUPS: Array<{ title: string; keys: string[] }> = [
+  { title: "Processor", keys: ["cpu", "processor", "cpu_cores"] },
+  { title: "Graphics", keys: ["gpu", "vram_gb", "gpu_tgp_w"] },
+  { title: "Memory", keys: ["ram_gb", "ram_type", "upgradeable_ram"] },
+  { title: "Storage", keys: ["storage_gb", "ssd"] },
+  { title: "Display", keys: ["display_inches", "resolution", "panel_type", "refresh_hz", "brightness_nits", "hdr"] },
+  { title: "Portability", keys: ["weight_kg", "charger_weight_g", "dimensions"] },
+  { title: "Battery", keys: ["battery_wh", "charging"] },
+  { title: "Additional", keys: ["ports", "wireless", "webcam", "keyboard", "os", "warranty"] },
+];
 
 export default function ProductDetailPage() {
   const params = useParams<{ slug: string }>();
+  const sp = useSearchParams();
   const slug = params?.slug ?? "";
+  const initialVariantParam = sp.get("variant") ?? "";
   const { user } = useAuth();
 
   const [product, setProduct] = useState<ProductDetail | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [imgFailed, setImgFailed] = useState(false);
 
   const [budgetCapInr, setBudgetCapInr] = useState("");
   const [includeStale, setIncludeStale] = useState(false);
@@ -131,6 +119,7 @@ export default function ProductDetailPage() {
   const [historyRange, setHistoryRange] = useState<"30d" | "90d" | "180d" | "all">("90d");
   const [history, setHistory] = useState<PriceHistoryResponse | null>(null);
   const [reviewsSummary, setReviewsSummary] = useState<VariantReviewsSummary | null>(null);
+  const [researchingReviews, setResearchingReviews] = useState(false);
 
   const [auditBody, setAuditBody] = useState("");
   const [auditResult, setAuditResult] = useState<ReviewAuthenticityAudit | null>(null);
@@ -159,14 +148,16 @@ export default function ProductDetailPage() {
     getProductDetail(slug)
       .then((res) => {
         setProduct(res.data);
-        setSelectedVariantId(res.data.variants[0]?.id ?? "");
+        const matchParam = res.data.variants.find((v) => v.id === initialVariantParam);
+        setSelectedVariantId(matchParam?.id ?? res.data.variants[0]?.id ?? "");
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Product not found."))
       .finally(() => setLoading(false));
-  }, [slug]);
+  }, [slug, initialVariantParam]);
 
   const loadVariantData = useCallback(async () => {
     if (!selectedVariantId) return;
+    setImgFailed(false);
     const [offersRes, cmpRes, histRes, revRes] = await Promise.allSettled([
       listVariantOffers(selectedVariantId, includeStale),
       compareVariantOffers(selectedVariantId, {
@@ -197,53 +188,46 @@ export default function ProductDetailPage() {
       unit: s.unit ?? null,
       value_bool: s.value_bool ?? null,
       is_verified: Boolean(s.is_verified),
+      source_type: s.source_type ?? null,
     }));
+    const byKey = new Map(specs.map((s) => [s.attr_key.toLowerCase(), s]));
+    const assigned = new Set<string>();
+    const sections = SPEC_GROUPS.map((g) => {
+      const items = g.keys
+        .map((k) => {
+          const hit = byKey.get(k);
+          if (hit) assigned.add(k);
+          return hit;
+        })
+        .filter((x): x is SpecRow => Boolean(x));
+      return { title: g.title, items };
+    });
+    const extras = specs.filter((s) => !assigned.has(s.attr_key.toLowerCase()));
+    if (extras.length > 0) {
+      sections.push({ title: "Other verified attributes", items: extras });
+    }
     return {
       all: specs,
       verifiedCount: specs.filter((s) => s.is_verified).length,
-      display: filterSpecsByKeywords(specs, ["display", "screen", "panel", "oled", "ips", "refresh", "brightness", "color", "colour", "resolution", "nit", "srgb", "dci"]),
-      performance: filterSpecsByKeywords(specs, ["cpu", "processor", "gpu", "graphics", "ram", "memory", "storage", "ssd", "vram", "core", "clock", "rtx", "benchmark"]),
-      portability: filterSpecsByKeywords(specs, ["weight", "mass", "battery", "whr", "watt_hour", "thickness", "dimension", "charge", "charger", "port", "usb", "thunderbolt"]),
+      sections: sections.filter((s) => s.items.length > 0),
     };
   }, [activeVariant]);
 
-  const suitabilityNotes = useMemo(() => {
-    const titleLow = (product?.title ?? "").toLowerCase();
-    const catSlug = product?.category.slug ?? "";
-    const isLaptop = catSlug === "laptops-workstations";
-
-    const matchReasons: string[] = [];
-    if (product?.category.name) matchReasons.push(`Category match: ${product.category.name}`);
-    if (product?.brand?.name) matchReasons.push(`Brand: ${product.brand.name}`);
-    if (activeVariant?.model_number) matchReasons.push(`Identified model number: ${activeVariant.model_number}`);
-    if (groupedSpecs.verifiedCount > 0) {
-      matchReasons.push(`${groupedSpecs.verifiedCount} verified technical specification(s) attached`);
+  const handleResearchReviews = async () => {
+    if (!selectedVariantId) return;
+    setResearchingReviews(true);
+    setActionMsg(null);
+    setActionErr(null);
+    try {
+      const res = await triggerVariantReviewResearch(selectedVariantId);
+      setReviewsSummary(res.data);
+      setActionMsg("Live review & independent benchmark research updated.");
+    } catch (err) {
+      setActionErr(err instanceof Error ? err.message : "Could not research reviews right now.");
+    } finally {
+      setResearchingReviews(false);
     }
-
-    const programming: string[] = [];
-    const gaming: string[] = [];
-
-    if (groupedSpecs.performance.length > 0) {
-      programming.push("Performance hardware specs are available above to evaluate compiling, containers, and IDE responsiveness.");
-      gaming.push("CPU/GPU specifications above provide evidence for graphics and thermal expectations.");
-    } else if (isLaptop) {
-      if (titleLow.includes("thinkpad") || titleLow.includes("probook") || titleLow.includes("latitude") || titleLow.includes("macbook")) {
-        programming.push("Positioned as a developer/workstation-class line by product title; verify exact RAM and CPU specs before purchase.");
-      } else {
-        programming.push("Exact RAM, CPU, and keyboard specifications are not yet verified in evidence.");
-      }
-      if (titleLow.includes("rog") || titleLow.includes("zephyrus") || titleLow.includes("loq") || titleLow.includes("victus") || titleLow.includes("g15") || titleLow.includes("gaming")) {
-        gaming.push("Identified as a gaming/performance line by product title; verify exact GPU wattage, cooling, and refresh rate.");
-      } else {
-        gaming.push("Dedicated GPU and cooling specifications are not yet verified in evidence.");
-      }
-    } else {
-      programming.push("Not a laptop/workstation category; evaluate based on project or lab course requirements.");
-      gaming.push("Not a gaming hardware category.");
-    }
-
-    return { matchReasons, programming, gaming };
-  }, [product, activeVariant, groupedSpecs]);
+  };
 
   const handleWatchlist = async () => {
     if (!selectedVariantId) return;
@@ -330,6 +314,15 @@ export default function ProductDetailPage() {
     );
   }
 
+  const proReviews = reviewsSummary?.professional_reviews ?? [];
+  const benchmarks = reviewsSummary?.benchmarks ?? [];
+  const topicSentiments = reviewsSummary?.topic_sentiments ?? [];
+  const ownerReviews = reviewsSummary?.reviews ?? [];
+  const primaryImage =
+    activeVariant?.primary_image_url ??
+    product.variants.find((v) => v.primary_image_url)?.primary_image_url ??
+    null;
+
   return (
     <main id="main-content" className="mx-auto max-w-6xl space-y-6 px-5 py-8 pb-20">
       {/* Breadcrumb */}
@@ -346,7 +339,7 @@ export default function ProductDetailPage() {
         </Link>
       </nav>
 
-      {/* Sticky 11-Section Jump Nav */}
+      {/* Sticky 12-Section Jump Nav */}
       <nav
         aria-label="Product sections"
         className="sticky top-14 z-20 -mx-2 flex gap-1.5 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 backdrop-blur"
@@ -364,29 +357,46 @@ export default function ProductDetailPage() {
 
       {/* 1. Overview */}
       <section id="overview" className="ie-surface scroll-mt-28 space-y-5 rounded-2xl p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge label={product.brand?.name ?? "Generic"} tone="neutral" />
-              <StatusBadge label={product.category.name} tone="neutral" />
-              <StatusBadge
-                label={
-                  groupedSpecs.verifiedCount > 0
-                    ? `${groupedSpecs.verifiedCount} verified spec(s)`
-                    : "Specs pending verification"
-                }
-                tone={groupedSpecs.verifiedCount > 0 ? "ok" : "warn"}
-              />
-              {product.is_demo_seed && <DemoDataBanner compact />}
-            </div>
-            <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
-              {product.title}
-            </h1>
-            {product.description && (
-              <p className="max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">
-                {product.description}
-              </p>
+        <div className="flex flex-wrap items-start justify-between gap-5">
+          <div className="flex items-start gap-5">
+            {primaryImage && !imgFailed && (
+              <div className="hidden h-28 w-28 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-white p-2 sm:flex">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={primaryImage}
+                  alt={product.family_name || product.title}
+                  onError={() => setImgFailed(true)}
+                  className="max-h-full max-w-full object-contain"
+                />
+              </div>
             )}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge label={product.brand?.name ?? "Generic"} tone="neutral" />
+                <StatusBadge label={product.category.name} tone="neutral" />
+                <StatusBadge
+                  label={`${product.variants.length} configuration${product.variants.length === 1 ? "" : "s"}`}
+                  tone="neutral"
+                />
+                <StatusBadge
+                  label={
+                    groupedSpecs.verifiedCount > 0
+                      ? `${groupedSpecs.verifiedCount} verified spec(s)`
+                      : "Specs pending verification"
+                  }
+                  tone={groupedSpecs.verifiedCount > 0 ? "ok" : "warn"}
+                />
+                {activeVariant?.is_demo_seed && <DemoDataBanner compact />}
+              </div>
+              <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                {product.family_name || product.title}
+              </h1>
+              {product.description && (
+                <p className="max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">
+                  {product.description}
+                </p>
+              )}
+            </div>
           </div>
 
           {activeVariant && (
@@ -402,13 +412,20 @@ export default function ProductDetailPage() {
                           comparison.winners.cheapest.offer.base_known_cost_inr,
                       ),
                     )
-                  : "Unavailable"}
+                  : offers[0]
+                    ? formatINR(Number(offers[0].comparable_total_inr ?? offers[0].base_known_cost_inr))
+                    : "Unavailable"}
               </div>
               <div className="mt-1">
                 {comparison?.winners.cheapest ? (
                   <PriceFreshnessBadge
                     priceState={comparison.winners.cheapest.offer.price_state}
                     freshnessTier={comparison.winners.cheapest.offer.freshness_tier}
+                  />
+                ) : offers[0] ? (
+                  <PriceFreshnessBadge
+                    priceState={offers[0].price_state}
+                    freshnessTier={offers[0].freshness_tier}
                   />
                 ) : (
                   <span className="text-[11px] text-[var(--text-muted)]">
@@ -419,66 +436,70 @@ export default function ProductDetailPage() {
             </div>
           )}
         </div>
-
-        {/* Why this product matches */}
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--accent-soft)] p-4">
-          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
-            Why this product matches
-          </div>
-          <ul className="mt-2 grid gap-1.5 text-xs text-[var(--text-primary)] sm:grid-cols-2">
-            {suitabilityNotes.matchReasons.map((reason, idx) => (
-              <li key={idx} className="flex items-start gap-2">
-                <span aria-hidden="true" className="text-[var(--accent)]">✓</span>
-                <span>{reason}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        {/* Variant selector */}
-        {product.variants.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Select exact configuration
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {product.variants.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => setSelectedVariantId(v.id)}
-                  className={`rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
-                    v.id === activeVariant?.id
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {v.variant_label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {activeVariant && (
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-4 text-xs">
-            <div className="flex flex-wrap gap-4 font-mono text-[11px] text-[var(--text-muted)]">
-              <span>Model: {activeVariant.model_number ?? "Unspecified"}</span>
-              <span>MPN/ISBN: {activeVariant.mpn_or_isbn ?? "Unspecified"}</span>
-              <span>Region: {activeVariant.region_code}</span>
-              <span>ID: {activeVariant.sku_fingerprint.slice(0, 12)}</span>
-            </div>
-            <Link
-              href={`/compare?ids=${encodeURIComponent(activeVariant.id)}`}
-              className="ie-btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-medium"
-            >
-              Compare variant →
-            </Link>
-          </div>
-        )}
       </section>
 
-      <PricingDisclosureNote demo={product.is_demo_seed} />
+      {/* 2. Exact Configuration */}
+      <section id="configuration" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              2. Exact configuration ({product.variants.length})
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Distinct generations, model numbers, GPUs, RAM, and storage configurations are kept separate so offers and reviews never mix.
+            </p>
+          </div>
+          {product.variants.length > 1 && (
+            <Link
+              href={`/compare?ids=${encodeURIComponent(product.variants.slice(0, 4).map((v) => v.id).join(","))}`}
+              className="ie-btn-secondary rounded-xl px-3.5 py-1.5 text-xs font-medium"
+            >
+              Compare family configs →
+            </Link>
+          )}
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {product.variants.map((v) => {
+            const active = v.id === activeVariant?.id;
+            return (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setSelectedVariantId(v.id)}
+                className={`rounded-xl border p-3.5 text-left transition-all ${
+                  active
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {v.generation_year && (
+                    <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                      {v.generation_year}
+                    </span>
+                  )}
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    {v.is_demo_seed ? "Starter" : "Discovered"}
+                  </span>
+                  {v.identity_status === "uncertain" && (
+                    <span className="rounded bg-[var(--warn-bg)] px-1.5 py-0.5 text-[10px] text-[var(--warn-text)]">
+                      Uncertain ID
+                    </span>
+                  )}
+                </div>
+                <div className={`mt-1 text-xs font-semibold ${active ? "text-[var(--accent)]" : "text-[var(--text-primary)]"}`}>
+                  {v.variant_label}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
+                  Model: {v.model_number ?? "Unspecified"} · {v.region_code}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <PricingDisclosureNote demo={activeVariant?.is_demo_seed ?? product.is_demo_seed} />
 
       {actionMsg && (
         <div className="rounded-xl border border-emerald-500/40 bg-[var(--ok-bg)] px-4 py-2.5 text-xs text-[var(--ok-text)]">
@@ -505,19 +526,14 @@ export default function ProductDetailPage() {
                 min="1"
                 value={watchTarget}
                 onChange={(e) => setWatchTarget(e.target.value)}
-                placeholder="e.g., 65000"
+                placeholder="e.g., 165000"
                 className="ie-input w-full rounded-lg px-2.5 py-1.5 text-xs"
               />
-              <button
-                type="button"
-                onClick={handleWatchlist}
-                className="ie-btn-primary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs"
-              >
+              <button type="button" onClick={handleWatchlist} className="ie-btn-primary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs">
                 Watch
               </button>
             </div>
           </div>
-
           <div className="flex flex-col gap-2">
             <label htmlFor="alert-target" className="text-[11px] font-medium text-[var(--text-secondary)]">
               Price alert target (INR)
@@ -529,19 +545,14 @@ export default function ProductDetailPage() {
                 min="1"
                 value={alertTarget}
                 onChange={(e) => setAlertTarget(e.target.value)}
-                placeholder="e.g., 60000"
+                placeholder="e.g., 150000"
                 className="ie-input w-full rounded-lg px-2.5 py-1.5 text-xs"
               />
-              <button
-                type="button"
-                onClick={handleCreateAlert}
-                className="ie-btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
-              >
+              <button type="button" onClick={handleCreateAlert} className="ie-btn-secondary whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium">
                 Alert
               </button>
             </div>
           </div>
-
           <div className="flex items-end justify-end">
             <button
               type="button"
@@ -551,51 +562,20 @@ export default function ProductDetailPage() {
               {showReportForm ? "Cancel report" : "Report observed price"}
             </button>
           </div>
-
           {showReportForm && (
             <form
               onSubmit={handleCommunityReport}
               className="grid gap-3 border-t border-[var(--border-subtle)] pt-3 sm:col-span-3 sm:grid-cols-5"
             >
-              <input
-                required
-                minLength={2}
-                value={reportSeller}
-                onChange={(e) => setReportSeller(e.target.value)}
-                placeholder="Seller name"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              />
-              <input
-                required
-                type="url"
-                value={reportUrl}
-                onChange={(e) => setReportUrl(e.target.value)}
-                placeholder="https://seller.example/item"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              />
-              <input
-                required
-                type="number"
-                min="1"
-                step="0.01"
-                value={reportPrice}
-                onChange={(e) => setReportPrice(e.target.value)}
-                placeholder="Observed INR"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              />
-              <select
-                value={reportTax}
-                onChange={(e) => setReportTax(e.target.value as typeof reportTax)}
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              >
+              <input required minLength={2} value={reportSeller} onChange={(e) => setReportSeller(e.target.value)} placeholder="Seller name" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+              <input required type="url" value={reportUrl} onChange={(e) => setReportUrl(e.target.value)} placeholder="https://seller.example/item" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+              <input required type="number" min="1" step="0.01" value={reportPrice} onChange={(e) => setReportPrice(e.target.value)} placeholder="Observed INR" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+              <select value={reportTax} onChange={(e) => setReportTax(e.target.value as typeof reportTax)} className="ie-input rounded-lg px-2.5 py-1.5 text-xs">
                 <option value="unknown">Tax unknown</option>
                 <option value="included">Tax included</option>
                 <option value="excluded">Tax excluded</option>
               </select>
-              <button
-                type="submit"
-                className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#06121f]"
-              >
+              <button type="submit" className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#06121f]">
                 Submit report
               </button>
             </form>
@@ -603,10 +583,10 @@ export default function ProductDetailPage() {
         </section>
       )}
 
-      {/* 2. Specifications */}
-      <section id="specifications" className="ie-surface scroll-mt-28 space-y-3 rounded-2xl p-6">
+      {/* 3. Complete Specifications */}
+      <section id="specifications" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">2. Specifications</h2>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">3. Complete specifications</h2>
           <span className="text-xs text-[var(--text-muted)]">
             {groupedSpecs.verifiedCount} verified / {groupedSpecs.all.length} total attribute(s)
           </span>
@@ -614,494 +594,529 @@ export default function ProductDetailPage() {
         {groupedSpecs.all.length === 0 ? (
           <UnverifiedSpecEmptyState topic="Detailed hardware" />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                <tr>
-                  <th className="py-2 pr-4">Attribute</th>
-                  <th className="py-2 pr-4">Value</th>
-                  <th className="py-2">Verification</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]/70">
-                {groupedSpecs.all.map((s) => (
-                  <tr key={s.attr_key}>
-                    <td className="py-2.5 pr-4 font-mono text-[var(--text-secondary)]">{s.attr_key}</td>
-                    <td className="py-2.5 pr-4 text-[var(--text-primary)]">{formatSpecValue(s)}</td>
-                    <td className="py-2.5">
-                      <StatusBadge
-                        label={s.is_verified ? "Verified" : "Unverified"}
-                        tone={s.is_verified ? "ok" : "warn"}
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="grid gap-4 md:grid-cols-2">
+            {groupedSpecs.sections.map((sec) => (
+              <div key={sec.title} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
+                  {sec.title}
+                </h3>
+                <dl className="divide-y divide-[var(--border-subtle)]/60 text-xs">
+                  {sec.items.map((s) => (
+                    <div key={s.attr_key} className="flex items-center justify-between gap-3 py-1.5">
+                      <dt className="font-mono text-[var(--text-muted)]">{s.attr_key.replace(/_/g, " ")}</dt>
+                      <dd className="flex items-center gap-2 text-right text-[var(--text-primary)]">
+                        <span>{formatSpecValue(s)}</span>
+                        <StatusBadge label={s.is_verified ? "Verified" : "Unverified"} tone={s.is_verified ? "ok" : "warn"} />
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ))}
           </div>
         )}
       </section>
 
-      {/* 3, 4, 5 — Display / CPU-GPU / Portability */}
-      <div className="grid gap-5 lg:grid-cols-3">
-        <section id="display" className="ie-surface scroll-mt-28 space-y-3 rounded-2xl p-5">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">3. Display quality</h2>
-          {groupedSpecs.display.length > 0 ? (
-            <SpecMiniGrid specs={groupedSpecs.display} />
-          ) : (
-            <UnverifiedSpecEmptyState topic="Display (panel, brightness, colour coverage)" />
-          )}
-        </section>
-
-        <section id="performance" className="ie-surface scroll-mt-28 space-y-3 rounded-2xl p-5">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">4. CPU / GPU performance</h2>
-          {groupedSpecs.performance.length > 0 ? (
-            <SpecMiniGrid specs={groupedSpecs.performance} />
-          ) : (
-            <UnverifiedSpecEmptyState topic="CPU, GPU, RAM and storage" />
-          )}
-        </section>
-
-        <section id="portability" className="ie-surface scroll-mt-28 space-y-3 rounded-2xl p-5">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">5. Portability &amp; battery</h2>
-          {groupedSpecs.portability.length > 0 ? (
-            <SpecMiniGrid specs={groupedSpecs.portability} />
-          ) : (
-            <UnverifiedSpecEmptyState topic="Weight, dimensions and battery" />
-          )}
-        </section>
-      </div>
-
-      {/* 6 & 7 — Programming & Gaming Suitability */}
-      <div className="grid gap-5 md:grid-cols-2">
-        <section id="programming" className="ie-surface scroll-mt-28 space-y-2.5 rounded-2xl p-5">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">6. Programming suitability</h2>
-          <ul className="space-y-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-            {suitabilityNotes.programming.map((n, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span aria-hidden="true" className="text-[var(--accent)]">•</span>
-                <span>{n}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section id="gaming" className="ie-surface scroll-mt-28 space-y-2.5 rounded-2xl p-5">
-          <h2 className="text-base font-semibold text-[var(--text-primary)]">7. Gaming suitability</h2>
-          <ul className="space-y-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-            {suitabilityNotes.gaming.map((n, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span aria-hidden="true" className="text-[var(--accent)]">•</span>
-                <span>{n}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
-
-      {/* 8. Review Trust & Explanation */}
-      {activeVariant && (
-        <section id="reviews" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                8. Review trust &amp; explanation
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                {reviewsSummary?.trust_notice ??
-                  "Verified student experiences and transparent LightGBM + TreeSHAP review checks."}
-              </p>
-            </div>
-            {user && (
-              <button
-                type="button"
-                onClick={() => setShowExpForm((s) => !s)}
-                className="ie-btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
-              >
-                {showExpForm ? "Cancel" : "Share student experience"}
-              </button>
-            )}
-          </div>
-
-          {reviewsSummary && (
-            <div className="flex flex-wrap gap-2 text-xs">
-              <StatusBadge label={`Reviews: ${reviewsSummary.review_count}`} tone="neutral" />
-              <StatusBadge
-                label={`Student reports: ${reviewsSummary.student_experience_count}`}
-                tone={reviewsSummary.student_experience_count > 0 ? "ok" : "neutral"}
-              />
-              {reviewsSummary.average_months_owned && (
-                <StatusBadge
-                  label={`Avg owned: ${reviewsSummary.average_months_owned} mo`}
-                  tone="neutral"
-                />
-              )}
-            </div>
-          )}
-
-          {showExpForm && user && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setActionMsg(null);
-                setActionErr(null);
-                try {
-                  await submitStudentExperience(activeVariant.id, {
-                    months_owned: Number(expMonths),
-                    condition_now: expCondition,
-                    failure_occurred: false,
-                    endorsement_type: expEndorse,
-                    pros: expPros || null,
-                    cons: expCons || null,
-                  });
-                  setActionMsg("Verified student experience submitted.");
-                  setShowExpForm(false);
-                  setExpPros("");
-                  setExpCons("");
-                  void loadVariantData();
-                } catch (err) {
-                  setActionErr(
-                    err instanceof Error ? err.message : "Could not submit student experience.",
-                  );
-                }
-              }}
-              className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:grid-cols-3"
-            >
-              <input
-                type="number"
-                min="0"
-                max="120"
-                required
-                value={expMonths}
-                onChange={(e) => setExpMonths(e.target.value)}
-                placeholder="Months owned"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              />
-              <input
-                required
-                minLength={2}
-                value={expCondition}
-                onChange={(e) => setExpCondition(e.target.value)}
-                placeholder="Condition now"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              />
-              <select
-                value={expEndorse}
-                onChange={(e) => setExpEndorse(e.target.value as typeof expEndorse)}
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs"
-              >
-                <option value="recommended">Recommended</option>
-                <option value="conditional">Conditional</option>
-                <option value="avoid">Avoid</option>
-              </select>
-              <input
-                value={expPros}
-                onChange={(e) => setExpPros(e.target.value)}
-                placeholder="Pros (optional)"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs sm:col-span-1"
-              />
-              <input
-                value={expCons}
-                onChange={(e) => setExpCons(e.target.value)}
-                placeholder="Cons / tradeoffs (optional)"
-                className="ie-input rounded-lg px-2.5 py-1.5 text-xs sm:col-span-1"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#06121f]"
-              >
-                Submit experience
-              </button>
-            </form>
-          )}
-
-          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Paste-to-Audit Review Checker (LightGBM + TreeSHAP)
-            </h3>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <textarea
-                rows={2}
-                value={auditBody}
-                onChange={(e) => setAuditBody(e.target.value)}
-                placeholder="Paste any external review text to check for technical specificity vs hype phrasing…"
-                className="ie-input flex-1 rounded-xl px-3 py-2 text-xs"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!auditBody.trim()) return;
-                  try {
-                    const res = await auditReviewText({ body: auditBody });
-                    setAuditResult(res.data);
-                  } catch (err) {
-                    setActionErr(err instanceof Error ? err.message : "Review audit failed.");
-                  }
-                }}
-                className="ie-btn-primary rounded-xl px-4 py-2 text-xs"
-              >
-                Audit text
-              </button>
-            </div>
-            {auditResult && (
-              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge
-                    label={auditResult.label.replace(/_/g, " ")}
-                    tone={
-                      auditResult.label === "likely_genuine"
-                        ? "ok"
-                        : auditResult.label === "suspicious"
-                          ? "error"
-                          : "warn"
-                    }
-                  />
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                    Confidence: {auditResult.confidence} · {auditResult.model_version}
+      {/* 4. Display & Performance Benchmarks */}
+      <section id="display-performance" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
+        <h2 className="text-base font-semibold text-[var(--text-primary)]">
+          4. Display &amp; performance benchmarks
+        </h2>
+        {benchmarks.length === 0 ? (
+          <UnverifiedSpecEmptyState topic="Independent lab benchmark" />
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {benchmarks.map((bm) => (
+              <div key={bm.id} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="uppercase tracking-wider text-[10px] font-semibold text-[var(--accent)]">
+                    {bm.category}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    {bm.is_independently_measured ? "Independently measured" : "Published spec"}
                   </span>
                 </div>
-                <ul className="list-disc space-y-0.5 pl-5 text-[11px] text-[var(--text-secondary)]">
-                  {auditResult.drivers.map((d, i) => (
-                    <li key={i}>
-                      {d.detail}
-                      {typeof d.shap_value === "number" && (
-                        <span className="ml-1 font-mono text-[10px] text-[var(--accent)]">
-                          (SHAP: {d.shap_value > 0 ? "+" : ""}
-                          {d.shap_value.toFixed(3)})
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {auditResult.unavailable_signals && auditResult.unavailable_signals.length > 0 && (
-                  <p className="text-[10px] text-[var(--warn-text)]">
-                    Unavailable single-text signals:{" "}
-                    {auditResult.unavailable_signals.map((s) => s.replace(/_/g, " ")).join(", ")}.
-                  </p>
+                <div className="mt-1 font-medium text-[var(--text-primary)]">{bm.metric_name}</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-[var(--ok-text)]">
+                  {bm.value_numeric !== null ? Number(bm.value_numeric) : bm.value_text ?? "—"}
+                  {bm.unit ? <span className="ml-1 text-xs font-normal text-[var(--text-muted)]">{bm.unit}</span> : null}
+                </div>
+                {bm.test_methodology && (
+                  <p className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">{bm.test_methodology}</p>
                 )}
-                <p className="text-[10px] text-[var(--text-muted)]">{auditResult.disclaimer}</p>
+                <a
+                  href={bm.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 inline-block text-[11px] text-[var(--accent)] hover:underline"
+                >
+                  Source: {bm.source_name} →
+                </a>
               </div>
-            )}
+            ))}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
-      {/* 9. Price History & Seller Offers */}
-      {activeVariant && (
-        <section id="pricing" className="scroll-mt-28 space-y-5">
-          <div className="ie-surface space-y-4 rounded-2xl p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                9. Price history &amp; seller offers
-              </h2>
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                <input
-                  type="number"
-                  min="1"
-                  value={budgetCapInr}
-                  onChange={(e) => setBudgetCapInr(e.target.value)}
-                  placeholder="Budget cap (INR)"
-                  className="ie-input w-36 rounded-lg px-2.5 py-1 text-xs"
-                />
-                <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={includeStale}
-                    onChange={(e) => setIncludeStale(e.target.checked)}
-                  />
-                  Include stale
-                </label>
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {WINNER_LABELS.map(({ key, title }) => {
-                const w = comparison?.winners[key] ?? null;
-                const reason = comparison?.ineligible_reasons[key];
-                return (
-                  <div
-                    key={key}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs"
-                  >
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
-                      {title}
-                    </div>
-                    {w ? (
-                      <div className="mt-2 space-y-1.5">
-                        <div className="font-semibold text-[var(--text-primary)]">{w.offer.seller.name}</div>
-                        <div className="font-mono text-base font-semibold text-[var(--ok-text)]">
-                          {formatINR(Number(w.offer.comparable_total_inr ?? w.offer.base_known_cost_inr))}
-                        </div>
-                        <PriceFreshnessBadge
-                          priceState={w.offer.price_state}
-                          freshnessTier={w.offer.freshness_tier}
-                        />
-                        <p className="text-[11px] text-[var(--text-secondary)]">{w.explanation.summary}</p>
-                        <a
-                          href={w.offer.seller_url}
-                          target="_blank"
-                          rel="noopener noreferrer nofollow sponsored"
-                          className="inline-block text-[11px] font-medium text-[var(--accent)] hover:underline"
-                        >
-                          View offer →
-                        </a>
-                      </div>
-                    ) : (
-                      <p className="mt-2 text-[11px] text-[var(--text-muted)]">
-                        {reason ?? "No eligible verified offer currently available."}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Seller offers ({offers.length})
-              </h3>
-              {offers.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)]">
-                  No active verified offers are currently stored for this exact variant. InsightEd
-                  keeps verified products discoverable even when live pricing is unavailable.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                      <tr>
-                        <th className="py-2 pr-4">Seller</th>
-                        <th className="py-2 pr-4">Condition</th>
-                        <th className="py-2 pr-4">Total / Base</th>
-                        <th className="py-2 pr-4">Shipping / Tax</th>
-                        <th className="py-2 pr-4">Freshness</th>
-                        <th className="py-2">Link</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-subtle)]/70">
-                      {offers.map((offer) => (
-                        <tr key={offer.id}>
-                          <td className="py-2.5 pr-4 font-medium text-[var(--text-primary)]">
-                            {offer.seller.name}
-                          </td>
-                          <td className="py-2.5 pr-4 capitalize text-[var(--text-secondary)]">
-                            {offer.item_condition}
-                          </td>
-                          <td className="py-2.5 pr-4 font-mono text-[var(--text-primary)]">
-                            {formatINR(Number(offer.comparable_total_inr ?? offer.base_known_cost_inr))}
-                          </td>
-                          <td className="py-2.5 pr-4 text-[var(--text-secondary)]">
-                            {offer.shipping_unknown
-                              ? "Shipping unknown"
-                              : offer.shipping_charge_inr
-                                ? `Ship ${formatINR(Number(offer.shipping_charge_inr))}`
-                                : "Free"}{" "}
-                            · Tax {offer.tax_status}
-                          </td>
-                          <td className="py-2.5 pr-4">
-                            <PriceFreshnessBadge
-                              priceState={offer.price_state}
-                              freshnessTier={offer.freshness_tier}
-                            />
-                          </td>
-                          <td className="py-2.5">
-                            <a
-                              href={offer.seller_url}
-                              target="_blank"
-                              rel="noopener noreferrer nofollow sponsored"
-                              className="font-medium text-[var(--accent)] hover:underline"
-                            >
-                              Open →
-                            </a>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Price history</h3>
-                <div className="flex gap-1">
-                  {(["30d", "90d", "180d", "all"] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setHistoryRange(r)}
-                      className={`rounded-lg px-2.5 py-1 font-mono text-[11px] ${
-                        historyRange === r
-                          ? "bg-[var(--accent)] font-semibold text-[var(--accent-ink)]"
-                          : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      {r}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {history ? (
-                <PriceHistoryChart history={history} />
-              ) : (
-                <p className="text-xs text-[var(--text-muted)]">Loading verified price history…</p>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 10. Compatibility */}
-      <section id="compatibility" className="ie-surface scroll-mt-28 space-y-3 rounded-2xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[var(--text-primary)]">10. Compatibility</h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Check this hardware against your target engineering workloads (CAD, ML/AI, coding, embedded labs) using the deterministic compatibility solver.
-            </p>
-          </div>
-          <Link href="/compatibility" className="ie-btn-secondary rounded-xl px-4 py-2 text-xs font-medium">
-            Open compatibility checker →
-          </Link>
+      {/* 5. Gaming & Programming Suitability */}
+      <section id="suitability" className="grid gap-5 md:grid-cols-2 scroll-mt-28">
+        <div className="ie-surface space-y-2 rounded-2xl p-5">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">5. Gaming suitability</h2>
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            {groupedSpecs.all.some((s) => s.attr_key === "gpu")
+              ? `Equipped GPU evidence: ${formatSpecValue(groupedSpecs.all.find((s) => s.attr_key === "gpu")!)}. Check TGP, VRAM, and cooling benchmarks above before heavy AAA workloads.`
+              : "Dedicated GPU and cooling specifications are not yet verified for this configuration."}
+          </p>
+        </div>
+        <div className="ie-surface space-y-2 rounded-2xl p-5">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">Programming suitability</h2>
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            {groupedSpecs.all.some((s) => s.attr_key === "ram_gb")
+              ? `Memory evidence: ${formatSpecValue(groupedSpecs.all.find((s) => s.attr_key === "ram_gb")!)}. Consider CPU core count, display sharpness, and owner keyboard/Linux feedback below.`
+              : "RAM, CPU, and keyboard specifications are not yet verified for this configuration."}
+          </p>
         </div>
       </section>
 
-      {/* 11. Source Evidence & Student Ecosystem */}
-      {selectedVariantId && (
-        <section id="evidence" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
-          <div className="space-y-1">
+      {/* 6. Professional Reviews */}
+      <section id="pro-reviews" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
-              11. Source evidence &amp; Student Ecosystem
+              6. Professional reviews ({proReviews.length})
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              {product.is_demo_seed
-                ? "This item comes from InsightEd's labelled starter catalogue. Live seller prices and detailed hardware specs remain marked unavailable until verified through authorized sources."
-                : "This item was ingested from an authorized external discovery source with preserved provenance."}
+              Independent hardware publications (e.g., Notebookcheck) and technical video reviewers.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleResearchReviews}
+            disabled={researchingReviews}
+            className="ie-btn-primary rounded-xl px-4 py-2 text-xs disabled:opacity-60"
+          >
+            {researchingReviews ? "Researching live sources…" : "Research live reviews"}
+          </button>
+        </div>
+
+        {proReviews.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-4 text-xs text-[var(--text-muted)]">
+            No professional reviews stored yet for this configuration. Click{" "}
+            <strong className="text-[var(--text-secondary)]">Research live reviews</strong> to check authorized publications and reviewer feeds.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {proReviews.map((pr) => (
+              <article key={pr.id} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[var(--accent)]">{pr.publication}</span>
+                    {pr.author && <span className="text-[var(--text-muted)]">by {pr.author}</span>}
+                    <StatusBadge
+                      label={pr.config_match_level === "exact_configuration" ? "Exact config" : "Family level"}
+                      tone={pr.config_match_level === "exact_configuration" ? "ok" : "warn"}
+                    />
+                  </div>
+                  {pr.score_value && (
+                    <span className="rounded-lg bg-[var(--ok-bg)] px-2.5 py-0.5 font-mono font-semibold text-[var(--ok-text)]">
+                      {Number(pr.score_value)} / {Number(pr.score_scale ?? 100)}
+                    </span>
+                  )}
+                </div>
+                <h3 className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">{pr.headline}</h3>
+                {pr.summary && <p className="mt-1 leading-relaxed text-[var(--text-secondary)]">{pr.summary}</p>}
+                {(pr.pros.length > 0 || pr.cons.length > 0) && (
+                  <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                    {pr.pros.length > 0 && (
+                      <ul className="space-y-0.5 text-[11px] text-[var(--ok-text)]">
+                        {pr.pros.map((p, i) => <li key={i}>+ {p}</li>)}
+                      </ul>
+                    )}
+                    {pr.cons.length > 0 && (
+                      <ul className="space-y-0.5 text-[11px] text-[var(--warn-text)]">
+                        {pr.cons.map((c, i) => <li key={i}>− {c}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                <a
+                  href={pr.review_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-block font-medium text-[var(--accent)] hover:underline"
+                >
+                  Read original review →
+                </a>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 7. Owner Reviews & Verified Student Experiences */}
+      <section id="owner-reviews" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              7. Owner reviews ({ownerReviews.length}) &amp; student reports ({reviewsSummary?.student_experience_count ?? 0})
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Deduplicated public engineer/owner discussions and verified student durability experiences.
+            </p>
+          </div>
+          {user && (
+            <button
+              type="button"
+              onClick={() => setShowExpForm((s) => !s)}
+              className="ie-btn-secondary rounded-xl px-3 py-1.5 text-xs font-medium"
+            >
+              {showExpForm ? "Cancel" : "Share student experience"}
+            </button>
+          )}
+        </div>
+
+        {showExpForm && user && activeVariant && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setActionMsg(null);
+              setActionErr(null);
+              try {
+                await submitStudentExperience(activeVariant.id, {
+                  months_owned: Number(expMonths),
+                  condition_now: expCondition,
+                  failure_occurred: false,
+                  endorsement_type: expEndorse,
+                  pros: expPros || null,
+                  cons: expCons || null,
+                });
+                setActionMsg("Verified student experience submitted.");
+                setShowExpForm(false);
+                setExpPros("");
+                setExpCons("");
+                void loadVariantData();
+              } catch (err) {
+                setActionErr(err instanceof Error ? err.message : "Could not submit student experience.");
+              }
+            }}
+            className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 sm:grid-cols-3"
+          >
+            <input type="number" min="0" max="120" required value={expMonths} onChange={(e) => setExpMonths(e.target.value)} placeholder="Months owned" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+            <input required minLength={2} value={expCondition} onChange={(e) => setExpCondition(e.target.value)} placeholder="Condition now" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+            <select value={expEndorse} onChange={(e) => setExpEndorse(e.target.value as typeof expEndorse)} className="ie-input rounded-lg px-2.5 py-1.5 text-xs">
+              <option value="recommended">Recommended</option>
+              <option value="conditional">Conditional</option>
+              <option value="avoid">Avoid</option>
+            </select>
+            <input value={expPros} onChange={(e) => setExpPros(e.target.value)} placeholder="Pros (optional)" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+            <input value={expCons} onChange={(e) => setExpCons(e.target.value)} placeholder="Cons / tradeoffs (optional)" className="ie-input rounded-lg px-2.5 py-1.5 text-xs" />
+            <button type="submit" className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#06121f]">
+              Submit experience
+            </button>
+          </form>
+        )}
+
+        {ownerReviews.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 text-xs text-[var(--text-muted)]">
+            Owner reviews are not yet researched for this configuration. Run{" "}
+            <strong className="text-[var(--text-secondary)]">Research live reviews</strong> above to collect public discussions.
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {ownerReviews.slice(0, 12).map((rv) => (
+              <article key={rv.id} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge
+                      label={rv.config_match_level === "exact_configuration" ? "Exact config" : "Family level"}
+                      tone={rv.config_match_level === "exact_configuration" ? "ok" : "warn"}
+                    />
+                    {rv.assessment_label && (
+                      <StatusBadge
+                        label={rv.assessment_label.replace(/_/g, " ")}
+                        tone={rv.assessment_label === "likely_genuine" ? "ok" : rv.assessment_label === "suspicious" ? "error" : "warn"}
+                      />
+                    )}
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      {rv.source_type.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  {rv.source_url && (
+                    <a href={rv.source_url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-[var(--accent)] hover:underline">
+                      Source →
+                    </a>
+                  )}
+                </div>
+                {rv.title && <div className="mt-1.5 font-medium text-[var(--text-primary)]">{rv.title}</div>}
+                <p className="mt-1 leading-relaxed text-[var(--text-secondary)]">{rv.body}</p>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 8. Review Trust Analysis & 12-Topic Sentiment */}
+      <section id="review-trust" className="ie-surface scroll-mt-28 space-y-5 rounded-2xl p-6">
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
+            8. Review trust analysis &amp; topic sentiment
+          </h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {reviewsSummary?.trust_notice ??
+              "Deduplicated counts, LightGBM + TreeSHAP authenticity distribution, and topic-wise sentiment."}
+          </p>
+        </div>
+
+        {reviewsSummary && (
+          <div className="flex flex-wrap gap-2 text-xs">
+            <StatusBadge label={`Collected: ${reviewsSummary.total_reviews_collected ?? reviewsSummary.review_count}`} tone="neutral" />
+            <StatusBadge label={`Deduplicated: ${reviewsSummary.deduplicated_review_count ?? reviewsSummary.review_count}`} tone="ok" />
+            <StatusBadge label={`Exact config: ${reviewsSummary.exact_config_review_count ?? 0}`} tone="neutral" />
+            <StatusBadge label={`Family level: ${reviewsSummary.family_level_review_count ?? 0}`} tone="warn" />
+            {reviewsSummary.authenticity_distribution &&
+              Object.entries(reviewsSummary.authenticity_distribution)
+                .filter(([, cnt]) => cnt > 0)
+                .map(([lbl, cnt]) => (
+                  <StatusBadge
+                    key={lbl}
+                    label={`${lbl.replace(/_/g, " ")}: ${cnt}`}
+                    tone={lbl === "likely_genuine" ? "ok" : lbl === "suspicious" ? "error" : "warn"}
+                  />
+                ))}
+          </div>
+        )}
+
+        {/* 12-topic sentiment grid */}
+        {topicSentiments.length > 0 && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {topicSentiments.map((ts) => {
+              const total = Math.max(1, ts.positive_count + ts.negative_count + ts.mixed_count);
+              const posPct = Math.round((ts.positive_count / total) * 100);
+              const negPct = Math.round((ts.negative_count / total) * 100);
+              return (
+                <div key={ts.topic} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold capitalize text-[var(--text-primary)]">
+                      {ts.topic.replace(/_/g, " ")}
+                    </span>
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      +{ts.positive_count} / −{ts.negative_count} / ~{ts.mixed_count}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                    <div style={{ width: `${posPct}%` }} className="bg-emerald-500" />
+                    <div style={{ width: `${negPct}%` }} className="bg-rose-500" />
+                  </div>
+                  {ts.recurring_complaints[0] && (
+                    <p className="mt-1.5 text-[11px] text-[var(--warn-text)]">
+                      Watch: {ts.recurring_complaints[0].slice(0, 95)}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Paste-to-Audit Review Checker */}
+        <div className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Paste-to-Audit Review Checker (LightGBM + TreeSHAP)
+          </h3>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <textarea
+              rows={2}
+              value={auditBody}
+              onChange={(e) => setAuditBody(e.target.value)}
+              placeholder="Paste any external review text to check for authenticity signals…"
+              className="ie-input flex-1 rounded-xl px-3 py-2 text-xs"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!auditBody.trim()) return;
+                try {
+                  const res = await auditReviewText({ body: auditBody });
+                  setAuditResult(res.data);
+                } catch (err) {
+                  setActionErr(err instanceof Error ? err.message : "Review audit failed.");
+                }
+              }}
+              className="ie-btn-primary rounded-xl px-4 py-2 text-xs"
+            >
+              Audit text
+            </button>
+          </div>
+          {auditResult && (
+            <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge
+                  label={auditResult.label.replace(/_/g, " ")}
+                  tone={auditResult.label === "likely_genuine" ? "ok" : auditResult.label === "suspicious" ? "error" : "warn"}
+                />
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  Confidence: {auditResult.confidence} · {auditResult.model_version}
+                </span>
+              </div>
+              <ul className="list-disc space-y-0.5 pl-5 text-[11px] text-[var(--text-secondary)]">
+                {auditResult.drivers.map((d, i) => (
+                  <li key={i}>
+                    {d.detail}
+                    {typeof d.shap_value === "number" && (
+                      <span className="ml-1 font-mono text-[10px] text-[var(--accent)]">
+                        (SHAP: {d.shap_value > 0 ? "+" : ""}{d.shap_value.toFixed(3)})
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[10px] text-[var(--text-muted)]">{auditResult.disclaimer}</p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 9. Seller Offers & Pricing */}
+      {activeVariant && (
+        <section id="seller-offers" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              9. Seller offers &amp; pricing ({offers.length})
+            </h2>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <input type="number" min="1" value={budgetCapInr} onChange={(e) => setBudgetCapInr(e.target.value)} placeholder="Budget cap (INR)" className="ie-input w-36 rounded-lg px-2.5 py-1 text-xs" />
+              <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <input type="checkbox" checked={includeStale} onChange={(e) => setIncludeStale(e.target.checked)} />
+                Include stale
+              </label>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {WINNER_LABELS.map(({ key, title }) => {
+              const w = comparison?.winners[key] ?? null;
+              const reason = comparison?.ineligible_reasons[key];
+              return (
+                <div key={key} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">{title}</div>
+                  {w ? (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="font-semibold text-[var(--text-primary)]">{w.offer.seller.name}</div>
+                      <div className="font-mono text-base font-semibold text-[var(--ok-text)]">
+                        {formatINR(Number(w.offer.comparable_total_inr ?? w.offer.base_known_cost_inr))}
+                      </div>
+                      <PriceFreshnessBadge priceState={w.offer.price_state} freshnessTier={w.offer.freshness_tier} />
+                      <a href={w.offer.seller_url} target="_blank" rel="noopener noreferrer nofollow sponsored" className="inline-block text-[11px] font-medium text-[var(--accent)] hover:underline">
+                        View offer →
+                      </a>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+                      {reason ?? "No eligible verified offer currently available."}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {offers.length > 0 && (
+            <div className="overflow-x-auto border-t border-[var(--border-subtle)] pt-3">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <tr>
+                    <th className="py-2 pr-4">Seller</th>
+                    <th className="py-2 pr-4">Condition</th>
+                    <th className="py-2 pr-4">Price</th>
+                    <th className="py-2 pr-4">Shipping / Tax</th>
+                    <th className="py-2 pr-4">Freshness</th>
+                    <th className="py-2">Link</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]/70">
+                  {offers.map((offer) => (
+                    <tr key={offer.id}>
+                      <td className="py-2.5 pr-4 font-medium text-[var(--text-primary)]">{offer.seller.name}</td>
+                      <td className="py-2.5 pr-4 capitalize text-[var(--text-secondary)]">{offer.item_condition}</td>
+                      <td className="py-2.5 pr-4 font-mono text-[var(--text-primary)]">{formatINR(Number(offer.comparable_total_inr ?? offer.base_known_cost_inr))}</td>
+                      <td className="py-2.5 pr-4 text-[var(--text-secondary)]">
+                        {offer.shipping_unknown ? "Shipping unknown" : offer.shipping_charge_inr ? `Ship ${formatINR(Number(offer.shipping_charge_inr))}` : "Free"} · Tax {offer.tax_status}
+                      </td>
+                      <td className="py-2.5 pr-4"><PriceFreshnessBadge priceState={offer.price_state} freshnessTier={offer.freshness_tier} /></td>
+                      <td className="py-2.5">
+                        <a href={offer.seller_url} target="_blank" rel="noopener noreferrer nofollow sponsored" className="font-medium text-[var(--accent)] hover:underline">
+                          Open →
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 10. Price History */}
+      {activeVariant && (
+        <section id="price-history" className="ie-surface scroll-mt-28 space-y-3 rounded-2xl p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">10. Price history</h2>
+            <div className="flex gap-1">
+              {(["30d", "90d", "180d", "all"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setHistoryRange(r)}
+                  className={`rounded-lg px-2.5 py-1 font-mono text-[11px] ${
+                    historyRange === r
+                      ? "bg-[var(--accent)] font-semibold text-[var(--accent-ink)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+          {history ? <PriceHistoryChart history={history} /> : <p className="text-xs text-[var(--text-muted)]">Loading verified price history…</p>}
+        </section>
+      )}
+
+      {/* 11. Compatibility */}
+      <section id="compatibility" className="ie-surface scroll-mt-28 flex flex-wrap items-center justify-between gap-3 rounded-2xl p-6">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">11. Compatibility</h2>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Evaluate hardware against CAD, ML/AI, coding, and lab software profiles using the deterministic solver.
+          </p>
+        </div>
+        <Link href="/compatibility" className="ie-btn-secondary rounded-xl px-4 py-2 text-xs font-medium">
+          Open compatibility checker →
+        </Link>
+      </section>
+
+      {/* 12. Evidence & Sources + Student Ecosystem */}
+      {activeVariant && (
+        <section id="evidence" className="ie-surface scroll-mt-28 space-y-4 rounded-2xl p-6">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">12. Evidence, sources &amp; Student Ecosystem</h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              SKU fingerprint <code className="font-mono">{activeVariant.sku_fingerprint.slice(0, 16)}</code> · Identity status:{" "}
+              <strong className="text-[var(--text-primary)]">{activeVariant.identity_status ?? "verified"}</strong>.
+              Amazon India, Flipkart, Croma, and Reliance Digital live pricing require approved commercial API/affiliate credentials and remain explicitly disabled until configured.
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
-            <Link
-              href={`/marketplace/create?variantId=${encodeURIComponent(selectedVariantId)}`}
-              className="ie-btn-primary rounded-xl px-3.5 py-2"
-            >
+            <Link href={`/marketplace/create?variantId=${encodeURIComponent(activeVariant.id)}`} className="ie-btn-primary rounded-xl px-3.5 py-2">
               Sell Yours Used
             </Link>
-            <Link
-              href={`/groups/create?variantId=${encodeURIComponent(selectedVariantId)}`}
-              className="ie-btn-secondary rounded-xl px-3.5 py-2 font-medium"
-            >
+            <Link href={`/groups/create?variantId=${encodeURIComponent(activeVariant.id)}`} className="ie-btn-secondary rounded-xl px-3.5 py-2 font-medium">
               Start Group Buy
             </Link>
-            <Link href="/marketplace" className="ie-btn-secondary rounded-xl px-3.5 py-2">
-              Browse Marketplace
-            </Link>
-            <Link href="/rentals" className="ie-btn-secondary rounded-xl px-3.5 py-2">
-              Browse Rentals
-            </Link>
-            <Link href="/labs" className="ie-btn-secondary rounded-xl px-3.5 py-2">
-              Check Lab Availability
-            </Link>
+            <Link href="/marketplace" className="ie-btn-secondary rounded-xl px-3.5 py-2">Browse Marketplace</Link>
+            <Link href="/rentals" className="ie-btn-secondary rounded-xl px-3.5 py-2">Browse Rentals</Link>
+            <Link href="/labs" className="ie-btn-secondary rounded-xl px-3.5 py-2">Check Lab Availability</Link>
           </div>
         </section>
       )}

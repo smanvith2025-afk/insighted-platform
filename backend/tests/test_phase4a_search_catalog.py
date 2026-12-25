@@ -98,10 +98,10 @@ async def test_catalog_search_tsvector_trgm_filters_and_edge_cases(client: Async
     r_safe = await client.get("/api/v1/products/search?q=%27%3B%20DROP%20TABLE%20products%3B--")
     assert r_safe.status_code == 200
 
-    # include_demo=false hides demo seed items cleanly
+    # include_demo=false hides demo seed items cleanly (live non-demo discoveries may exist!)
     r_no_demo = await client.get("/api/v1/products/search?include_demo=false")
     assert r_no_demo.status_code == 200
-    assert r_no_demo.json()["meta"]["total"] == 0
+    assert all(item["is_demo_seed"] is False for item in r_no_demo.json()["data"]["items"])
 
     # Bounded pagination & explicit sort allowlist
     r_page = await client.get("/api/v1/products/search?page=1&page_size=5&sort=title_asc")

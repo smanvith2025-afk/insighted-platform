@@ -274,7 +274,7 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
 
             src_r = await client.get("/api/v1/discovery/sources")
             assert src_r.status_code == 200
-            assert src_r.json()["meta"]["total"] == 27
+            assert src_r.json()["meta"]["total"] == 31
             by_key = {s["source_key"]: s for s in src_r.json()["data"]}
             assert by_key["amazon_india"]["activation_status"] == "approval_required"
             assert by_key["apple_india"]["activation_status"] == "restricted"

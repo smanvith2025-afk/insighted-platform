@@ -27,20 +27,26 @@ from app.modules.reviews.features import (
     extract_review_features,
 )
 from app.modules.reviews.models import (
+    BenchmarkMeasurement,
     BrandReliabilityStat,
+    ProfessionalReview,
     Review,
     ReviewAuthenticityAssessment,
     ReviewSource,
+    ReviewTopicSentiment,
     StudentExperience,
 )
 from app.modules.reviews.schemas import (
     AuthenticityDriverDTO,
+    BenchmarkDTO,
     BrandReliabilityDTO,
+    ProfessionalReviewDTO,
     ReviewAuthenticityAuditDTO,
     ReviewAuthenticityAuditRequest,
     ReviewItemDTO,
     StudentExperienceCreateRequest,
     StudentExperienceDTO,
+    TopicSentimentDTO,
     VariantReviewsSummaryDTO,
 )
 
@@ -306,8 +312,19 @@ async def get_variant_reviews_summary(
     }
     source_cov: dict[str, int] = {}
     reviews: list[ReviewItemDTO] = []
+    seen_clusters: set[str] = set()
+    exact_cfg_cnt = 0
+    family_lvl_cnt = 0
     for r, src, assess in review_rows:
-        source_cov[src.source_type] = source_cov.get(src.source_type, 0) + 1
+        ck = r.dedup_cluster_hash or r.content_hash
+        is_dup = ck in seen_clusters
+        seen_clusters.add(ck)
+        if not is_dup:
+            source_cov[src.source_type] = source_cov.get(src.source_type, 0) + 1
+            if r.config_match_level == "exact_configuration":
+                exact_cfg_cnt += 1
+            else:
+                family_lvl_cnt += 1
         if assess is not None:
             auth_dist[assess.label] = auth_dist.get(assess.label, 0) + 1
         else:
@@ -321,12 +338,90 @@ async def get_variant_reviews_summary(
                 title=r.title,
                 body=r.body,
                 verified_purchase=r.verified_purchase,
+                config_match_level=r.config_match_level,
+                source_url=r.source_url,
                 reviewed_at=r.reviewed_at,
                 assessment_label=assess.label if assess is not None else None,  # type: ignore[arg-type]
                 assessment_confidence=assess.confidence if assess is not None else None,
                 assessment_disclaimer=assess.disclaimer if assess is not None else None,
+                shap_drivers=list(assess.shap_drivers or []) if assess is not None else [],
             )
         )
+
+    # Load professional reviews (exact variant first, then family-level clearly labelled)
+    pro_rows = (
+        await db.execute(
+            select(ProfessionalReview)
+            .where(
+                (ProfessionalReview.variant_id == variant_id)
+                | (ProfessionalReview.product_id == variant.product_id)
+            )
+            .order_by(ProfessionalReview.published_at.desc().nulls_last(), ProfessionalReview.created_at.desc())
+            .limit(20)
+        )
+    ).scalars().all()
+    pro_dtos = [
+        ProfessionalReviewDTO(
+            id=pr.id,
+            publication=pr.publication,
+            author=pr.author,
+            headline=pr.headline,
+            summary=pr.summary,
+            review_url=pr.review_url,
+            score_value=pr.score_value,
+            score_scale=pr.score_scale,
+            pros=[str(x) for x in (pr.pros_json or [])],
+            cons=[str(x) for x in (pr.cons_json or [])],
+            config_match_level="exact_configuration" if pr.variant_id == variant_id else "family_level",
+            published_at=pr.published_at,
+        )
+        for pr in pro_rows
+    ]
+
+    # Load measured benchmarks for this exact variant
+    bm_rows = (
+        await db.execute(
+            select(BenchmarkMeasurement)
+            .where(BenchmarkMeasurement.variant_id == variant_id)
+            .order_by(BenchmarkMeasurement.category, BenchmarkMeasurement.metric_name)
+        )
+    ).scalars().all()
+    bm_dtos = [
+        BenchmarkDTO(
+            id=bm.id,
+            category=bm.category,
+            metric_name=bm.metric_name,
+            value_numeric=bm.value_numeric,
+            value_text=bm.value_text,
+            unit=bm.unit,
+            test_methodology=bm.test_methodology,
+            is_independently_measured=bm.is_independently_measured,
+            source_name=bm.source_name,
+            source_url=bm.source_url,
+            measured_at=bm.measured_at,
+        )
+        for bm in bm_rows
+    ]
+
+    # Load 12-topic sentiment rows
+    topic_rows = (
+        await db.execute(
+            select(ReviewTopicSentiment).where(ReviewTopicSentiment.variant_id == variant_id)
+        )
+    ).scalars().all()
+    topic_dtos = [
+        TopicSentimentDTO(
+            topic=tr.topic,
+            positive_count=tr.positive_count,
+            negative_count=tr.negative_count,
+            mixed_count=tr.mixed_count,
+            recurring_praise=[str(x) for x in (tr.recurring_praise_json or [])],
+            recurring_complaints=[str(x) for x in (tr.recurring_complaints_json or [])],
+            sample_excerpts=list(tr.sample_excerpts_json or []),
+            config_match_level=tr.config_match_level,
+        )
+        for tr in topic_rows
+    ]
 
     exp_rows = (
         (
@@ -395,9 +490,15 @@ async def get_variant_reviews_summary(
                 updated_at=rel_row.updated_at,
             )
 
+    has_research = bool(reviews or pro_dtos or bm_dtos or exp_rows)
     return VariantReviewsSummaryDTO(
         variant_id=variant_id,
+        research_status="researched" if has_research else "not_yet_researched",
         review_count=len(reviews),
+        total_reviews_collected=len(reviews),
+        deduplicated_review_count=len(seen_clusters),
+        exact_config_review_count=exact_cfg_cnt,
+        family_level_review_count=family_lvl_cnt,
         student_experience_count=len(experiences),
         endorsement_counts=endorsement_counts,
         authenticity_distribution=auth_dist,
@@ -406,11 +507,15 @@ async def get_variant_reviews_summary(
         common_failure_components=dict(failure_counter.most_common(5)),
         average_months_owned=avg_months,
         reviews=reviews,
+        professional_reviews=pro_dtos,
+        benchmarks=bm_dtos,
+        topic_sentiments=topic_dtos,
         student_experiences=experiences,
         brand_reliability=brand_rel,
         trust_notice=(
-            "InsightEd never scrapes unauthorized reviews or fabricates student experiences. "
-            "Counts reflect only verified submissions stored in the database."
+            "InsightEd combines authorized independent reviews, public engineer discussions "
+            "(deduplicated & scored with calibrated LightGBM + TreeSHAP), and verified student reports. "
+            "Family-level evidence is explicitly separated from exact-configuration matches."
         ),
     )
 

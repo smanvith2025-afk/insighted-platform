@@ -348,3 +348,24 @@ def cleanup_expired_discovery_artifacts(retention_days: int = 30) -> dict[str, i
             return {"deleted_candidates": int(res.rowcount or 0)}  # type: ignore[attr-defined]
 
     return worker_runtime.run(_exec())
+
+
+@celery_app.task(
+    name="app.modules.discovery.open_world.tasks.enrich_variant_intelligence_task",
+    soft_time_limit=60,
+    time_limit=75,
+)
+def enrich_variant_intelligence_task(variant_id_str: str) -> dict[str, Any]:
+    """Asynchronously collect live owner/professional reviews & topic sentiment for a variant."""
+
+    async def _exec() -> dict[str, Any]:
+        from app.modules.reviews.collector import collect_reviews_for_variant
+
+        vid = uuid.UUID(variant_id_str)
+        session_factory = worker_runtime.get_session_factory()
+        async with session_factory() as db:
+            outcome = await collect_reviews_for_variant(db, vid)
+            await db.commit()
+            return outcome
+
+    return worker_runtime.run(_exec())

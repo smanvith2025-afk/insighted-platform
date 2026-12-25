@@ -2,8 +2,8 @@
 
 **Assessment Date:** `2026-12-26`  
 **Branch:** `feat/open-world-discovery` (`main` untouched at `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
-**Database Revision:** `20261225_0008` (`66` app tables + `alembic_version` = `67` base tables)  
-**Overall Completion:** **~94% (Local Release Candidate — NOT publicly deployed)**
+**Database Revision:** `20261226_0009` (`69` app tables + `alembic_version` = `70` base tables)  
+**Overall Completion:** **~96% (Open-World Product Intelligence RC — NOT publicly deployed)**
 
 ## Implemented & Verified Safeguards
 - **Auth & RBAC:** Argon2id password hashing, short-lived JWT + opaque hashed rotating refresh cookies (`HttpOnly`), dual CSRF checks, server-side RBAC on every admin/staff/owner mutation, zero leaked emails on marketplace/rental/lab/group APIs.
@@ -15,7 +15,8 @@
 - **Rate Limiting:** Redis sliding-window Lua script; fails closed outside dev/test (`RATE_LIMIT_FAIL_CLOSED=true` enforced by `Settings.validate_production_security()`).
 - **Data Integrity & Non-Custodial Boundaries:** GiST exclusion constraints prevent overlapping lab and rental bookings; `SELECT ... FOR UPDATE` guards group-buy pledges; `verify_numeric_grounding()` blocks fabricated INR figures (including round-integer `₹90,000` protection).
 - **Observability & Recovery:** Dependency-free Prometheus `/metrics` verified live; full PostgreSQL `pg_dump` (`400,311` bytes) restored 1:1 into disposable `insighted_restore_drill` with `alembic current = 20261225_0008 (head)`.
-- **Unified Discovery & Student-First UI/UX:** Natural-language discovery parser supports Indian lakh/k/comma budgets (`₹2,00,000`, `₹1,45,000`, `2 lakhs`), word-boundary brand/family/use-case/feature matching (eliminating `"rog"`-in-`"programming"` false positives), F-07 wildcard safety, optional budget with transparent override/conflict banner, single unified `/discover` results list, dark/light editorial design system, simplified student navigation, and 11-section decision-making `/products/[slug]` layout — verified `19/19` live in headless Chromium (`page_err=0`, `5xx=0`), `23/23` backend discovery/AI pytest, `32/32` frontend Vitest.
+- **Open-World Product Intelligence Engine:** Always-on concurrent internal + external discovery across `9` enabled permitted zero-CAPTCHA sources (`notebookcheck_catalog`, `asus_india_catalog`, `primeabgb_in`, `open_icecat`, `wikidata_catalog`, `hn_owner_reviews`, `youtube_reviewer_feeds`, `manufacturer_sitemap`, `permitted_structured_web`). Reversible migration `20261226_0009` adds `professional_reviews`, `benchmark_measurements`, `review_topic_sentiments` + family/generation/SKU/image/dedup columns. Verified **10/10 LIVE E2E** (`13` real G14 variants across 2024–2026 w/ `151` specs, `11` PrimeABGB INR offers, `9` pro reviews, `37` benchmarks, `13` deduped HN owner reviews scored w/ LightGBM+TreeSHAP, `8` topic-sentiment categories, `12/12` Product Detail sections, `page_err=0`, `5xx=0`).
+- **Unified Discovery & Student-First UI/UX:** Natural-language discovery parser supports Indian lakh/k/comma budgets (`₹2,00,000`, `₹1,45,000`, `2 lakhs`), hard vs soft preferences, word-boundary brand/family/use-case/feature matching, F-07 wildcard safety, optional budget with transparent override/conflict banner, single unified `/discover` results list, dark/light editorial design system, simplified student navigation, and 12-section decision-making `/products/[slug]` layout — verified `19/19` UX acceptance + `10/10` live E2E, `24/24` backend pytest, `32/32` frontend Vitest.
 - **Phase 7 Provider Closure:** Full `GeminiProvider` & `OllamaProvider` adapters with timeouts, bounded retries, typed error classification, zero key leakage, and automatic fallback to `retrieved_evidence_only` (mock-tested via `httpx.MockTransport`; live provider calls unverified without keys/runtime).
 
 ## External Infrastructure & Approval Still Required Before Public Launch

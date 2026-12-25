@@ -90,9 +90,15 @@ def normalize_display_inches(raw: str | None) -> str | None:
     return str(Decimal(m.group(1)).normalize())
 
 
-def extract_laptop_differentiators(specs: dict[str, str]) -> dict[str, str]:
+def extract_laptop_differentiators(
+    specs: dict[str, str],
+    *,
+    generation_year: int | None = None,
+) -> dict[str, str]:
     """Build normalized hard differentiators preserving exact configuration distinctions."""
     diffs: dict[str, str] = {}
+    if generation_year:
+        diffs["generation_year"] = str(generation_year)
     if ram := normalize_ram_spec(specs.get("ram_gb")):
         diffs["ram_gb"] = ram
     if stor := normalize_storage_spec(specs.get("storage_gb")):
@@ -103,6 +109,10 @@ def extract_laptop_differentiators(specs: dict[str, str]) -> dict[str, str]:
         diffs["gpu"] = gpu
     if disp := normalize_display_inches(specs.get("display_inches")):
         diffs["display_inches"] = disp
+    if panel := sanitize_text(specs.get("panel_type") or "", max_len=32):
+        diffs["panel_type"] = panel.upper()
+    if hz := sanitize_text(specs.get("refresh_hz") or "", max_len=24):
+        diffs["refresh_hz"] = hz
     if os_val := sanitize_text(specs.get("os") or "", max_len=64):
         diffs["os"] = os_val
     return diffs
@@ -179,7 +189,10 @@ def resolve_and_verify_candidate(candidate: DiscoveredCandidatePayload) -> Candi
             identity_priority_level=0,
         )
 
-    diffs = extract_laptop_differentiators(candidate.specifications)
+    diffs = extract_laptop_differentiators(
+        candidate.specifications,
+        generation_year=candidate.generation_year,
+    )
     norm_brand = normalize_brand(candidate.brand)
     norm_sku = normalize_model_number(candidate.sku)
     norm_model = normalize_model_number(candidate.model_number)
@@ -212,6 +225,15 @@ def resolve_and_verify_candidate(candidate: DiscoveredCandidatePayload) -> Candi
     elif norm_brand and {"ram_gb", "storage_gb", "cpu"}.issubset(diffs.keys()):
         priority = 5
         primary_id = f"{norm_brand}:{title[:80]}"
+    elif (
+        norm_brand
+        and candidate.family_slug
+        and candidate.evidence_type in {"manufacturer_official", "open_spec_catalog", "authorized_retailer"}
+        and len(candidate.specifications) >= 3
+    ):
+        # Preserve partial-ID configs from authoritative sources with explicit uncertain identity
+        priority = 6
+        primary_id = f"{candidate.family_slug}:{candidate.generation_year or 'gen'}:{title[:60]}"
 
     # Ambiguous family-only / incomplete config MUST be quarantined, NEVER auto-merged
     if primary_id is None:

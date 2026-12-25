@@ -24,7 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import new_uuid7
 from app.modules.discovery.identity import sanitize_text, slugify
-from app.modules.discovery.models import Brand, Product, ProductCategory, ProductVariant, SellerProductMapping
+from app.modules.discovery.models import (
+    Brand,
+    Product,
+    ProductCategory,
+    ProductMedia,
+    ProductVariant,
+    SellerProductMapping,
+)
 from app.modules.discovery.open_world.identity_and_evidence import CandidateResolution
 from app.modules.discovery.open_world.models import (
     DiscoveryCandidate,
@@ -34,7 +41,143 @@ from app.modules.discovery.open_world.models import (
 from app.modules.discovery.open_world.search_providers import DiscoveredCandidatePayload
 from app.modules.pricing.models import Offer, ProviderConfig, Seller
 from app.modules.pricing.normalizer import NormalizedOfferInput, normalize_and_upsert_offer
+from app.modules.reviews.models import BenchmarkMeasurement, ProfessionalReview
 from app.modules.specifications.models import ProductSpecification, SourceProvenance
+
+
+def _offer_matches_variant_config(variant: ProductVariant, payload: DiscoveredCandidatePayload) -> bool:
+    """Reject offer attachment if GPU/RAM in the offer clearly conflicts with the target variant."""
+    v_diff = variant.differentiators or {}
+    v_gpu = str(v_diff.get("gpu") or "").lower().replace(" ", "")
+    v_ram = str(v_diff.get("ram_gb") or "").strip()
+    p_gpu = str(payload.specifications.get("gpu") or "").lower().replace(" ", "")
+    p_ram_raw = str(payload.specifications.get("ram_gb") or "")
+    if v_gpu and p_gpu:
+        import re as _re
+
+        vg_num = _re.search(r"(rtx\d{4}(?:ti|super)?)", v_gpu)
+        pg_num = _re.search(r"(rtx\d{4}(?:ti|super)?)", p_gpu)
+        if vg_num and pg_num and vg_num.group(1) != pg_num.group(1):
+            return False
+    if v_ram and p_ram_raw:
+        import re as _re
+
+        pr_num = _re.search(r"(\d+)", p_ram_raw)
+        if pr_num and pr_num.group(1) != v_ram:
+            return False
+    return True
+
+
+async def _persist_pro_review_and_benchmarks(
+    db: AsyncSession,
+    *,
+    prod: Product,
+    variant: ProductVariant,
+    prov: SourceProvenance,
+    payload: DiscoveredCandidatePayload,
+    now: datetime,
+) -> None:
+    """Idempotently persist professional review & benchmark evidence for this exact variant."""
+    pro_rev_id: uuid.UUID | None = None
+    pr = payload.professional_review
+    if pr and pr.get("review_url") and pr.get("headline"):
+        r_url = str(pr["review_url"]).strip()
+        r_hash = _url_hash(r_url)
+        existing_pr = (
+            await db.execute(
+                select(ProfessionalReview).where(
+                    ProfessionalReview.product_id == prod.id,
+                    ProfessionalReview.review_url_hash == r_hash,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_pr is None:
+            pub_dt: datetime | None = None
+            raw_pub = pr.get("published_at")
+            if isinstance(raw_pub, str) and raw_pub:
+                try:
+                    pub_dt = datetime.fromisoformat(raw_pub.replace("Z", "+00:00"))
+                except ValueError:
+                    pub_dt = None
+            sv: Decimal | None = None
+            sc: Decimal | None = None
+            if pr.get("score_value") is not None:
+                try:
+                    sv = Decimal(str(pr["score_value"]))
+                    sc = Decimal(str(pr.get("score_scale") or "100"))
+                except Exception:
+                    sv, sc = None, None
+            new_pr = ProfessionalReview(
+                id=new_uuid7(),
+                product_id=prod.id,
+                variant_id=variant.id,
+                config_match_level="exact_configuration",
+                publication=sanitize_text(str(pr.get("publication") or "Independent Review"), max_len=120),
+                author=sanitize_text(str(pr["author"]), max_len=160) if pr.get("author") else None,
+                headline=sanitize_text(str(pr["headline"]), max_len=400),
+                summary=sanitize_text(str(pr.get("summary") or ""), max_len=1200) or None,
+                review_url=r_url,
+                review_url_hash=r_hash,
+                score_value=sv,
+                score_scale=sc,
+                pros_json=list(pr.get("pros") or [])[:8],
+                cons_json=list(pr.get("cons") or [])[:8],
+                published_at=pub_dt,
+                provenance_id=prov.id,
+                created_at=now,
+            )
+            db.add(new_pr)
+            await db.flush()
+            pro_rev_id = new_pr.id
+        else:
+            pro_rev_id = existing_pr.id
+            if existing_pr.variant_id is None:
+                existing_pr.variant_id = variant.id
+
+    for bm in payload.benchmarks or []:
+        metric = sanitize_text(str(bm.get("metric_name") or ""), max_len=160)
+        src_name = sanitize_text(str(bm.get("source_name") or "Independent Lab"), max_len=120)
+        cat = str(bm.get("category") or "cpu")
+        valid_bm_cats = {"cpu", "gpu", "gaming", "battery", "display", "thermals", "noise", "portability"}
+        if not metric or cat not in valid_bm_cats:
+            continue
+        exists_bm = (
+            await db.execute(
+                select(BenchmarkMeasurement).where(
+                    BenchmarkMeasurement.variant_id == variant.id,
+                    BenchmarkMeasurement.metric_name == metric,
+                    BenchmarkMeasurement.source_name == src_name,
+                )
+            )
+        ).scalar_one_or_none()
+        if exists_bm is not None:
+            continue
+        val_num: Decimal | None = None
+        if bm.get("value_numeric") is not None:
+            try:
+                val_num = Decimal(str(bm["value_numeric"]))
+            except Exception:
+                val_num = None
+        db.add(
+            BenchmarkMeasurement(
+                id=new_uuid7(),
+                variant_id=variant.id,
+                professional_review_id=pro_rev_id,
+                category=cat,
+                metric_name=metric,
+                value_numeric=val_num,
+                value_text=sanitize_text(str(bm["value_text"]), max_len=240) if bm.get("value_text") else None,
+                unit=sanitize_text(str(bm["unit"]), max_len=32) if bm.get("unit") else None,
+                test_methodology=sanitize_text(str(bm.get("test_methodology") or ""), max_len=500) or None,
+                is_independently_measured=bool(bm.get("is_independently_measured", True)),
+                source_name=src_name,
+                source_url=str(bm.get("source_url") or payload.source_url),
+                measured_at=now,
+                provenance_id=prov.id,
+                created_at=now,
+            )
+        )
+    await db.flush()
 
 
 def _advisory_lock_key(fingerprint: str) -> int:
@@ -239,19 +382,39 @@ async def integrate_candidate(
     if variant is None:
         cat = await _ensure_category(db, payload.category_slug or "laptops-workstations")
         brand = await _ensure_brand(db, payload.brand)
-        base_slug = slugify(
-            f"{payload.brand or ''} {payload.model_number or payload.sku or payload.title}",
-            max_len=160,
-        )
-        prod_slug = f"{base_slug}-{fp[:8]}"
-        prod = (await db.execute(select(Product).where(Product.slug == prod_slug))).scalar_one_or_none()
+        fam_slug = payload.family_slug
+        fam_name = payload.family_name
+        prod: Product | None = None
+        if fam_slug:
+            prod = (
+                await db.execute(
+                    select(Product)
+                    .where(
+                        Product.category_id == cat.id,
+                        (Product.family_slug == fam_slug) | (Product.slug == fam_slug),
+                    )
+                    .order_by(Product.created_at.asc())
+                )
+            ).scalars().first()
+            if prod is not None and not prod.family_slug:
+                prod.family_slug = fam_slug
+                prod.family_name = fam_name or prod.title
+        if prod is None:
+            base_slug = slugify(
+                fam_slug or f"{payload.brand or ''} {payload.model_number or payload.sku or payload.title}",
+                max_len=160,
+            )
+            prod_slug = base_slug if fam_slug else f"{base_slug}-{fp[:8]}"
+            prod = (await db.execute(select(Product).where(Product.slug == prod_slug))).scalar_one_or_none()
         if prod is None:
             prod = Product(
                 id=new_uuid7(),
                 category_id=cat.id,
                 brand_id=brand.id if brand else None,
                 slug=prod_slug,
-                title=sanitize_text(payload.title, max_len=300),
+                title=sanitize_text(fam_name or payload.title, max_len=300),
+                family_slug=fam_slug or prod_slug,
+                family_name=sanitize_text(fam_name or payload.title, max_len=200),
                 description=sanitize_text(str(payload.raw_evidence.get("description") or ""), max_len=1000)
                 or None,
                 is_active=True,
@@ -261,14 +424,28 @@ async def integrate_candidate(
             await db.flush()
             created_new_product = True
 
+        gen_prefix = f"({payload.generation_year}) " if payload.generation_year else ""
+        ram_part = f"{resolution.differentiators['ram_gb']}GB" if "ram_gb" in resolution.differentiators else ""
+        stor_part = (
+            f"{resolution.differentiators['storage_gb']}GB" if "storage_gb" in resolution.differentiators else ""
+        )
+        gpu_part = (
+            str(resolution.differentiators.get("gpu") or "")
+            .replace("NVIDIA GeForce ", "")
+            .replace(" Laptop GPU", "")
+        )
         variant_label_parts = [
-            resolution.normalized_sku or resolution.normalized_model or "Base",
-            resolution.differentiators.get("ram_gb", "")
-            + ("GB" if "ram_gb" in resolution.differentiators else ""),
-            resolution.differentiators.get("storage_gb", "")
-            + ("GB" if "storage_gb" in resolution.differentiators else ""),
+            f"{gen_prefix}{resolution.normalized_sku or resolution.normalized_model or 'Config'}".strip(),
+            gpu_part[:28],
+            ram_part,
+            stor_part,
         ]
-        variant_label = " / ".join(p for p in variant_label_parts if p)[:255] or "Standard"
+        variant_label = " · ".join(p for p in variant_label_parts if p)[:255] or "Standard"
+        id_status = (
+            "uncertain"
+            if resolution.identity_priority_level >= 6 or payload.identity_status == "uncertain"
+            else "verified"
+        )
         variant = ProductVariant(
             id=new_uuid7(),
             product_id=prod.id,
@@ -279,6 +456,9 @@ async def integrate_candidate(
             gtin=resolution.normalized_gtin,
             model_number=resolution.normalized_model or resolution.normalized_sku,
             region_code=payload.region_code or "IN",
+            generation_year=payload.generation_year,
+            identity_status=id_status,
+            primary_image_url=payload.image_url if (payload.image_url or "").startswith("https://") else None,
             is_demo_seed=False,
         )
         db.add(variant)
@@ -286,6 +466,32 @@ async def integrate_candidate(
         created_new_variant = True
     else:
         prod = await db.get(Product, variant.product_id)
+        if payload.generation_year and not variant.generation_year:
+            variant.generation_year = payload.generation_year
+        if (payload.image_url or "").startswith("https://") and not variant.primary_image_url:
+            variant.primary_image_url = payload.image_url
+
+    # Store image media record cleanly when provided
+    if prod is not None and (payload.image_url or "").startswith("https://"):
+        existing_media = (
+            await db.execute(
+                select(ProductMedia).where(
+                    ProductMedia.variant_id == variant.id,
+                    ProductMedia.media_type == "image",
+                )
+            )
+        ).scalars().first()
+        if existing_media is None:
+            db.add(
+                ProductMedia(
+                    id=new_uuid7(),
+                    product_id=prod.id,
+                    variant_id=variant.id,
+                    media_type="image",
+                    url=str(payload.image_url),
+                    license_note=f"Source: {source.display_name}",
+                )
+            )
 
     # Integrate specification evidence with hierarchy & conflict preservation
     spec_conflicts = 0
@@ -393,13 +599,25 @@ async def integrate_candidate(
             existing_spec.provenance_id = prov.id
             existing_spec.is_verified = ev_status == "verified"
 
-    # Separate offer enrichment — failure or missing price NEVER invalidates discovered product
+    # Persist professional review & measured benchmark evidence
+    if prod is not None and (payload.professional_review or payload.benchmarks):
+        await _persist_pro_review_and_benchmarks(
+            db,
+            prod=prod,
+            variant=variant,
+            prov=prov,
+            payload=payload,
+            now=now,
+        )
+
+    # Separate offer enrichment — configuration-safe, failure never invalidates discovered product
     offer_enriched = False
     if (
         payload.offer is not None
         and not payload.offer.is_family_level_price
         and payload.offer.selling_price is not None
         and payload.offer.currency
+        and _offer_matches_variant_config(variant, payload)
     ):
         offer_enriched = await _try_enrich_offer(
             db,
@@ -544,14 +762,19 @@ def format_canonical_card(
         "variant_id": str(variant.id),
         "slug": prod.slug,
         "title": prod.title,
+        "family_slug": prod.family_slug or prod.slug,
+        "family_name": prod.family_name or prod.title,
         "brand": brand.name if brand else None,
         "variant_label": variant.variant_label,
         "model_number": variant.model_number,
+        "generation_year": variant.generation_year,
+        "identity_status": variant.identity_status,
+        "image_url": variant.primary_image_url,
         "sku_fingerprint": variant.sku_fingerprint,
         "gtin": variant.gtin,
         "region_code": variant.region_code,
-        "is_demo_seed": prod.is_demo_seed,
-        "origin": "demo_seed" if prod.is_demo_seed else "open_world_discovered",
+        "is_demo_seed": variant.is_demo_seed,
+        "origin": "demo_seed" if variant.is_demo_seed else "open_world_discovered",
         "differentiators": dict(variant.differentiators or {}),
         "specifications": [
             {

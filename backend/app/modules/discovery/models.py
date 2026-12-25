@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -77,6 +78,7 @@ class Product(Base):
         ),
         Index("ix_products_category_active", "category_id", "is_active"),
         Index("ix_products_search_tsv", "search_tsv", postgresql_using="gin"),
+        Index("ix_products_family_slug", "family_slug"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
@@ -90,6 +92,8 @@ class Product(Base):
     )
     slug: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
     title: Mapped[str] = mapped_column(String(300), nullable=False)
+    family_slug: Mapped[str | None] = mapped_column(String(160))
+    family_name: Mapped[str | None] = mapped_column(String(200))
     description: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     is_demo_seed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
@@ -122,6 +126,10 @@ class ProductVariant(Base):
             "gtin",
             postgresql_where=text("gtin IS NOT NULL"),
         ),
+        CheckConstraint(
+            "identity_status IN ('verified','uncertain','family_placeholder')",
+            name="ck_product_variants_identity_status",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=new_uuid7)
@@ -135,6 +143,9 @@ class ProductVariant(Base):
     gtin: Mapped[str | None] = mapped_column(String(64))
     model_number: Mapped[str | None] = mapped_column(String(120))
     region_code: Mapped[str] = mapped_column(String(16), nullable=False, server_default="IN")
+    generation_year: Mapped[int | None] = mapped_column(SmallInteger)
+    identity_status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="verified")
+    primary_image_url: Mapped[str | None] = mapped_column(Text)
     is_demo_seed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
 
 
