@@ -36,6 +36,7 @@ from app.modules.discovery.router import variants_router as s3_variants_router
 from app.modules.marketplace.router import DESCRIPTOR as S11_DESC
 from app.modules.marketplace.router import router as s11_router
 from app.modules.notifications.router import DESCRIPTOR as S12_DESC
+from app.modules.notifications.router import price_alerts_router as s12_price_alerts_router
 from app.modules.notifications.router import router as s12_router
 from app.modules.pricing.router import DESCRIPTOR as S4_DESC
 from app.modules.pricing.router import admin_pricing_router as s4_admin_pricing_router
@@ -118,6 +119,7 @@ for _router in (
     s10_watchlist_router,
     s11_router,
     s12_router,
+    s12_price_alerts_router,
     s13_router,
 ):
     api_v1_router.include_router(_router)

@@ -15,7 +15,11 @@ celery_app = Celery(
     "insighted",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.modules.auth_profiles.tasks", "app.modules.pricing.tasks"],
+    include=[
+        "app.modules.auth_profiles.tasks",
+        "app.modules.pricing.tasks",
+        "app.modules.notifications.tasks",
+    ],
 )
 
 celery_app.conf.update(
@@ -48,6 +52,10 @@ celery_app.conf.update(
         "s4-sweep-expired-offers-15m": {
             "task": "app.modules.pricing.tasks.sweep_expired_offers",
             "schedule": 900.0,
+        },
+        "s12-evaluate-price-alerts-30m": {
+            "task": "app.modules.notifications.tasks.evaluate_price_alerts",
+            "schedule": 1800.0,
         },
     },
 )

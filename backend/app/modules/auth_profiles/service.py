@@ -780,18 +780,45 @@ async def erase_profile_dpdp(
         profile.existing_equipment = []
         profile.onboarding_completed_at = None
 
-    # Phase 4C-D DPDP erasure compatibility: purge user-owned semester budgets on in-place anonymization.
+    # Phase 4C-D / 4C-E DPDP erasure hook: purge all 5 user-owned personal pricing/planning tables
+    # explicitly because `users` is anonymized in-place (PostgreSQL ON DELETE CASCADE will not fire).
     from sqlalchemy import delete as sa_delete
 
-    from app.modules.budget.models import Budget
+    from app.modules.budget.models import Budget, ShoppingList, StudentWatchlist
+    from app.modules.notifications.models import Notification, PriceAlert
 
+    wl_del = await db.execute(sa_delete(StudentWatchlist).where(StudentWatchlist.user_id == user.id))
+    alert_del = await db.execute(sa_delete(PriceAlert).where(PriceAlert.user_id == user.id))
+    notif_del = await db.execute(sa_delete(Notification).where(Notification.user_id == user.id))
     budget_del = await db.execute(sa_delete(Budget).where(Budget.user_id == user.id))
+    slist_del = await db.execute(sa_delete(ShoppingList).where(ShoppingList.user_id == user.id))
+
+    purged_watchlists = int(getattr(wl_del, "rowcount", 0) or 0)
+    purged_price_alerts = int(getattr(alert_del, "rowcount", 0) or 0)
+    purged_notifications = int(getattr(notif_del, "rowcount", 0) or 0)
     purged_budgets = int(getattr(budget_del, "rowcount", 0) or 0)
+    purged_shopping_lists = int(getattr(slist_del, "rowcount", 0) or 0)
 
     await repository.revoke_all_user_sessions(db, user.id, now)
     await repository.invalidate_open_reset_tokens(db, user.id, now)
     await repository.invalidate_open_email_challenges(db, user.id, now)
 
+    personal_purge_counts = {
+        "purged_watchlists": purged_watchlists,
+        "purged_price_alerts": purged_price_alerts,
+        "purged_notifications": purged_notifications,
+        "purged_budgets": purged_budgets,
+        "purged_shopping_lists": purged_shopping_lists,
+    }
+    await record_audit_event(
+        db,
+        actor_user_id=None,
+        action="dpdp.pricing_personal_purged",
+        resource_type="user",
+        resource_id=str(user.id),
+        ip_hash=hash_ip(client_ip),
+        metadata=personal_purge_counts,
+    )
     await record_audit_event(
         db,
         actor_user_id=None,
@@ -801,7 +828,7 @@ async def erase_profile_dpdp(
         ip_hash=hash_ip(client_ip),
         metadata={
             "purged_ephemeral_documents": purged_files,
-            "purged_budgets": purged_budgets,
+            **personal_purge_counts,
         },
     )
     await db.commit()
