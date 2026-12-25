@@ -25,9 +25,13 @@ from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import User
 from app.modules.discovery.models import Product, ProductCategory, ProductVariant, SellerProductMapping
 from app.modules.pricing.fx import (
+    MAX_FX_RATE,
+    MAX_INR_AMOUNT,
+    MIN_FX_RATE,
     FxDuplicateError,
     FxUnavailableError,
     _is_snapshot_usable,
+    admin_create_fx_snapshot,
     convert_to_inr,
     ensure_finite_decimal,
     quantize_inr,
@@ -1778,3 +1782,306 @@ async def test_c09_sweep_expired_offers_drains_multiple_batches() -> None:
             assert (await session.get(PriceHistory, hist_id)) is not None
     finally:
         await _cleanup_fixture_catalog(cat_id, prod_id, var_id, [seller_id], [prov_id])
+
+
+# ---------------------------------------------------------------------------
+# C-14: Decimal Magnitude Bounds, Sub-Precision FX Rates & Narrow Duplicate Check
+# ---------------------------------------------------------------------------
+
+
+def test_c14_decimal_magnitude_and_sub_precision_bounds() -> None:
+    """Verify exact NUMERIC(12,2)/NUMERIC(12,6) ceilings, zero-quantization refusal, and non-finite rejection."""
+    # 1. Max valid and just-over-limit INR amounts
+    assert quantize_inr(MAX_INR_AMOUNT) == Decimal("9999999999.99")
+    assert ensure_finite_decimal(MAX_INR_AMOUNT, "amount_inr", allow_zero=True) == MAX_INR_AMOUNT
+    for over_inr in (Decimal("10000000000.00"), Decimal("9999999999.995"), Decimal("1e12")):
+        with pytest.raises(ValueError):
+            quantize_inr(over_inr)
+        with pytest.raises(ValueError):
+            ensure_finite_decimal(over_inr, "amount_inr", allow_zero=True)
+
+    # Combined sum overflow in compute_cost_breakdown (base_known + shipping > MAX_INR_AMOUNT)
+    with pytest.raises(OfferNormalizationError):
+        compute_cost_breakdown(
+            current_price_inr=MAX_INR_AMOUNT,
+            shipping_charge_inr=Decimal("0.00"),
+            platform_fee_inr=Decimal("1.00"),
+            other_charges_inr=Decimal("0.00"),
+            tax_status="included",
+        )
+    with pytest.raises(OfferNormalizationError):
+        compute_cost_breakdown(
+            current_price_inr=MAX_INR_AMOUNT,
+            shipping_charge_inr=Decimal("1.00"),
+            platform_fee_inr=Decimal("0.00"),
+            other_charges_inr=Decimal("0.00"),
+            tax_status="included",
+        )
+    # compute_discount over-limit rejection
+    with pytest.raises(OfferNormalizationError):
+        compute_discount(Decimal("100.00"), Decimal("1e30"))
+
+    # 2. Max valid and just-over-limit FX rates
+    assert quantize_rate(MAX_FX_RATE) == Decimal("999999.999999")
+    for over_rate in (Decimal("1000000.000000"), Decimal("999999.9999995")):
+        with pytest.raises(ValueError):
+            quantize_rate(over_rate)
+
+    # 3. Very large finite values rejected cleanly as ValueError / OfferNormalizationError (never InvalidOperation)
+    for huge in (Decimal("1e30"), Decimal("1e100")):
+        with pytest.raises(ValueError):
+            quantize_inr(huge)
+        with pytest.raises(ValueError):
+            quantize_rate(huge)
+        with pytest.raises(OfferNormalizationError):
+            compute_cost_breakdown(
+                current_price_inr=huge,
+                shipping_charge_inr=None,
+                platform_fee_inr=Decimal("0.00"),
+                other_charges_inr=Decimal("0.00"),
+                tax_status="unknown",
+            )
+        with pytest.raises(OfferNormalizationError):
+            compute_discount(huge, Decimal("100.00"))
+
+    # 4. Smallest valid positive FX rates accepted; sub-precision zero-quantizing rates rejected
+    assert quantize_rate(MIN_FX_RATE) == Decimal("0.000001")
+    # ROUND_HALF_UP: 0.0000005 rounds up to 0.000001 (strictly positive)
+    assert quantize_rate(Decimal("0.0000005")) == Decimal("0.000001")
+    for tiny in (Decimal("0.0000004"), Decimal("0.0000001"), Decimal("1e-20")):
+        with pytest.raises(ValueError, match="quantizes to zero"):
+            quantize_rate(tiny)
+
+    # 5. NaN, sNaN, +Infinity, -Infinity rejected across all boundaries
+    for bad in (Decimal("NaN"), Decimal("sNaN"), Decimal("Infinity"), Decimal("-Infinity")):
+        with pytest.raises(ValueError):
+            ensure_finite_decimal(bad, "x", allow_zero=True)
+        with pytest.raises(ValueError):
+            quantize_inr(bad)
+        with pytest.raises(ValueError):
+            quantize_rate(bad)
+        with pytest.raises(OfferNormalizationError):
+            compute_discount(Decimal("100.00"), bad)
+        with pytest.raises(OfferNormalizationError):
+            compute_cost_breakdown(
+                current_price_inr=bad,
+                shipping_charge_inr=None,
+                platform_fee_inr=Decimal("0.00"),
+                other_charges_inr=Decimal("0.00"),
+                tax_status="unknown",
+            )
+
+
+async def test_c14_fx_snapshot_validation_duplicate_vs_other_constraint(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sub-precision/over-limit FX rejected pre-DB; duplicate->409; unrelated constraint->400 (NOT 409)."""
+    admin_id, _, admin_tok = await _mk_user(client, "c14adm", role="platform_admin")
+    fx_ids: list[uuid.UUID] = []
+    cat_id, prod_id, var_id, seller_id, prov_id = await _create_fixture_catalog()
+    try:
+        now = datetime.now(UTC)
+        obs = (now - timedelta(minutes=10)).isoformat()
+        exp = (now + timedelta(days=2)).isoformat()
+        src = f"c14_src_{uuid.uuid4().hex[:6]}"
+
+        # Sub-precision zero-quantizing FX rate rejected via API (400) with zero DB row written
+        r_tiny = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "base_currency": "USD",
+                "quote_currency": "INR",
+                "rate": "0.0000001",
+                "source_name": src,
+                "observed_at": obs,
+                "expires_at": exp,
+                "is_verified": True,
+            },
+        )
+        assert r_tiny.status_code == 400, r_tiny.text
+        assert "quantizes to zero" in r_tiny.text
+
+        # Over-limit FX rate rejected via API (422 from Pydantic bound)
+        r_over = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "base_currency": "USD",
+                "quote_currency": "INR",
+                "rate": "1000000.000000",
+                "source_name": src,
+                "observed_at": obs,
+                "expires_at": exp,
+                "is_verified": True,
+            },
+        )
+        assert r_over.status_code == 422, r_over.text
+
+        # Valid USD/INR snapshot succeeds (201) and converts cleanly with ROUND_HALF_UP
+        r_ok = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "base_currency": "USD",
+                "quote_currency": "INR",
+                "rate": "84.123456",
+                "source_name": src,
+                "observed_at": obs,
+                "expires_at": exp,
+                "is_verified": True,
+            },
+        )
+        assert r_ok.status_code == 201, r_ok.text
+        fx_ids.append(uuid.UUID(r_ok.json()["data"]["id"]))
+
+        # Genuine duplicate snapshot -> HTTP 409 (uq_fx_rate_snapshots_pair_source_ts)
+        r_dup = await client.post(
+            "/api/v1/admin/pricing/fx-rates",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "base_currency": "USD",
+                "quote_currency": "INR",
+                "rate": "84.123456",
+                "source_name": src,
+                "observed_at": obs,
+                "expires_at": exp,
+                "is_verified": True,
+            },
+        )
+        assert r_dup.status_code == 409, r_dup.text
+
+        # Verify valid USD -> INR conversion + converted INR overflow refusal before DB write
+        async with async_session_factory() as session:
+            snap_obj = await session.get(FxRateSnapshot, fx_ids[0])
+            assert snap_obj is not None
+            conv = await convert_to_inr(
+                session, Decimal("10.00"), "USD", snapshot=snap_obj, now=now
+            )
+            assert conv.amount_inr == Decimal("841.23")
+            assert conv.fx_rate_to_inr == Decimal("84.123456")
+
+            # Overflow after multiplication: 200,000,000 * 84.123456 > 9,999,999,999.99
+            with pytest.raises(ValueError, match="out of supported range"):
+                await convert_to_inr(
+                    session, Decimal("200000000.00"), "USD", snapshot=snap_obj, now=now
+                )
+
+            # Sub-precision in-memory snapshot is unusable and rejected by convert_to_inr
+            tiny_snap = FxRateSnapshot(
+                id=new_uuid7(),
+                base_currency="USD",
+                quote_currency="INR",
+                rate=Decimal("0.0000001"),
+                source_name="bad_tiny",
+                observed_at=now - timedelta(minutes=1),
+                expires_at=now + timedelta(days=1),
+                is_verified=True,
+            )
+            assert _is_snapshot_usable(tiny_snap, now) is False
+            with pytest.raises(FxUnavailableError):
+                await convert_to_inr(session, Decimal("10.00"), "USD", snapshot=tiny_snap, now=now)
+
+            # Unrelated offer normalization overflow rejected BEFORE DB write
+            mapping_id, pcfg_id = await _mk_exact_mapping(
+                session, seller_id=seller_id, variant_id=var_id, external_item_id=f"c14-{uuid.uuid4().hex[:6]}"
+            )
+            with pytest.raises(OfferNormalizationError):
+                await normalize_and_upsert_offer(
+                    session,
+                    NormalizedOfferInput(
+                        seller_id=seller_id,
+                        provenance_id=prov_id,
+                        provider_config_id=pcfg_id,
+                        mapping_id=mapping_id,
+                        source_type="official_api",
+                        seller_url="https://store.example.com/c14-overflow",
+                        current_price=Decimal("200000000.00"),
+                        currency="USD",
+                        observed_at=now,
+                    ),
+                    now=now,
+                )
+            # Zero offer rows persisted
+            offer_cnt_stmt = select(func.count(Offer.id)).where(Offer.variant_id == var_id)
+            offer_cnt = int((await session.execute(offer_cnt_stmt)).scalar_one())
+            assert offer_cnt == 0
+            await session.rollback()
+
+            # Unrelated IntegrityError (CHECK constraint) MUST raise ValueError, NOT FxDuplicateError
+            admin_user = await session.get(User, admin_id)
+            assert admin_user is not None
+
+            async def _fake_check_failure() -> None:
+                raise IntegrityError(
+                    statement="INSERT INTO fx_rate_snapshots ...",
+                    params={},
+                    orig=Exception('new row violates check constraint "ck_fx_rate_snapshots_positive_rate"'),
+                )
+
+            with monkeypatch.context() as mp:
+                mp.setattr(session, "flush", _fake_check_failure)
+                with pytest.raises(ValueError, match="ck_fx_rate_snapshots_positive_rate") as exc_info:
+                    await admin_create_fx_snapshot(
+                        session,
+                        admin_user=admin_user,
+                        base_currency="EUR",
+                        quote_currency="INR",
+                        rate=Decimal("90.000000"),
+                        source_name=f"{src}_chk",
+                        source_url=None,
+                        observed_at=now - timedelta(minutes=5),
+                        expires_at=now + timedelta(days=1),
+                        is_verified=True,
+                    )
+                assert not isinstance(exc_info.value, FxDuplicateError)
+
+        # Re-verify real unrelated DB constraint via API -> 400 (NOT 409) using scoped monkeypatch
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        async def _check_err_flush(self: AsyncSession, objects: object = None) -> None:
+            raise IntegrityError(
+                statement="INSERT INTO fx_rate_snapshots ...",
+                params={},
+                orig=Exception('new row violates check constraint "ck_fx_rate_snapshots_expiry_after_obs"'),
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(AsyncSession, "flush", _check_err_flush)
+            r_chk = await client.post(
+                "/api/v1/admin/pricing/fx-rates",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={
+                    "base_currency": "GBP",
+                    "quote_currency": "INR",
+                    "rate": "105.000000",
+                    "source_name": f"{src}_api_chk",
+                    "observed_at": obs,
+                    "expires_at": exp,
+                    "is_verified": True,
+                },
+            )
+        assert r_chk.status_code == 400, r_chk.text
+        assert "ck_fx_rate_snapshots_expiry_after_obs" in r_chk.text
+
+        # Confirm only the single valid snapshot exists
+        async with async_session_factory() as session:
+            rows = list(
+                (
+                    await session.execute(
+                        select(FxRateSnapshot).where(FxRateSnapshot.source_name.like(f"{src}%"))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(rows) == 1
+    finally:
+        if fx_ids:
+            async with async_session_factory() as session:
+                await session.execute(delete(FxRateSnapshot).where(FxRateSnapshot.id.in_(fx_ids)))
+                await session.commit()
+        await _cleanup_fixture_catalog(
+            cat_id, prod_id, var_id, [seller_id], [prov_id], extra_user_ids=[admin_id]
+        )

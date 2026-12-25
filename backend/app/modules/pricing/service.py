@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, Overflow
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1101,7 +1101,7 @@ async def submit_community_offer_report(
             fx_service.ensure_finite_decimal(
                 payload.shipping_charge_inr, "shipping_charge_inr", allow_zero=True
             )
-    except (TypeError, ValueError) as exc:
+    except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     clean_seller_name = sanitize_text(payload.seller_name, max_len=180)
@@ -1438,7 +1438,7 @@ async def admin_create_fx_rate(
         )
     except fx_service.FxDuplicateError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except (TypeError, ValueError) as exc:
+    except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _fx_to_dto(snap)
 

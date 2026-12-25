@@ -6,7 +6,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, Overflow
 
 import structlog
 from sqlalchemy import desc, func, select
@@ -23,6 +23,9 @@ logger = structlog.get_logger(__name__)
 
 INR_QUANT = Decimal("0.01")
 RATE_QUANT = Decimal("0.000001")
+MAX_INR_AMOUNT = Decimal("9999999999.99")
+MAX_FX_RATE = Decimal("999999.999999")
+MIN_FX_RATE = Decimal("0.000001")
 FX_MAX_STALE_HOURS = 72
 FX_MAX_FUTURE_SKEW = timedelta(minutes=5)
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
@@ -41,8 +44,9 @@ def ensure_finite_decimal(
     field_name: str,
     *,
     allow_zero: bool = True,
+    max_value: Decimal | None = MAX_INR_AMOUNT,
 ) -> Decimal:
-    """Validate that value is a finite, non-negative (or strictly positive) Decimal (C-02)."""
+    """Validate that value is a finite, bounded, non-negative (or strictly positive) Decimal (C-02/C-14)."""
     if not isinstance(value, Decimal):
         raise TypeError(f"{field_name} must be Decimal, got {type(value).__name__}")
     if not value.is_finite():
@@ -55,6 +59,8 @@ def ensure_finite_decimal(
     else:
         if value <= Decimal("0"):
             raise ValueError(f"{field_name} must be strictly positive.")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"{field_name} exceeds maximum supported value ({max_value}).")
     return value
 
 
@@ -70,15 +76,31 @@ class FxConversionResult:
 
 
 def quantize_inr(value: Decimal) -> Decimal:
-    """Round a finite INR monetary Decimal using ROUND_HALF_UP to 2 decimal places."""
-    checked = ensure_finite_decimal(value, "amount_inr", allow_zero=True)
-    return checked.quantize(INR_QUANT, rounding=ROUND_HALF_UP)
+    """Round a finite, bounded INR monetary Decimal using ROUND_HALF_UP to 2 decimal places."""
+    checked = ensure_finite_decimal(value, "amount_inr", allow_zero=True, max_value=MAX_INR_AMOUNT)
+    try:
+        quantized = checked.quantize(INR_QUANT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, Overflow) as exc:
+        raise ValueError(f"amount_inr could not be quantized within supported precision: {exc}") from exc
+    if quantized > MAX_INR_AMOUNT:
+        raise ValueError(f"amount_inr exceeds maximum supported value ({MAX_INR_AMOUNT}).")
+    return quantized
 
 
 def quantize_rate(value: Decimal) -> Decimal:
-    """Quantize a finite positive FX rate Decimal to 6 decimal places using ROUND_HALF_UP."""
-    checked = ensure_finite_decimal(value, "fx_rate", allow_zero=False)
-    return checked.quantize(RATE_QUANT, rounding=ROUND_HALF_UP)
+    """Quantize a finite, bounded positive FX rate Decimal to 6 decimal places using ROUND_HALF_UP."""
+    checked = ensure_finite_decimal(value, "fx_rate", allow_zero=False, max_value=MAX_FX_RATE)
+    try:
+        quantized = checked.quantize(RATE_QUANT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, Overflow) as exc:
+        raise ValueError(f"fx_rate could not be quantized within supported precision: {exc}") from exc
+    if quantized <= Decimal("0"):
+        raise ValueError(
+            f"fx_rate is below minimum supported precision ({MIN_FX_RATE}) and quantizes to zero."
+        )
+    if quantized > MAX_FX_RATE:
+        raise ValueError(f"fx_rate exceeds maximum supported value ({MAX_FX_RATE}).")
+    return quantized
 
 
 def normalize_currency_code(currency: str) -> str:
@@ -125,7 +147,11 @@ def _is_snapshot_usable(snap: FxRateSnapshot, now: datetime) -> bool:
         return False
     if not isinstance(snap.rate, Decimal) or not snap.rate.is_finite():
         return False
-    return bool(snap.rate > Decimal("0"))
+    try:
+        quantize_rate(snap.rate)
+    except (TypeError, ValueError, InvalidOperation, Overflow):
+        return False
+    return True
 
 
 async def get_latest_valid_fx_snapshot(
@@ -177,7 +203,7 @@ async def convert_to_inr(
     now: datetime | None = None,
 ) -> FxConversionResult:
     """Convert a finite Decimal monetary amount into INR using a verified FX snapshot."""
-    checked_amount = ensure_finite_decimal(amount, "amount", allow_zero=True)
+    checked_amount = ensure_finite_decimal(amount, "amount", allow_zero=True, max_value=MAX_INR_AMOUNT)
 
     code = normalize_currency_code(currency)
     native_quant = quantize_inr(checked_amount)
@@ -207,11 +233,17 @@ async def convert_to_inr(
             )
 
     try:
-        raw_rate = ensure_finite_decimal(Decimal(str(fx_snap.rate)), "fx_rate", allow_zero=False)
+        raw_rate = ensure_finite_decimal(
+            Decimal(str(fx_snap.rate)), "fx_rate", allow_zero=False, max_value=MAX_FX_RATE
+        )
         rate = quantize_rate(raw_rate)
-        inr_amount = quantize_inr(checked_amount * rate)
-    except (InvalidOperation, ValueError) as exc:
+    except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise FxUnavailableError(f"Invalid FX rate value for {code}/INR.") from exc
+
+    try:
+        inr_amount = quantize_inr(checked_amount * rate)
+    except (InvalidOperation, Overflow, ValueError) as exc:
+        raise ValueError(f"Converted INR amount for {code}/INR is out of supported range: {exc}") from exc
 
     obs_ts = fx_snap.observed_at if fx_snap.observed_at.tzinfo else fx_snap.observed_at.replace(tzinfo=UTC)
     return FxConversionResult(
@@ -246,7 +278,8 @@ async def admin_create_fx_snapshot(
         raise ValueError("Only quote_currency='INR' is supported in Phase 4C.")
     if base == quote:
         raise ValueError("base_currency and quote_currency must be distinct.")
-    checked_rate = ensure_finite_decimal(rate, "rate", allow_zero=False)
+    checked_rate = ensure_finite_decimal(rate, "rate", allow_zero=False, max_value=MAX_FX_RATE)
+    quantized_rate = quantize_rate(checked_rate)
     obs_utc = observed_at if observed_at.tzinfo else observed_at.replace(tzinfo=UTC)
     exp_utc = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
     if obs_utc > datetime.now(UTC) + FX_MAX_FUTURE_SKEW:
@@ -257,7 +290,7 @@ async def admin_create_fx_snapshot(
     snap = FxRateSnapshot(
         base_currency=base,
         quote_currency=quote,
-        rate=quantize_rate(checked_rate),
+        rate=quantized_rate,
         source_name=source_name.strip()[:64],
         source_url=source_url,
         observed_at=obs_utc,
@@ -270,9 +303,12 @@ async def admin_create_fx_snapshot(
         await db.flush()
     except IntegrityError as exc:
         await db.rollback()
-        raise FxDuplicateError(
-            "An FX rate snapshot for this currency pair, source_name, and observed_at already exists."
-        ) from exc
+        err_text = str(exc.orig or exc)
+        if "uq_fx_rate_snapshots_pair_source_ts" in err_text:
+            raise FxDuplicateError(
+                "An FX rate snapshot for this currency pair, source_name, and observed_at already exists."
+            ) from exc
+        raise ValueError(f"FX rate snapshot violated database constraint: {err_text}") from exc
 
     db.add(
         AuditLog(

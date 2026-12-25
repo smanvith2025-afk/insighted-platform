@@ -19,7 +19,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, Overflow
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.discovery.models import Product, ProductVariant, SellerProductMapping
 from app.modules.pricing import repository as pricing_repo
 from app.modules.pricing.fx import (
+    MAX_INR_AMOUNT,
     FxUnavailableError,
     convert_to_inr,
     ensure_finite_decimal,
@@ -154,19 +155,21 @@ class OfferNormalizationError(ValueError):
 
 
 def compute_discount(price_inr: Decimal, mrp_inr: Decimal | None) -> DiscountResult:
-    """Compute discount amount and percentage strictly when finite mrp_inr > price_inr (C-02)."""
+    """Compute discount amount and percentage strictly when finite mrp_inr > price_inr (C-02/C-14)."""
     try:
-        checked_price = ensure_finite_decimal(price_inr, "price_inr", allow_zero=True)
+        checked_price = ensure_finite_decimal(
+            price_inr, "price_inr", allow_zero=True, max_value=MAX_INR_AMOUNT
+        )
         if mrp_inr is None:
             return DiscountResult(discount_amount_inr=None, discount_pct=None)
-        checked_mrp = ensure_finite_decimal(mrp_inr, "mrp_inr", allow_zero=True)
-    except (TypeError, ValueError) as exc:
+        checked_mrp = ensure_finite_decimal(mrp_inr, "mrp_inr", allow_zero=True, max_value=MAX_INR_AMOUNT)
+        if checked_mrp <= Decimal("0") or checked_mrp <= checked_price:
+            return DiscountResult(discount_amount_inr=None, discount_pct=None)
+        amount = quantize_inr(checked_mrp - checked_price)
+        pct = ((amount * _HUNDRED) / checked_mrp).quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
+        return DiscountResult(discount_amount_inr=amount, discount_pct=pct)
+    except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise OfferNormalizationError(str(exc)) from exc
-    if checked_mrp <= Decimal("0") or checked_mrp <= checked_price:
-        return DiscountResult(discount_amount_inr=None, discount_pct=None)
-    amount = quantize_inr(checked_mrp - checked_price)
-    pct = ((amount * _HUNDRED) / checked_mrp).quantize(_PCT_QUANT, rounding=ROUND_HALF_UP)
-    return DiscountResult(discount_amount_inr=amount, discount_pct=pct)
 
 
 def compute_cost_breakdown(
@@ -179,29 +182,37 @@ def compute_cost_breakdown(
 ) -> CostBreakdown:
     """Compute known base cost and nullable comparable delivered total (NULL if shipping unknown)."""
     try:
-        price_q = quantize_inr(ensure_finite_decimal(current_price_inr, "current_price_inr"))
-        fee_q = quantize_inr(ensure_finite_decimal(platform_fee_inr, "platform_fee_inr"))
-        other_q = quantize_inr(ensure_finite_decimal(other_charges_inr, "other_charges_inr"))
+        price_q = quantize_inr(
+            ensure_finite_decimal(current_price_inr, "current_price_inr", max_value=MAX_INR_AMOUNT)
+        )
+        fee_q = quantize_inr(
+            ensure_finite_decimal(platform_fee_inr, "platform_fee_inr", max_value=MAX_INR_AMOUNT)
+        )
+        other_q = quantize_inr(
+            ensure_finite_decimal(other_charges_inr, "other_charges_inr", max_value=MAX_INR_AMOUNT)
+        )
         ship_q = (
-            quantize_inr(ensure_finite_decimal(shipping_charge_inr, "shipping_charge_inr"))
+            quantize_inr(
+                ensure_finite_decimal(shipping_charge_inr, "shipping_charge_inr", max_value=MAX_INR_AMOUNT)
+            )
             if shipping_charge_inr is not None
             else None
         )
-    except (TypeError, ValueError) as exc:
+        base_known = quantize_inr(price_q + fee_q + other_q)
+        if ship_q is None:
+            return CostBreakdown(
+                current_price_inr=price_q,
+                shipping_charge_inr=None,
+                shipping_unknown=True,
+                platform_fee_inr=fee_q,
+                other_charges_inr=other_q,
+                base_known_cost_inr=base_known,
+                comparable_total_inr=None,
+                tax_status=tax_status,
+            )
+        comparable_total = quantize_inr(base_known + ship_q)
+    except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise OfferNormalizationError(str(exc)) from exc
-    base_known = quantize_inr(price_q + fee_q + other_q)
-
-    if ship_q is None:
-        return CostBreakdown(
-            current_price_inr=price_q,
-            shipping_charge_inr=None,
-            shipping_unknown=True,
-            platform_fee_inr=fee_q,
-            other_charges_inr=other_q,
-            base_known_cost_inr=base_known,
-            comparable_total_inr=None,
-            tax_status=tax_status,
-        )
 
     return CostBreakdown(
         current_price_inr=price_q,
@@ -210,7 +221,7 @@ def compute_cost_breakdown(
         platform_fee_inr=fee_q,
         other_charges_inr=other_q,
         base_known_cost_inr=base_known,
-        comparable_total_inr=quantize_inr(base_known + ship_q),
+        comparable_total_inr=comparable_total,
         tax_status=tax_status,
     )
 
@@ -351,20 +362,30 @@ async def normalize_and_upsert_offer(
     if prov is None:
         raise OfferNormalizationError(f"SourceProvenance {payload.provenance_id} does not exist.")
 
-    # 3. Validate finite non-negative Decimal amounts (C-02)
+    # 3. Validate finite bounded non-negative Decimal amounts (C-02/C-14)
     try:
-        checked_price = ensure_finite_decimal(payload.current_price, "current_price", allow_zero=True)
-        checked_fee = ensure_finite_decimal(payload.platform_fee, "platform_fee", allow_zero=True)
-        checked_other = ensure_finite_decimal(payload.other_charges, "other_charges", allow_zero=True)
+        checked_price = ensure_finite_decimal(
+            payload.current_price, "current_price", allow_zero=True, max_value=MAX_INR_AMOUNT
+        )
+        checked_fee = ensure_finite_decimal(
+            payload.platform_fee, "platform_fee", allow_zero=True, max_value=MAX_INR_AMOUNT
+        )
+        checked_other = ensure_finite_decimal(
+            payload.other_charges, "other_charges", allow_zero=True, max_value=MAX_INR_AMOUNT
+        )
         checked_mrp = (
-            ensure_finite_decimal(payload.mrp, "mrp", allow_zero=True) if payload.mrp is not None else None
+            ensure_finite_decimal(payload.mrp, "mrp", allow_zero=True, max_value=MAX_INR_AMOUNT)
+            if payload.mrp is not None
+            else None
         )
         checked_ship = (
-            ensure_finite_decimal(payload.shipping_charge, "shipping_charge", allow_zero=True)
+            ensure_finite_decimal(
+                payload.shipping_charge, "shipping_charge", allow_zero=True, max_value=MAX_INR_AMOUNT
+            )
             if payload.shipping_charge is not None
             else None
         )
-    except (TypeError, ValueError) as exc:
+    except (InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise OfferNormalizationError(str(exc)) from exc
     if payload.stock_quantity is not None and payload.stock_quantity < 0:
         raise OfferNormalizationError("stock_quantity must be >= 0 when provided.")
@@ -399,8 +420,17 @@ async def normalize_and_upsert_offer(
         other_inr = (
             await convert_to_inr(db, checked_other, currency, snapshot=fx_snapshot, now=ref_now)
         ).amount_inr
-    except (FxUnavailableError, TypeError, ValueError) as exc:
+    except (FxUnavailableError, InvalidOperation, Overflow, TypeError, ValueError) as exc:
         raise OfferNormalizationError(str(exc)) from exc
+
+    # Verify combined base_known_cost_inr and comparable_total_inr fit within NUMERIC(12,2) before writing.
+    compute_cost_breakdown(
+        current_price_inr=price_fx.amount_inr,
+        shipping_charge_inr=ship_inr,
+        platform_fee_inr=fee_inr,
+        other_charges_inr=other_inr,
+        tax_status=payload.tax_status,
+    )
 
     # 5. Provider TTL & expiry policy
     live_ttl_minutes = payload.live_ttl_minutes
