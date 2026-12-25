@@ -1,8 +1,10 @@
 # InsightEd — Phase 4C Implementation Plan & Checkpoints
 
-**Document Status**: Planning Only — Awaiting Explicit Approval Before Phase 4C-A  
-**Date**: `2026-12-24`  
-**Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1`)
+**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Formally Closed (`79e12e9`, PASS) · Phase 4C-C Authorized  
+**Date**: `2026-12-25`  
+**Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
+**Current Migration Head**: `20261224_0006` (`58` application tables; `0/11` providers enabled)  
+**Open High Risk**: `R-19` (Redis rate-limiter fail-closed production HA/monitoring — retained **HIGH**)
 
 ---
 
@@ -118,3 +120,29 @@ flowchart LR
 4. **Bearer JWT Alignment**: Confirm all Phase 4C routes continue using `Authorization: Bearer <JWT>` matching live Phase 3/4A/4B backend.
 5. **DPDP Erasure Hook Scope**: Approve the minimal edit to `auth_profiles/service.py:erase_profile_dpdp()` during `4C-E`.
 6. **Stale-FX Threshold**: Confirm `72 hours` as the maximum age of an `fx_rate_snapshots` row before refusing silent INR conversion.
+
+---
+
+## 4. Formal Checkpoint Acceptance Records
+
+### Phase 4C-A — Accepted (`PASS`)
+- **Accepted Commit**: `712da1da1ca23a4da83543f36d365a296197ad05` (superseding `8781c2841e49e0ff771ff84ebe14d8813057c30b`)
+- **Scope**: Migration `20261224_0005` (`56 → 57`) + `20261224_0006` (`57 → 58`, `offer_confirmations`), FX snapshots, Decimal-only offer normalizer, community reports, conflict resolution, expiry sweep, and remediation `C-01`–`C-09`.
+- **Verdict**: Independent read-only audit **PASS**.
+
+### Phase 4C-B — Formally Closed (`PASS`)
+- **Accepted Commit**: `79e12e9c5e06f0a9819e8ea343a34db1d76e83f8` (includes C-14 `d8c4b21`, 4C-B `b243bbd`, CB-01 `fa8070c`, CB-02–CB-09 `79e12e9`)
+- **Independent Audit Verdict**: **PASS**
+- **Resolved Findings**: `C-14` (Decimal magnitude bounds, sub-precision zero-quantizing FX refusal, narrowed duplicate constraint mapping) and `CB-01` through `CB-09` (sub-paisa positive INR validation, tax-excluded fairness, Redis stampede coalescing, `live_ttl_minutes` post-commit cache invalidation, provenance-aware freshness tie-breaking, 2dp pre-comparison discount quantization, anomaly bucket ordering, 4dp `best_value_score` transparency).
+- **Finding Counts**: `0` CRITICAL · `0` HIGH · `0` MEDIUM · `3` non-blocking LOW deferred.
+- **Deferred Non-Blocking LOW Observations** *(no code changes authorized in 4C-C)*:
+  - `CB-10`: `most_reliable` 2nd tie-breaker compares `comparable_total_inr` without checking `tax_status != "excluded"` first.
+  - `CB-11`: `service.py:1383` uses deprecated `status.HTTP_422_UNPROCESSABLE_ENTITY`.
+  - `CB-12`: Corrupt non-JSON Redis value at `cache_key` persists until TTL expiry when waiter uses `nx=True`.
+- **Verification Snapshot**:
+  - Backend tests: **`135 passed`** (1 pre-existing Starlette deprecation warning).
+  - Static checks: **Ruff passed** · **strict mypy passed**.
+  - Database: **`58` application tables**, Alembic revision **`20261224_0006`**.
+  - Providers: **`0/11` enabled** (all remain disabled).
+  - Main branch: untouched at **`50bcea1`**.
+  - Risk status: **`R-19` remains HIGH** (must not be downgraded).
