@@ -7,6 +7,8 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from httpx import AsyncClient
@@ -30,6 +32,7 @@ from app.modules.analytics_explainability.models import AuditLog
 from app.modules.auth_profiles.models import StudentProfile, User
 from app.modules.budget.emi import EMI_DISCLAIMER, EmiValidationError, calculate_emi
 from app.modules.budget.models import Budget
+from app.modules.budget.planner import _select_best_offer, build_semester_shopping_plan
 from app.modules.discovery.models import Product, ProductCategory, ProductVariant
 from app.modules.pricing.models import Offer, Seller
 from app.modules.specifications.models import SourceProvenance
@@ -715,3 +718,448 @@ async def test_shopping_planner_four_buckets_shipping_tax_and_isolation(client: 
             )
             await session.execute(delete(User).where(User.id.in_([uid_a, uid_b, uid_no_sem])))
             await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# 4. Targeted Remediation Regression Tests (CD-01 through CD-04)
+# ---------------------------------------------------------------------------
+
+
+class _PlannerRowTuple(tuple[Any, ...]):
+    course_id: uuid.UUID
+    subject_code: str
+    subject_title: str
+    product_is_active: bool | None
+    product_deleted_at: datetime | None
+
+    def __new__(
+        cls,
+        item: Any,
+        res: Any,
+        *,
+        course_id: uuid.UUID,
+        subject_code: str = "CS301",
+        subject_title: str = "Data Structures",
+        product_is_active: bool | None = True,
+        product_deleted_at: datetime | None = None,
+    ) -> _PlannerRowTuple:
+        obj = super().__new__(cls, (item, res))
+        obj.course_id = course_id
+        obj.subject_code = subject_code
+        obj.subject_title = subject_title
+        obj.product_is_active = product_is_active
+        obj.product_deleted_at = product_deleted_at
+        return obj
+
+
+def _mk_planner_row(
+    *,
+    product_id: uuid.UUID | None,
+    title: str,
+    status: str = "needed",
+    product_is_active: bool | None = True,
+) -> _PlannerRowTuple:
+    item = SimpleNamespace(id=new_uuid7(), status=status)
+    res = SimpleNamespace(
+        id=new_uuid7(),
+        product_id=product_id,
+        title=title,
+        resource_category="tool",
+        requirement_level="mandatory",
+    )
+    return _PlannerRowTuple(
+        item,
+        res,
+        course_id=new_uuid7(),
+        product_is_active=product_is_active,
+    )
+
+
+def _mk_offer_join(
+    price: str,
+    shipping: str | None,
+    *,
+    offer_id: uuid.UUID | None = None,
+    source_type: str = "official_api",
+    tax_status: str = "included",
+    verified_at: datetime,
+    expires_at: datetime,
+    seller_name: str | None = None,
+) -> Any:
+    offer = SimpleNamespace(
+        id=offer_id if offer_id is not None else new_uuid7(),
+        current_price=Decimal(price),
+        shipping_charge=Decimal(shipping) if shipping is not None else None,
+        platform_fee=Decimal("0.00"),
+        other_charges=Decimal("0.00"),
+        tax_status=tax_status,
+        last_verified_at=verified_at,
+        expires_at=expires_at,
+        availability="in_stock",
+        is_active=True,
+        anomaly_flagged=False,
+    )
+    variant = SimpleNamespace(id=new_uuid7())
+    seller = SimpleNamespace(name=seller_name or f"Seller-{source_type}-{price}")
+    prov = SimpleNamespace(source_type=source_type)
+    return (offer, variant, seller, prov, None)
+
+
+@pytest.mark.asyncio
+async def test_cd01_category_allocation_sum_overflow_and_max_cap(client: AsyncClient) -> None:
+    uid, tok, _ = await _mk_user(client, "cd01-user", semester=3)
+    hdr = {"Authorization": f"Bearer {tok}"}
+    try:
+        # Two individually valid allocations whose sum exceeds MAX_INR_AMOUNT -> 422 (never 500)
+        r_overflow = await client.put(
+            "/api/v1/budget/semester/3",
+            headers=hdr,
+            json={
+                "total_cap_inr": "9999999999.99",
+                "category_allocations": {
+                    "a": "9999999999.99",
+                    "b": "9999999999.99",
+                },
+            },
+        )
+        assert r_overflow.status_code == 422, r_overflow.text
+        assert "exceeds total_cap_inr" in r_overflow.json()["detail"]
+
+        # Allocation sum exceeding an ordinary cap -> 422
+        r_over_cap = await client.put(
+            "/api/v1/budget/semester/3",
+            headers=hdr,
+            json={
+                "total_cap_inr": "5000.00",
+                "category_allocations": {"textbooks": "3000.00", "labs": "2000.01"},
+            },
+        )
+        assert r_over_cap.status_code == 422, r_over_cap.text
+
+        async with async_session_factory() as session:
+            cnt_before = int(
+                (
+                    await session.execute(select(func.count(Budget.id)).where(Budget.user_id == uid))
+                ).scalar_one()
+            )
+            assert cnt_before == 0
+
+        # Valid allocations totaling exactly MAX_INR_AMOUNT -> 200 and persisted accurately
+        r_exact_max = await client.put(
+            "/api/v1/budget/semester/3",
+            headers=hdr,
+            json={
+                "total_cap_inr": "9999999999.99",
+                "category_allocations": {
+                    "hardware": "5000000000.00",
+                    "software": "4999999999.99",
+                },
+            },
+        )
+        assert r_exact_max.status_code == 200, r_exact_max.text
+        data = r_exact_max.json()["data"]
+        assert data["total_cap_inr"] == "9999999999.99"
+        assert data["category_allocations"] == {
+            "hardware": "5000000000.00",
+            "software": "4999999999.99",
+        }
+    finally:
+        async with async_session_factory() as session:
+            await session.execute(delete(Budget).where(Budget.user_id == uid))
+            await session.execute(delete(AuditLog).where(AuditLog.actor_user_id == uid))
+            await session.execute(delete(User).where(User.id == uid))
+            await session.commit()
+
+
+def test_cd02_over_budget_minimum_known_spend_and_uncertainty_warnings() -> None:
+    now = datetime.now(UTC)
+    exp = now + timedelta(days=10)
+    p1, p2, p3 = new_uuid7(), new_uuid7(), new_uuid7()
+
+    # 1. Confirmed costs alone exceed budget -> over_budget=True, confirmed warning
+    plan_confirmed_over = build_semester_shopping_plan(
+        semester_number=3,
+        budget_cap_inr=Decimal("5000.00"),
+        checklist_rows=[_mk_planner_row(product_id=p1, title="Laptop Stand")],
+        offers_by_product={p1: [_mk_offer_join("5500.00", "0.00", verified_at=now, expires_at=exp)]},
+        now=now,
+    )
+    assert plan_confirmed_over.over_budget is True
+    assert plan_confirmed_over.total_confirmed_tac_inr == Decimal("5500.00")
+    assert plan_confirmed_over.total_unconfirmed_shipping_base_inr == Decimal("0.00")
+    assert plan_confirmed_over.remaining_budget_inr == Decimal("-500.00")
+    assert any(
+        "Confirmed delivered total exceeds semester budget cap by INR 500.00." in w
+        for w in plan_confirmed_over.warnings
+    )
+
+    # 2. Confirmed (3000) + unconfirmed base (4000) > cap (5000), confirmed <= cap
+    plan_min_over = build_semester_shopping_plan(
+        semester_number=3,
+        budget_cap_inr=Decimal("5000.00"),
+        checklist_rows=[
+            _mk_planner_row(product_id=p1, title="Confirmed 3k"),
+            _mk_planner_row(product_id=p2, title="NoShip 4k"),
+        ],
+        offers_by_product={
+            p1: [_mk_offer_join("3000.00", "0.00", verified_at=now, expires_at=exp)],
+            p2: [_mk_offer_join("4000.00", None, verified_at=now, expires_at=exp)],
+        },
+        now=now,
+    )
+    assert plan_min_over.over_budget is True
+    assert plan_min_over.total_confirmed_tac_inr == Decimal("3000.00")
+    assert plan_min_over.total_unconfirmed_shipping_base_inr == Decimal("4000.00")
+    assert plan_min_over.remaining_budget_inr == Decimal("2000.00")
+    assert any(
+        "INR 7000.00" in w and "INR 2000.00" in w and "final affordability remains uncertain" in w
+        for w in plan_min_over.warnings
+    )
+
+    # 3. Known minimum spend within budget with all items confirmed -> no uncertainty warning
+    plan_clean_under = build_semester_shopping_plan(
+        semester_number=3,
+        budget_cap_inr=Decimal("5000.00"),
+        checklist_rows=[_mk_planner_row(product_id=p1, title="Confirmed 3k")],
+        offers_by_product={p1: [_mk_offer_join("3000.00", "0.00", verified_at=now, expires_at=exp)]},
+        now=now,
+    )
+    assert plan_clean_under.over_budget is False
+    assert plan_clean_under.remaining_budget_inr == Decimal("2000.00")
+    assert plan_clean_under.warnings == []
+
+    # 4. Known minimum spend within budget, but unknown items remain -> explicit uncertainty warning
+    plan_uncertain_under = build_semester_shopping_plan(
+        semester_number=3,
+        budget_cap_inr=Decimal("10000.00"),
+        checklist_rows=[
+            _mk_planner_row(product_id=p1, title="Confirmed 3k"),
+            _mk_planner_row(product_id=p2, title="NoShip 2k"),
+            _mk_planner_row(product_id=p3, title="Unpriced Item"),
+            _mk_planner_row(product_id=None, title="Unlinked Manual"),
+        ],
+        offers_by_product={
+            p1: [_mk_offer_join("3000.00", "0.00", verified_at=now, expires_at=exp)],
+            p2: [_mk_offer_join("2000.00", None, verified_at=now, expires_at=exp)],
+        },
+        now=now,
+    )
+    assert plan_uncertain_under.over_budget is False
+    assert plan_uncertain_under.total_confirmed_tac_inr == Decimal("3000.00")
+    assert plan_uncertain_under.total_unconfirmed_shipping_base_inr == Decimal("2000.00")
+    assert any(
+        "final affordability cannot be confirmed" in w for w in plan_uncertain_under.warnings
+    )
+
+
+def test_cd03_official_over_community_precedence_and_tie_breaking() -> None:
+    now = datetime.now(UTC)
+    exp = now + timedelta(days=10)
+
+    # 1. Official with unknown shipping beats community with known shipping (higher OR lower price)
+    official_ns = _mk_offer_join(
+        "500.00", None, source_type="official_api", verified_at=now, expires_at=exp, seller_name="OffNS"
+    )
+    comm_high = _mk_offer_join(
+        "99999.00",
+        "0.00",
+        source_type="community_verified",
+        verified_at=now,
+        expires_at=exp,
+        seller_name="CommHigh",
+    )
+    comm_low = _mk_offer_join(
+        "100.00",
+        "0.00",
+        source_type="community_verified",
+        verified_at=now,
+        expires_at=exp,
+        seller_name="CommLow",
+    )
+    picked_1a = _select_best_offer([comm_high, official_ns], include_stale=False, ref_now=now)
+    assert picked_1a is not None and picked_1a.seller_name == "OffNS" and picked_1a.is_community is False
+    picked_1b = _select_best_offer([comm_low, official_ns], include_stale=False, ref_now=now)
+    assert picked_1b is not None and picked_1b.seller_name == "OffNS" and picked_1b.is_community is False
+
+    # 2. Official with confirmed shipping beats cheaper community offer
+    off_conf = _mk_offer_join(
+        "1200.00", "0.00", source_type="official_api", verified_at=now, expires_at=exp, seller_name="OffConf"
+    )
+    comm_cheap = _mk_offer_join(
+        "800.00",
+        "0.00",
+        source_type="community_verified",
+        verified_at=now,
+        expires_at=exp,
+        seller_name="CommCheap",
+    )
+    picked_2 = _select_best_offer([comm_cheap, off_conf], include_stale=False, ref_now=now)
+    assert picked_2 is not None and picked_2.seller_name == "OffConf"
+
+    # 3. Multiple official offers: tier 0 (confirmed) < tier 1 (no-ship) < tier 2 (tax-excluded), price asc
+    off_conf_hi = _mk_offer_join(
+        "1500.00", "0.00", source_type="official_api", verified_at=now, expires_at=exp, seller_name="OffHi"
+    )
+    off_tax_ex = _mk_offer_join(
+        "300.00",
+        "0.00",
+        source_type="official_api",
+        tax_status="excluded",
+        verified_at=now,
+        expires_at=exp,
+        seller_name="OffTaxEx",
+    )
+    picked_3a = _select_best_offer(
+        [off_tax_ex, official_ns, off_conf_hi, off_conf], include_stale=False, ref_now=now
+    )
+    assert picked_3a is not None and picked_3a.seller_name == "OffConf"
+    picked_3b = _select_best_offer([off_tax_ex, official_ns], include_stale=False, ref_now=now)
+    assert picked_3b is not None and picked_3b.seller_name == "OffNS"
+
+    # 4. Community-only offers still work and surface the community_verified warning
+    pid = new_uuid7()
+    plan_comm = build_semester_shopping_plan(
+        semester_number=3,
+        budget_cap_inr=Decimal("2000.00"),
+        checklist_rows=[_mk_planner_row(product_id=pid, title="Comm Only Item")],
+        offers_by_product={pid: [comm_cheap]},
+        now=now,
+    )
+    assert len(plan_comm.items_priced) == 1
+    assert plan_comm.items_priced[0].seller_name == "CommCheap"
+    assert any("community_verified" in w for w in plan_comm.warnings)
+
+    # 5. Equal-price deterministic tie-breaking: freshness tier -> timestamp -> UUID string
+    id_small = uuid.UUID("00000000-0000-7000-8000-000000000001")
+    id_large = uuid.UUID("00000000-0000-7000-8000-000000000002")
+    o_recent_24h = _mk_offer_join(
+        "1000.00",
+        "0.00",
+        verified_at=now - timedelta(hours=2),
+        expires_at=exp,
+        seller_name="Recent24h",
+    )
+    o_live_older = _mk_offer_join(
+        "1000.00",
+        "0.00",
+        verified_at=now - timedelta(minutes=10),
+        expires_at=exp,
+        seller_name="LiveOlder",
+    )
+    o_live_newer_big = _mk_offer_join(
+        "1000.00",
+        "0.00",
+        offer_id=id_large,
+        verified_at=now - timedelta(minutes=2),
+        expires_at=exp,
+        seller_name="LiveNewerBigId",
+    )
+    o_live_newer_small = _mk_offer_join(
+        "1000.00",
+        "0.00",
+        offer_id=id_small,
+        verified_at=now - timedelta(minutes=2),
+        expires_at=exp,
+        seller_name="LiveNewerSmallId",
+    )
+    picked_tier = _select_best_offer([o_recent_24h, o_live_older], include_stale=False, ref_now=now)
+    assert picked_tier is not None and picked_tier.seller_name == "LiveOlder"
+    picked_ts = _select_best_offer(
+        [o_live_older, o_live_newer_big], include_stale=False, ref_now=now
+    )
+    assert picked_ts is not None and picked_ts.seller_name == "LiveNewerBigId"
+    picked_uuid = _select_best_offer(
+        [o_live_newer_big, o_live_newer_small], include_stale=False, ref_now=now
+    )
+    assert picked_uuid is not None and picked_uuid.seller_name == "LiveNewerSmallId"
+
+
+@pytest.mark.asyncio
+async def test_cd04_emi_raw_bounds_sub_precision_rate_and_negative_zero(
+    client: AsyncClient,
+) -> None:
+    # A. Raw pre-quantization bounds rejected (unit + HTTP)
+    invalid_unit_cases: list[dict[str, Any]] = [
+        {"item_price_inr": Decimal("99.995"), "tenure_months": 6},
+        {"item_price_inr": Decimal("1000000.004"), "tenure_months": 6},
+        {"item_price_inr": Decimal("1e1000"), "tenure_months": 6},
+        {"item_price_inr": Decimal("100000.00"), "processing_fee_inr": Decimal("50000.004"), "tenure_months": 6},
+        {"item_price_inr": Decimal("10000.00"), "annual_rate_pct": Decimal("48.004"), "tenure_months": 6},
+        {"item_price_inr": Decimal("10000.00"), "fee_gst_pct": Decimal("28.004"), "tenure_months": 6},
+        # B. Positive sub-0.01% rates rejected rather than silently downgrading to zero_interest
+        {"item_price_inr": Decimal("10000.00"), "annual_rate_pct": Decimal("0.004"), "tenure_months": 12},
+        {"item_price_inr": Decimal("10000.00"), "annual_rate_pct": Decimal("0.0001"), "tenure_months": 12},
+        {"item_price_inr": Decimal("10000.00"), "annual_rate_pct": Decimal("1e-1000"), "tenure_months": 12},
+    ]
+    for kwargs in invalid_unit_cases:
+        with pytest.raises(EmiValidationError):
+            calculate_emi(**kwargs)
+
+    # 0.005 rounds to 0.01% and stays in standard_reducing_balance mode
+    r_half_bp = calculate_emi(
+        item_price_inr=Decimal("10000.00"),
+        annual_rate_pct=Decimal("0.005"),
+        tenure_months=12,
+    )
+    assert r_half_bp.emi_mode == "standard_reducing_balance"
+    assert r_half_bp.annual_rate_pct == Decimal("0.01")
+
+    # C. Negative zero normalized to unsigned positive Decimal("0.00")
+    r_neg0 = calculate_emi(
+        item_price_inr=Decimal("10000.00"),
+        down_payment_inr=Decimal("-0.00"),
+        annual_rate_pct=Decimal("-0.00"),
+        tenure_months=6,
+        processing_fee_inr=Decimal("-0.00"),
+        fee_gst_pct=Decimal("-0.00"),
+    )
+    assert r_neg0.emi_mode == "zero_interest"
+    for zero_val in (
+        r_neg0.down_payment_inr,
+        r_neg0.annual_rate_pct,
+        r_neg0.processing_fee_inr,
+        r_neg0.fee_gst_pct,
+        r_neg0.fee_gst_inr,
+        r_neg0.total_fees_with_gst_inr,
+        r_neg0.total_interest_inr,
+        r_neg0.effective_cost_vs_cash_inr,
+        r_neg0.effective_annualized_cost_pct,
+        r_neg0.schedule_preview[-1].closing_balance_inr,
+    ):
+        assert zero_val == Decimal("0.00")
+        assert not zero_val.is_signed()
+
+    # HTTP checks for raw bounds, sub-precision rates, and -0.00 JSON serialization
+    invalid_http_params: list[dict[str, Any]] = [
+        {"item_price_inr": "99.995", "tenure_months": 6},
+        {"item_price_inr": "1000000.004", "tenure_months": 6},
+        {"item_price_inr": "1e1000", "tenure_months": 6},
+        {"item_price_inr": "100000.00", "processing_fee_inr": "50000.004", "tenure_months": 6},
+        {"item_price_inr": "10000.00", "annual_rate_pct": "48.004", "tenure_months": 6},
+        {"item_price_inr": "10000.00", "fee_gst_pct": "28.004", "tenure_months": 6},
+        {"item_price_inr": "10000.00", "annual_rate_pct": "0.004", "tenure_months": 12},
+        {"item_price_inr": "10000.00", "annual_rate_pct": "0.0001", "tenure_months": 12},
+        {"item_price_inr": "10000.00", "annual_rate_pct": "1e-1000", "tenure_months": 12},
+    ]
+    for params in invalid_http_params:
+        resp = await client.get("/api/v1/budget/emi-calculate", params=params)
+        assert resp.status_code == 422, f"{params} -> {resp.status_code}: {resp.text}"
+
+    r_http_neg0 = await client.get(
+        "/api/v1/budget/emi-calculate",
+        params={
+            "item_price_inr": "10000.00",
+            "down_payment_inr": "-0.00",
+            "annual_rate_pct": "-0.00",
+            "tenure_months": 6,
+            "processing_fee_inr": "-0.00",
+            "fee_gst_pct": "-0.00",
+        },
+    )
+    assert r_http_neg0.status_code == 200, r_http_neg0.text
+    assert '"-0.00"' not in r_http_neg0.text
+    body = r_http_neg0.json()["data"]
+    assert body["down_payment_inr"] == "0.00"
+    assert body["annual_rate_pct"] == "0.00"
+    assert body["processing_fee_inr"] == "0.00"
+    assert body["fee_gst_pct"] == "0.00"
