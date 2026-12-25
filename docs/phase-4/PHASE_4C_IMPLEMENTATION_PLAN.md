@@ -1,6 +1,6 @@
 # InsightEd — Phase 4C Implementation Plan & Checkpoints
 
-**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Authorized  
+**Document Status**: Phase 4C-A Accepted (`712da1d`, PASS) · Phase 4C-B Accepted (`79e12e9`, PASS) · Phase 4C-C Accepted (`db123e5`, PASS) · Phase 4C-D Accepted (`393d4d2`, PASS) · Phase 4C-E Authorized  
 **Date**: `2026-12-25`  
 **Starting Baseline**: `feat/phase-4-discovery-pricing` @ `d9e4e81` (`main` @ `50bcea1f9835241dc68892ef28e39f25b1f2af65`)  
 **Current Migration Head**: `20261224_0006` (`58` application tables; `0/11` providers enabled)  
@@ -165,3 +165,18 @@ flowchart LR
   - Providers: **`0/11` enabled** (all remain disabled).
   - Main branch: untouched at **`50bcea1`** (no merge performed).
   - Risk status: **`R-19` remains HIGH** and is a production-readiness prerequisite.
+
+### Phase 4C-D — Accepted (`PASS`)
+- **Formal Verdict**: **PHASE 4C-D: ACCEPTED**
+- **Accepted HEAD**: `393d4d2758cb0d48bcba931de2ffc5ca72074155` (remediation commits `b6fc9dd`, `393d4d2`; initial implementation `608239f`, `9950252`)
+- **Independent Audit Verdict**: **PASS**
+- **Resolved Findings**: `CD-01` through `CD-04` independently verified **RESOLVED** (`category_allocations` sum overflow HTTP `422`, `over_budget` minimum-known-spend + uncertainty warnings, official-over-community offer precedence, EMI raw pre-quantization bounds + sub-0.01% positive rate rejection + `-0.00` normalization).
+- **Finding Counts**: `0` new CRITICAL · `0` new HIGH · `0` new MEDIUM · `0` new LOW.
+- **Retained Deferred Non-Blocking LOW Observations**: `CD-05` (`shopping-plan` `400` vs `422`, authenticated `Cache-Control` headers, minor API-contract doc sync, DPDP test `actor_user_id=None` audit row cleanup), plus prior `CB-10`–`CB-12` and `CC-08`–`CC-09`.
+- **Verification Snapshot**:
+  - Backend tests: **`165 passed`** (1 pre-existing deferred `CB-11` Starlette deprecation warning).
+  - Static checks: **Ruff passed** · **strict mypy passed** (`135` source files).
+  - EMI numerical & boundary verification: **passed** (exact principal reconciliation & `0.00` closing balance).
+  - Database & infrastructure invariants: **`58` application tables**, Alembic revision **`20261224_0006`**, all `6` Docker services running/healthy, **`0/11` providers enabled**, clean working tree.
+  - Main branch: untouched at **`50bcea1`** (no merge performed).
+  - Risk status: **`R-19` remains HIGH** production-readiness risk.
