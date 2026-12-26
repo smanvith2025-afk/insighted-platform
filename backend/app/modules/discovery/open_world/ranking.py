@@ -1089,11 +1089,40 @@ def score_and_annotate_card(
         and b_stat == "substantially_over_budget"
         and match_score >= _EXCEPTIONAL_FIT_FOR_SUBSTANTIAL_OVER
     )
+    # Workload-suitability mismatch guards (brand-neutral, pure hardware suitability):
+    # - If user explicitly requested a GPU-intensive workload (gaming / ML / CAD), an integrated-only
+    #   GPU (<45) should not rank in Tier 0 ahead of discrete-GPU laptops.
+    # - If user explicitly requested lightweight, a verified heavy chassis (>2.3 kg) should sit
+    #   in Tier 2 behind verified lighter options (without hiding it completely).
+    workload_gpu_mismatch = (
+        wants_dgpu
+        and dims["gpu_compute"] is not None
+        and dims["gpu_compute"] < 45.0
+    )
+    if workload_gpu_mismatch:
+        tradeoffs.append(
+            "Integrated graphics only — limited suitability for requested GPU-intensive workload"
+        )
+    heavy_for_lightweight = (
+        wants_light
+        and hw["weight_kg"] is not None
+        and hw["weight_kg"] > 2.3
+    )
+    if heavy_for_lightweight:
+        tradeoffs.append(
+            f"Heavy chassis ({hw['weight_kg']:.2f} kg) relative to lightweight preference"
+        )
+
     if hc_status == "failed" and not strong_slight_over and not exceptional_sub_over:
         rank_tier = 4
     elif strong_slight_over or exceptional_sub_over:
         rank_tier = 3
-    elif unverified_spec_constraint or likely_over_budget:
+    elif (
+        unverified_spec_constraint
+        or likely_over_budget
+        or workload_gpu_mismatch
+        or heavy_for_lightweight
+    ):
         rank_tier = 2
     elif all_w > 0 and known_weight_coverage < 0.60:
         rank_tier = 1

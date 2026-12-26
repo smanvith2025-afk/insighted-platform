@@ -637,7 +637,7 @@ async def run_discovery_search(
     now = datetime.now(UTC)
 
     # Always-on cache key (v6 — Notebookcheck intl reference pricing + budget intelligence)
-    cache_key = f"cache:owd:query:v7:{intent.query_hash}"
+    cache_key = f"cache:owd:query:v8:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:

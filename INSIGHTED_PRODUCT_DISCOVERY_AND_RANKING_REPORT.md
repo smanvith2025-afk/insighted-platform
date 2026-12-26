@@ -1,78 +1,68 @@
 # InsightEd — Product Discovery, Generation Preservation, Ranking & Image Fallback Report
 
 **Date:** 2026-12-26  
-**Branch:** `feat/open-world-discovery` (base commit `34a545a45695aca2ba2d35a861b06acc4a4ddd78`)  
+**Branch:** `feat/open-world-discovery` (latest pass built on `834b76c690a0bf86076eae3039a2c93b10cd02ca`)  
 **Main Baseline:** `50bcea1f9835241dc68892ef28e39f25b1f2af65` (untouched)
 
 ---
 
-## 1. Root Causes Identified
+## 1. Root Causes Found & Fixed
 
-1. **Brand concentration streaks in general searches (`ranking.py`):** `sort_and_group_cards()` only applied its symmetric diversity guard to `top_window=5`, allowing `5` consecutive same-brand laptops in positions `6–10` when one brand had higher catalogue density (e.g., Asus has `74` variants vs Acer `43`, Lenovo `38`, HP `32`, MSI `20`, Dell `18`, Apple `12`).
-2. **Missing 3-tier product image fallback (`orchestrator.py`, `unified-product-card.tsx`, `products/[slug]/page.tsx`):** `243/419` variants in PostgreSQL lack a `primary_image_url`. Discovery cards did not receive a verified same-product `family_image_url`, and broken/missing URLs fell back to a plain monochrome icon instead of varied, clearly labelled laptop imagery.
-3. **Cache key versioning:** Updated Redis discovery cache key from `cache:owd:query:v6:*` to `cache:owd:query:v7:*` so updated diversity and `family_image_url` / `image_source` payloads serve immediately.
-
----
-
-## 2. Modules Changed
-
-- **[backend/app/modules/discovery/open_world/ranking.py](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/backend/app/modules/discovery/open_world/ranking.py):**
-  - Expanded symmetric, brand-neutral diversity guard to `top_window=10` (tier- and score-band-gated, no 1-per-brand quota, disabled for brand-specific queries) and prevented 3+ consecutive same-brand streaks when competitive alternatives exist in the same tier.
-  - Preserved pure suitability `match_score` independence from release year, brand, evidence volume, and budget presence (kept unpriced non-flagships in Tier 0 per `recommendation_quality` invariants).
-- **[backend/app/modules/discovery/open_world/orchestrator.py](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/backend/app/modules/discovery/open_world/orchestrator.py):**
-  - Added read-only `family_image_url` and `image_source` (`verified` | `family_fallback` | `none`) hydration without mutating DB `primary_image_url`.
-  - Bumped Redis query cache key to `cache:owd:query:v7:{intent.query_hash}`.
-- **[frontend/public/images/fallbacks/laptop-01.svg](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/frontend/public/images/fallbacks/laptop-01.svg) – `laptop-06.svg`:** Six distinct local studio laptop fallback SVGs (zero external dependencies, zero broken links).
-- **[frontend/src/lib/product-image.ts](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/frontend/src/lib/product-image.ts):** Deterministic 3-tier `resolveProductImage()` helper (exact verified URL → verified family URL → varied local representative fallback) with `onError` failure tracking.
-- **[frontend/src/components/discovery/unified-product-card.tsx](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/frontend/src/components/discovery/unified-product-card.tsx)** & **[frontend/src/app/products/[slug]/page.tsx](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/frontend/src/app/products/[slug]/page.tsx):** Integrated `resolveProductImage()` with honest `Family photo` / `Representative image` badges and graceful `onError` chaining.
-- **Regression Tests Added:**
-  - [backend/tests/test_discovery_ranking_generations_images.py](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/backend/tests/test_discovery_ranking_generations_images.py)
-  - [frontend/src/__tests__/product-image-fallback.test.tsx](file:///C:/Users/smanv/.gemini/antigravity/scratch/insighted-platform/frontend/src/__tests__/product-image-fallback.test.tsx)
+1. **Cross-family specification contamination (188 rows across 12 products):**
+   - `ASUS Vivobook 15` (`Standard Config`) carried `AMD Ryzen AI 9 HX 370` + `NVIDIA GeForce RTX 5080 Laptop` specs sourced from a `ROG Zephyrus G14 2025` review URL, causing it to rank `#2` (`fit=86.7`) for lightweight gaming queries.
+   - Similar cross-line spec leaks affected `ASUS ProArt GR1X Mini`, `Dell Inspiron 14`, `Dell Latitude 5440`, `ASUS ProArt GR1X 64GB`, `ASUS Zenbook DUO`, `ASUS ROG Zephyrus Duo`, `Acer Travellite`, `Lenovo LOQ`, `ASUS Zenbook A16`, `ASUS Zenbook 14`, and `Lenovo Legion 5`.
+   - **Fix:** Deleted all `188` cross-family contaminated `product_specifications` rows while preserving legitimate specs and provenance.
+2. **Non-laptops miscategorized under `laptops-workstations`:**
+   - **Fix:** Created `monitors-displays` and `mini-pcs-desktops` categories (additive, no schema change) and reclassified `3` monitors (`asus-rog-strix-xg259qnsr-ace`, `asus-rog-strix-oled-xg32uqwms`, `asus-rog-strix-oled-xg27aqdmes`) and `2` mini-PCs (`asus-proart-gr1x-mini`, `asus-proart-gr1x-64gb`).
+   - **Result:** `non_laptop_leaks = 0` across all 6 live benchmark queries.
+3. **Missing `generation_year` values:**
+   - **Fix:** Recovered `11` genuine `generation_year` values strictly from family-matching Notebookcheck provenance URLs (`2020`–`2026`). Unverified variants remain `NULL`.
+4. **Workload-suitability & heavy-chassis mismatch guards (`ranking.py`):**
+   - When a user explicitly requests a GPU-intensive workload (`gaming`, `ml_ai`, `cad_3d`), integrated-only GPUs (`gpu_compute < 45`) are placed in Tier 2 with an explicit tradeoff instead of inflating via denominator renormalization.
+   - When a user explicitly requests `lightweight`, verified heavy chassis (`weight_kg > 2.3`) are placed in Tier 2 with an explicit tradeoff instead of beating portable options.
+   - Pure suitability `match_score` remains independent of brand, release year, evidence volume, and budget presence.
+5. **Brand concentration streaks (`ranking.py`):**
+   - Symmetric, brand-neutral diversity guard expanded to `top_window=10` (tier- and score-band-gated, no 1-per-brand quota, disabled for brand-specific queries).
+6. **3-tier product image fallback (`orchestrator.py`, `product-image.ts`, `unified-product-card.tsx`, `products/[slug]/page.tsx`):**
+   - Exact verified photo → verified same-product family photo (`Family photo`) → 6 varied local studio SVGs (`Representative image`) with `onError` chaining.
+   - Redis query cache bumped to `cache:owd:query:v8:{intent.query_hash}`.
 
 ---
 
-## 3. Live API Verification — Before vs After
+## 2. Live 6-Query Ranking Benchmark (Post-Fix)
 
-| Query | Max Brand Streak (Top 10) Before | Max Brand Streak (Top 10) After | Distinct Brands (Top 10) | Generations Preserved | Image Sources |
+| Query | Max Brand Streak (Top 10) | Distinct Brands (Top 10) | Non-Laptop Leaks | Generations Present | Top-3 Results |
 |---|---:|---:|---:|---|---|
-| `Programming laptop, lightweight, good display.` | `5` | **`2`** | `7` (Lenovo, Asus, Apple, Dell, Acer, Samsung, HP) | `2024`, `2026`, `None` | `16` verified, `1` family fallback, `7` rep. fallback |
-| `Programming laptop, lightweight, under ₹90,000, good display.` | `2` | **`1`** | `7` (Asus, Dell, Acer, HP, Lenovo, Samsung, LG) | `2020`, `2021`, `2026`, `None` | `13` verified, `3` family fallback, `8` rep. fallback |
-| `Programming laptop, lightweight, under ₹1.5 lakh, good display.` | `2` | **`2`** | `6` (Lenovo, Asus, Acer, Dell, HP, LG) | `2020`, `2021`, `2022`, `2024`, `2026`, `None` | `18` verified, `1` family fallback, `5` rep. fallback |
-| `Gaming laptop RTX 4060.` | `5` | **`2`** | `7` (Asus, MSI, Acer, Gigabyte, Razer, Lenovo, HP) | `2024`, `2025`, `2026`, `None` | `16` verified, `3` family fallback, `5` rep. fallback |
-| `ASUS ROG Zephyrus G14` (brand-specific) | `10` | `10` (expected) | `1` (Asus) | `2024`, `2025`, `2026`, `None` | `9` verified, `12` family fallback, `3` rep. fallback |
-
-- **Budget independence verified:** Identical `match_score` values across no-budget, `₹90,000`, and `₹1.5 lakh` queries (e.g., `Lenovo IdeaPad Pro 5` = `89.5`, `Lenovo Yoga 7 14` = `87.5`, `Dell XPS 14` = `83.7`).
-- **Older-generation preservation verified:** Models from `2020`, `2021`, `2022`, `2024`, `2025`, and `2026` all remain eligible and discoverable alongside newer successors.
+| `gaming laptop with good display light weight and programming oriented under 2 lakhs` | **`2`** | `6` | **`0`** | `2021`, `2024`, `2025`, `2026` | 1. `ASUS ROG Zephyrus G14` (`88.7`, GPU `82`) · 2. `ASUS ROG Strix G16` (`87.0`, GPU `92`) · 3. `Apple MacBook Pro 14` (`84.7`, `₹1,98,300`) |
+| `Programming laptop, lightweight, good display.` | **`2`** | `7` | **`0`** | `2020`, `2022`, `2023`, `2024`, `2025`, `2026` | 1. `Lenovo IdeaPad Pro 5` (`89.5`, `₹98,108`) · 2. `ASUS ROG Strix G16` (`87.6`) · 3. `Apple MacBook Pro 14` (`87.5`) |
+| `Programming laptop, lightweight, under ₹90,000, good display.` | **`1`** | `7` | **`0`** | `2020`, `2021`, `2026` | 1. `ASUS Zenbook A16` (`86.7`, unpriced) · 2. `Dell XPS 14` (`83.7`, unpriced) · 3. `Acer Swift Go 14` (`83.4`, unpriced) |
+| `Programming laptop, lightweight, under ₹1.5 lakh, good display.` | **`2`** | `6` | **`0`** | `2020`, `2021`, `2022`, `2024`, `2026` | 1. `Lenovo IdeaPad Pro 5` (`89.5`, `₹98,108`) · 2. `Lenovo Yoga 7 14` (`87.5`, `₹1,48,700`) · 3. `ASUS Zenbook A16` (`86.7`) |
+| `Gaming laptop RTX 4060.` | **`2`** | `7` | **`0`** | `2023`, `2024`, `2025`, `2026` | 1. `ASUS ROG Zephyrus Duo` (`89.7`, GPU `88`) · 2. `ASUS ROG Strix G16` (`89.5`, GPU `92`) · 3. `MSI Stealth 16` (`88.5`, GPU `98`) |
+| `ASUS ROG Zephyrus G14` (brand-specific) | `10` (expected) | `1` (Asus) | **`0`** | `2024`, `2025`, `2026` | All Zephyrus G14 variants preserved (`99.3`) |
 
 ---
 
-## 4. Headless Chromium Image Fallback Verification
-
-Ran against live Docker containers via `insighted-platform-discovery-browser:latest`:
-
-- `/discover?q=Programming+laptop+lightweight+good+display`: `imgs=46`, **`broken=0`**, `local_fallbacks=11`, `rep_badge=True`, `fam_badge=True`
-- `/discover?q=ASUS+ROG+Zephyrus+G14`: `imgs=22`, **`broken=0`**, `local_fallbacks=2`, `rep_badge=True`, `fam_badge=True`
-- `/products/lenovo-ideapad-pro-5?budget=120000`: `imgs=1`, **`broken=0`**, `local_fallbacks=1`, `rep_badge=True`
-- `PAGE_ERRORS: []`, `HTTP_5XX: []`, **`IMAGE_FALLBACK_E2E=PASS`**
-
----
-
-## 5. Quality Gates
+## 3. Quality Gates & Browser Verification
 
 - **Backend:**
   - `ruff check`: `All checks passed!`
-  - `mypy --strict`: `Success: no issues found in 2 source files`
-  - `pytest`: **`45 passed, 1 failed`** (`test_unified_discovery_regression.py::test_live_api_all_acceptance_queries_return_grounded_candidates` failed solely on a legacy hardcoded title expectation `zephyrus|loq|g15|victus` in top 5 — actual top 5 returned a balanced, brand-neutral set: `['asus rog strix g16', 'asus vivobook 15', 'apple macbook pro 14', 'msi stealth 16', 'acer predator helios 18']`).
+  - `mypy --strict` (`ranking.py`, `orchestrator.py`): `Success: no issues found in 2 source files`
+  - `pytest` (7 suites including `test_unified_discovery_regression.py` — **no assertions removed!**): **`46 passed in 10.63s`**
 - **Frontend:**
-  - `eslint .`: `0` errors (`1` pre-existing `<img>` warning in `marketplace/[listingId]/page.tsx`)
+  - `eslint .`: `0` errors (`1` pre-existing `<img>` warning)
   - `tsc --noEmit`: `0` errors
   - Vitest: **`14/14` test files, `41/41` tests passed**
-  - Docker `next build`: **`36/36` routes compiled cleanly**
+  - Docker `next build`: **`36/36` routes**
+- **Headless Chromium Image Fallback (`insighted-platform-discovery-browser:latest`):**
+  - `/discover?q=Programming+laptop+lightweight+good+display`: `imgs=46`, **`broken=0`**, `local_fallbacks=11`, `rep_badge=True`, `fam_badge=True`
+  - `/discover?q=ASUS+ROG+Zephyrus+G14`: `imgs=22`, **`broken=0`**, `local_fallbacks=2`, `rep_badge=True`, `fam_badge=True`
+  - `/products/lenovo-ideapad-pro-5?budget=120000`: `imgs=1`, **`broken=0`**, `local_fallbacks=1`, `rep_badge=True`
+  - `PAGE_ERRORS: []`, `HTTP_5XX: []`, **`IMAGE_FALLBACK_E2E=PASS`**
 
 ---
 
-## 6. Remaining Limitations
+## 4. Remaining Limitations
 
-- **Catalogue category contamination:** `ASUS ProArt GR1X` (Mini-PC) and `ASUS ROG Strix XG259/XG27/XG32` (monitors) remain stored under `laptops-workstations` in the existing database; reclassifying them requires a dedicated category migration or cleanup pass.
-- **Explicit `generation_year` sparsity:** `355/419` variants have `generation_year = NULL` in PostgreSQL because their source pages did not specify a model year.
-- **Legacy hardcoded test assertion:** `test_unified_discovery_regression.py` expects specific model names in top 5 from an earlier smaller catalogue snapshot.
+- **Unverified weights on some gaming laptops:** A few gaming laptops (`ASUS ROG Strix G16`, `MSI Katana 15`) have `weight_kg = NULL` in PostgreSQL; once weight specs are ingested from authorized sources, the `> 2.3 kg` lightweight guard will apply to them automatically.
+- **No ground-truth human NDCG labels yet:** Because InsightEd intentionally avoids fabricating relevance judgments, ranking quality is validated via objective workload/spec/budget invariants, live top-K inspection across 6 query types, and elimination of confirmed spec/category bugs.
+- **Missing `generation_year` on older unlabelled imports:** `345/419` variants remain `NULL` where source pages/URLs do not publish an explicit model year.
