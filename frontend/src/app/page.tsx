@@ -52,7 +52,7 @@ export default function HomePage() {
     <main id="main-content" className="mx-auto max-w-6xl space-y-16 overflow-x-clip px-5 pt-7 pb-20 sm:pt-9">
       {/* Opening Studio Hero */}
       <section className="space-y-6 text-center">
-        <FadeIn ready={revealReady} delay={0.02} y={12} duration={0.48} className="mx-auto max-w-3xl space-y-3">
+        <FadeIn ready={revealReady} delay={0.02} y={12} duration={0.62} className="mx-auto max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium tracking-wide text-[var(--text-secondary)]">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
             Evidence-Backed Product Intelligence
@@ -69,7 +69,7 @@ export default function HomePage() {
         <HeroLaptopStage ready={revealReady} />
 
         {/* Command-Style Natural-Language Search */}
-        <FadeIn ready={revealReady} delay={0.2} y={12} duration={0.48} className="mx-auto max-w-3xl space-y-3.5">
+        <FadeIn ready={revealReady} delay={0.22} y={12} duration={0.62} className="mx-auto max-w-3xl space-y-3.5">
           <form
             onSubmit={(e) => {
               e.preventDefault();

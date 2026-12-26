@@ -12,14 +12,24 @@ import React, {
 import { usePathname } from "next/navigation";
 import { motion } from "framer-motion";
 import { BrandLogo } from "@/components/brand-logo";
-import { EASE_APPLE, EASE_CINEMATIC } from "@/components/motion/motion-primitives";
+import { SnitchWings, type WingStage } from "@/components/intro/snitch-wings";
+import { EASE_APPLE } from "@/components/motion/motion-primitives";
 
 export type IntroPhase = "idle" | "intro" | "traveling" | "done";
 
 export const INTRO_STORAGE_KEY = "insighted_intro_seen";
 
-// Module-level guard prevents replaying on internal client-side navigation
-// even in environments where sessionStorage is unavailable.
+// Slow, silky ease-in-out with a long natural deceleration tail for the 1.65s navbar journey
+const EASE_JOURNEY = [0.24, 0.06, 0.16, 1] as const;
+
+// Choreography milestones (approx 4.45s complete opening experience)
+const T_WINGS_UNFOLD_MS = 1200; // 0–720ms appearance + 720–1200ms calm central hold
+const T_WINGS_FLUTTER_MS = 2060; // 1200–2060ms unfold -> gentle 2-beat mechanical flutter
+const T_JOURNEY_START_MS = 2480; // Logo begins slow graceful glide toward navbar
+const T_WINGS_RETRACT_MS = 2820; // Brief winged glide, then wings fold inward behind emblem
+const T_REVEAL_READY_MS = 3440; // Homepage hero & navbar chrome begin emerging smoothly
+const T_FAILSAFE_MS = 5400; // Safety ceiling (settles normally at ~4130ms logo + ~4480ms hero)
+
 let hasEnteredAppInMemory = false;
 
 /** Test helper to reset the in-memory session guard between isolated unit tests. */
@@ -39,10 +49,12 @@ interface FlipGeometry {
   startX: number;
   startY: number;
   startScale: number;
+  isCompact: boolean;
 }
 
 interface IntroContextValue {
   phase: IntroPhase;
+  wingStage: WingStage;
   isLogoTraveling: boolean;
   revealReady: boolean;
   registerLogoAnchor: (el: HTMLElement | null) => void;
@@ -50,6 +62,7 @@ interface IntroContextValue {
 
 const IntroContext = createContext<IntroContextValue>({
   phase: "done",
+  wingStage: "hidden",
   isLogoTraveling: false,
   revealReady: true,
   registerLogoAnchor: () => {},
@@ -98,7 +111,9 @@ function computeFlipGeometry(el: HTMLElement): FlipGeometry | null {
   }
   const viewportW = window.innerWidth;
   const viewportH = window.innerHeight;
-  const startScale = viewportW < 640 ? 1.85 : 2.25;
+  const isCompact = viewportW < 640;
+  // Sized so total unfolded wingspan fits comfortably with >=20px side margins on 390px mobile
+  const startScale = isCompact ? 1.62 : viewportW < 960 ? 1.95 : 2.25;
   const startX = viewportW / 2 - (rect.left + rect.width / 2);
   const startY = viewportH / 2 - (rect.top + rect.height / 2);
   return {
@@ -111,6 +126,7 @@ function computeFlipGeometry(el: HTMLElement): FlipGeometry | null {
     startX,
     startY,
     startScale,
+    isCompact,
   };
 }
 
@@ -122,6 +138,7 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
   const phaseRef = useRef<IntroPhase>("done");
 
   const [phase, setPhase] = useState<IntroPhase>("done");
+  const [wingStage, setWingStage] = useState<WingStage>("hidden");
   const [revealReady, setRevealReady] = useState(true);
   const [geometry, setGeometry] = useState<FlipGeometry | null>(null);
 
@@ -138,6 +155,7 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
     clearTimers();
     phaseRef.current = "done";
     setPhase("done");
+    setWingStage("hidden");
     setRevealReady(true);
     clearRootIntroAttr();
   }, [clearTimers]);
@@ -177,7 +195,6 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Mark as seen immediately so refresh or internal navigation never replays.
     hasEnteredAppInMemory = true;
     writeSessionSeen();
 
@@ -190,31 +207,48 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Hand off cleanly from pre-hydration CSS hiding to Framer Motion state.
     document.documentElement.dataset.intro = "active";
     setGeometry(measured);
     setRevealReady(false);
+    setWingStage("hidden");
     phaseRef.current = "intro";
     setPhase("intro");
+
+    const tUnfold = window.setTimeout(() => {
+      if (phaseRef.current === "intro") {
+        setWingStage("unfolding");
+      }
+    }, T_WINGS_UNFOLD_MS);
+
+    const tFlutter = window.setTimeout(() => {
+      if (phaseRef.current === "intro") {
+        setWingStage("flutter");
+      }
+    }, T_WINGS_FLUTTER_MS);
 
     const tTravel = window.setTimeout(() => {
       if (phaseRef.current === "intro") {
         phaseRef.current = "traveling";
         setPhase("traveling");
       }
-    }, 620);
+    }, T_JOURNEY_START_MS);
+
+    const tRetract = window.setTimeout(() => {
+      if (phaseRef.current !== "done") {
+        setWingStage("retracting");
+      }
+    }, T_WINGS_RETRACT_MS);
 
     const tReveal = window.setTimeout(() => {
       setRevealReady(true);
-    }, 760);
+    }, T_REVEAL_READY_MS);
 
-    // Hard failsafe so backgrounded tabs or interrupted frames can never leave UI hidden.
     const tFailsafe = window.setTimeout(() => {
       finishIntro();
-    }, 2100);
+    }, T_FAILSAFE_MS);
 
-    timersRef.current = [tTravel, tReveal, tFailsafe];
-  }, []);
+    timersRef.current = [tUnfold, tFlutter, tTravel, tRetract, tReveal, tFailsafe];
+  }, [finishIntro, pathname]);
 
   useEffect(() => {
     return () => {
@@ -222,11 +256,16 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
     };
   }, [clearTimers]);
 
-  // Keep destination geometry synchronized if viewport resizes mid-intro.
+  // Allow keyboard Escape to skip calmly without trapping keyboard users
   useEffect(() => {
     if (phase !== "intro" && phase !== "traveling") {
       return;
     }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        finishIntro();
+      }
+    };
     const handleResize = () => {
       const anchorEl = logoAnchorRef.current;
       if (!anchorEl) return;
@@ -235,9 +274,13 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
         setGeometry(next);
       }
     };
+    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [phase]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [finishIntro, phase]);
 
   const isLogoTraveling = (phase === "intro" || phase === "traveling") && geometry !== null;
 
@@ -245,6 +288,7 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
     <IntroContext.Provider
       value={{
         phase,
+        wingStage,
         isLogoTraveling,
         revealReady,
         registerLogoAnchor,
@@ -262,40 +306,48 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
             initial={{ opacity: 1 }}
             animate={{ opacity: phase === "intro" ? 1 : 0 }}
             transition={{
-              duration: 0.52,
-              delay: phase === "traveling" ? 0.08 : 0,
+              duration: 1.12,
+              delay: phase === "traveling" ? 0.36 : 0,
               ease: EASE_APPLE,
             }}
           >
             <motion.div
               className="pointer-events-none absolute inset-0"
               initial={{ opacity: 0 }}
-              animate={{ opacity: phase === "intro" ? 1 : 0 }}
-              transition={{ duration: 0.56, ease: EASE_APPLE }}
+              animate={{
+                opacity:
+                  phase === "intro"
+                    ? wingStage === "hidden"
+                      ? 0.72
+                      : 1
+                    : 0,
+              }}
+              transition={{ duration: 0.9, ease: EASE_APPLE }}
               style={{
                 background:
-                  "radial-gradient(ellipse 44% 34% at 50% 50%, rgba(94, 168, 167, 0.12), rgba(244, 244, 245, 0.04) 46%, transparent 72%)",
+                  "radial-gradient(ellipse 46% 34% at 50% 50%, rgba(218, 206, 184, 0.08), rgba(94, 168, 167, 0.08) 42%, transparent 72%)",
               }}
             />
           </motion.div>
 
-          {/* Single continuous shared-element-style traveling logo */}
+          {/* Single continuous shared-element-style traveling logo + attached horological wings */}
           <motion.div
             data-testid="intro-traveling-logo"
             data-theme={revealReady ? undefined : "dark"}
             aria-hidden="true"
-            className="pointer-events-none fixed z-[51] flex items-center justify-center select-none"
+            className="pointer-events-none fixed z-[51] flex items-center justify-center overflow-visible select-none"
             style={{
               left: geometry.targetRect.left,
               top: geometry.targetRect.top,
               width: geometry.targetRect.width,
               height: geometry.targetRect.height,
               transformOrigin: "center center",
+              willChange: "transform, opacity",
             }}
             initial={{
               x: geometry.startX,
               y: geometry.startY,
-              scale: geometry.startScale * 0.92,
+              scale: geometry.startScale * 0.94,
               opacity: 0,
             }}
             animate={
@@ -315,8 +367,8 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
             }
             transition={
               phase === "intro"
-                ? { duration: 0.54, ease: EASE_APPLE }
-                : { duration: 0.68, ease: EASE_CINEMATIC }
+                ? { duration: 0.72, ease: EASE_APPLE }
+                : { duration: 1.65, ease: EASE_JOURNEY }
             }
             onAnimationComplete={() => {
               if (phaseRef.current === "traveling") {
@@ -324,7 +376,10 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
               }
             }}
           >
-            <BrandLogo sheen={phase === "intro"} />
+            <SnitchWings stage={wingStage} compact={geometry.isCompact} />
+            <div className="relative z-10 inline-flex items-center">
+              <BrandLogo sheen={phase === "intro"} />
+            </div>
           </motion.div>
         </>
       )}

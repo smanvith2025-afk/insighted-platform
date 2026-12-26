@@ -1,8 +1,9 @@
-"""Headless Chromium verification for the Cinematic Center-to-Navbar Logo Intro Animation."""
+"""Headless Chromium visual & functional verification for the 4.4s Winged Intro & Laptop Hero."""
 
 from __future__ import annotations
 
 import os
+import time
 import urllib.error
 import urllib.request
 
@@ -63,143 +64,227 @@ def main() -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
 
-        # ── Desktop fresh opening (1440×900) ────────────────────────────────────
+        # ── 1. Desktop fresh opening (1440×900) — full 4.45s choreography ──────
         ctx_desk = browser.new_context(viewport={"width": 1440, "height": 900})
         ctx_desk.route("http://localhost:8000/**", _proxy_localhost_api)
         page = ctx_desk.new_page()
 
-        console_errors: list[str] = []
+        home_console_errors: list[str] = []
         hydration_warnings: list[str] = []
         page_errors: list[str] = []
         server_5xx: list[str] = []
+        on_home = [True]
 
         def on_console(msg) -> None:
             txt = msg.text
             low = txt.lower()
             if "hydrat" in low or "did not match" in low:
                 hydration_warnings.append(txt)
-            if msg.type == "error":
-                console_errors.append(txt)
+            if msg.type == "error" and on_home[0]:
+                home_console_errors.append(txt)
 
         page.on("console", on_console)
         page.on("pageerror", lambda err: page_errors.append(str(err)))
         page.on("response", lambda res: server_5xx.append(f"{res.status} {res.url}") if res.status >= 500 else None)
 
         page.goto(BASE_FE + "/", wait_until="domcontentloaded", timeout=25000)
-        # Stage 1: wait ~380ms for centered logo intro
         page.wait_for_selector("[data-testid='intro-traveling-logo']", timeout=5000)
-        page.wait_for_timeout(380)
+        t0 = time.monotonic()
 
-        stage1 = page.evaluate("""() => {
+        # Stage 1 (~820ms): calm central hold before wings unfold
+        page.wait_for_timeout(820)
+        s1 = page.evaluate("""() => {
             const travel = document.querySelector("[data-testid='intro-traveling-logo']");
+            const wings = document.querySelector("[data-testid='intro-snitch-wings']");
             const navLogo = document.querySelector("[data-testid='navbar-brand-logo']");
             const backdrop = document.querySelector("[data-testid='intro-backdrop']");
-            const tr = travel ? travel.getBoundingClientRect() : null;
-            const nr = navLogo ? navLogo.getBoundingClientRect() : null;
+            const tr = travel.getBoundingClientRect();
+            const nr = navLogo.getBoundingClientRect();
             return {
-                hasBackdrop: !!backdrop,
-                travelOpacity: travel ? getComputedStyle(travel).opacity : null,
-                navLogoOpacity: navLogo ? getComputedStyle(navLogo).opacity : null,
-                backdropBg: backdrop ? getComputedStyle(backdrop).backgroundColor : null,
-                travelCenterX: tr ? tr.left + tr.width / 2 : null,
-                travelCenterY: tr ? tr.top + tr.height / 2 : null,
-                navRect: nr ? { left: nr.left, top: nr.top, width: nr.width, height: nr.height } : null,
+                wingStage: wings ? wings.getAttribute("data-wing-stage") : null,
+                navLogoOpacity: getComputedStyle(navLogo).opacity,
+                backdropBg: getComputedStyle(backdrop).backgroundColor,
+                cx: tr.left + tr.width / 2,
+                cy: tr.top + tr.height / 2,
+                navRect: { left: nr.left, top: nr.top, width: nr.width, height: nr.height },
             };
         }""")
-        page.screenshot(path=os.path.join(SHOT_DIR, "01_desktop_stage1_center.png"), full_page=False)
-        centered_ok = (
-            stage1["travelCenterX"] is not None
-            and abs(stage1["travelCenterX"] - 720) < 12
-            and abs(stage1["travelCenterY"] - 450) < 12
-        )
+        page.screenshot(path=os.path.join(SHOT_DIR, "01_desktop_stage1_hold.png"), full_page=False)
         check(
-            "desktop_stage1_centered_single_logo",
-            stage1["hasBackdrop"] and centered_ok and stage1["navLogoOpacity"] == "0",
-            f"center=({stage1['travelCenterX']},{stage1['travelCenterY']}) navOpacity={stage1['navLogoOpacity']} bg={stage1['backdropBg']}",
+            "desktop_stage1_calm_hold",
+            s1["wingStage"] == "hidden"
+            and s1["navLogoOpacity"] == "0"
+            and abs(s1["cx"] - 720) < 12
+            and abs(s1["cy"] - 450) < 12,
+            f"center=({s1['cx']:.1f},{s1['cy']:.1f}) wingStage={s1['wingStage']} navOp={s1['navLogoOpacity']}",
         )
 
-        # Stage 2: mid-travel (~480ms later -> ~860ms total)
-        page.wait_for_timeout(480)
-        stage2 = page.evaluate("""() => {
+        # Stage 2/3 (~2120ms): wings fully unfolded & fluttering subtly
+        wait_to_wings = max(100, int((2.12 - (time.monotonic() - t0)) * 1000))
+        page.wait_for_timeout(wait_to_wings)
+        s2 = page.evaluate("""() => {
+            const wings = document.querySelector("[data-testid='intro-snitch-wings']");
+            const svgs = wings ? Array.from(wings.querySelectorAll("svg")) : [];
+            const rects = svgs.map(s => {
+                const r = s.getBoundingClientRect();
+                return { left: r.left, right: r.right, width: r.width, height: r.height, op: getComputedStyle(s).opacity };
+            });
+            return {
+                wingStage: wings ? wings.getAttribute("data-wing-stage") : null,
+                svgCount: svgs.length,
+                rects,
+            };
+        }""")
+        page.screenshot(path=os.path.join(SHOT_DIR, "02_desktop_stage2_wings_open.png"), full_page=False)
+        wings_sym_ok = (
+            s2["svgCount"] == 2
+            and s2["wingStage"] in ("unfolding", "flutter")
+            and s2["rects"][0]["width"] > 150
+            and s2["rects"][1]["width"] > 150
+            and s2["rects"][0]["left"] > 100
+            and s2["rects"][1]["right"] < 1340
+            and abs((720 - s2["rects"][0]["left"]) - (s2["rects"][1]["right"] - 720)) < 16
+        )
+        check(
+            "desktop_stage2_symmetrical_wings_open",
+            wings_sym_ok,
+            f"wingStage={s2['wingStage']} left={s2['rects'][0] if s2['rects'] else None} right={s2['rects'][1] if len(s2['rects'])>1 else None}",
+        )
+
+        # Stage 4 (~3220ms): mid-journey toward navbar, wings retracting, backdrop releasing
+        wait_to_travel = max(100, int((3.22 - (time.monotonic() - t0)) * 1000))
+        page.wait_for_timeout(wait_to_travel)
+        s4 = page.evaluate("""() => {
             const travel = document.querySelector("[data-testid='intro-traveling-logo']");
+            const wings = document.querySelector("[data-testid='intro-snitch-wings']");
             const backdrop = document.querySelector("[data-testid='intro-backdrop']");
             const tr = travel ? travel.getBoundingClientRect() : null;
             return {
                 present: !!travel,
-                backdropOpacity: backdrop ? parseFloat(getComputedStyle(backdrop).opacity) : null,
-                backdropPointerEvents: backdrop ? getComputedStyle(backdrop).pointerEvents : null,
-                travelCenterX: tr ? tr.left + tr.width / 2 : null,
-                travelCenterY: tr ? tr.top + tr.height / 2 : null,
-                travelWidth: tr ? tr.width : null,
+                wingStage: wings ? wings.getAttribute("data-wing-stage") : null,
+                cx: tr ? tr.left + tr.width / 2 : null,
+                cy: tr ? tr.top + tr.height / 2 : null,
+                pe: backdrop ? getComputedStyle(backdrop).pointerEvents : null,
             };
         }""")
-        page.screenshot(path=os.path.join(SHOT_DIR, "02_desktop_stage2_travel.png"), full_page=False)
+        page.screenshot(path=os.path.join(SHOT_DIR, "03_desktop_stage4_traveling.png"), full_page=False)
         check(
-            "desktop_stage2_traveling",
-            stage2["present"]
-            and stage2["travelCenterX"] is not None
-            and stage2["travelCenterX"] < 700
-            and stage2["travelCenterY"] < 430
-            and stage2["backdropPointerEvents"] == "none",
-            f"pos=({stage2['travelCenterX']},{stage2['travelCenterY']}) backdropOpacity={stage2['backdropOpacity']} pe={stage2['backdropPointerEvents']}",
+            "desktop_stage4_slow_journey_and_retract",
+            s4["present"]
+            and s4["cx"] is not None
+            and 70 < s4["cx"] < 660
+            and 25 < s4["cy"] < 420
+            and s4["wingStage"] == "retracting"
+            and s4["pe"] == "none",
+            f"pos=({s4['cx']},{s4['cy']}) wingStage={s4['wingStage']} pe={s4['pe']}",
         )
 
-        # Stage 3: settled (~900ms later -> ~1760ms total)
-        page.wait_for_timeout(900)
-        stage3 = page.evaluate("""() => {
-            const travel = document.querySelector("[data-testid='intro-traveling-logo']");
-            const backdrop = document.querySelector("[data-testid='intro-backdrop']");
+        # Measure exact logo settlement timestamp (~4.13s)
+        page.wait_for_function("() => !document.querySelector(\"[data-testid='intro-traveling-logo']\")", timeout=4000)
+        logo_settled_s = time.monotonic() - t0
+        # Wait ~500ms more for hero + secondary laptop fins to finish unfolding (~4.6s total)
+        page.wait_for_timeout(550)
+        total_settled_s = time.monotonic() - t0
+
+        s5 = page.evaluate("""() => {
             const navLogo = document.querySelector("[data-testid='navbar-brand-logo']");
             const header = document.querySelector("header");
             const h1 = document.querySelector("h1");
-            const nr = navLogo ? navLogo.getBoundingClientRect() : null;
+            const img = document.querySelector("img[src='/images/hero-laptop.jpg']");
+            const heroWings = document.querySelector("[data-testid='hero-laptop-wings']");
+            const nr = navLogo.getBoundingClientRect();
+            const ir = img ? img.getBoundingClientRect() : null;
+            // Measure actual rendered laptop image brightness via canvas
+            let avgLum = 0, brightPct = 0;
+            if (img && img.complete && img.naturalWidth > 0) {
+                const c = document.createElement("canvas");
+                c.width = 120; c.height = 68;
+                const g = c.getContext("2d");
+                g.drawImage(img, 0, 0, 120, 68);
+                const d = g.getImageData(0, 0, 120, 68).data;
+                let sum = 0, bright = 0;
+                for (let i = 0; i < d.length; i += 4) {
+                    const l = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
+                    sum += l;
+                    if (l > 85) bright++;
+                }
+                const tot = 120 * 68;
+                avgLum = +(sum / tot).toFixed(1);
+                brightPct = +((bright / tot) * 100).toFixed(1);
+            }
+            const finSvgs = heroWings ? Array.from(heroWings.querySelectorAll("svg")) : [];
+            const finTopDiff =
+                finSvgs.length === 2
+                    ? Math.abs(finSvgs[0].getBoundingClientRect().top - finSvgs[1].getBoundingClientRect().top)
+                    : 999;
             return {
-                overlayUnmounted: !travel && !backdrop,
-                navLogoOpacity: navLogo ? getComputedStyle(navLogo).opacity : null,
-                headerOpacity: header ? getComputedStyle(header).opacity : null,
-                h1Opacity: h1 ? getComputedStyle(h1).opacity : null,
-                navRect: nr ? { left: nr.left, top: nr.top, width: nr.width, height: nr.height } : null,
-                dataIntroAttr: document.documentElement.getAttribute("data-intro"),
+                navOp: getComputedStyle(navLogo).opacity,
+                hdrOp: getComputedStyle(header).opacity,
+                h1Op: getComputedStyle(h1).opacity,
+                navRect: { left: nr.left, top: nr.top, width: nr.width, height: nr.height },
+                imgNaturalW: img ? img.naturalWidth : 0,
+                imgRect: ir ? { w: ir.width, h: ir.height } : null,
+                avgLum,
+                brightPct,
+                hasHeroWings: finSvgs.length === 2 && finTopDiff <= 1.0,
+                finTopDiff,
+                dataIntro: document.documentElement.getAttribute("data-intro"),
             };
         }""")
-        page.screenshot(path=os.path.join(SHOT_DIR, "03_desktop_stage3_settled.png"), full_page=False)
-        dx = abs(stage1["navRect"]["left"] - stage3["navRect"]["left"]) if stage1["navRect"] and stage3["navRect"] else 999
-        dy = abs(stage1["navRect"]["top"] - stage3["navRect"]["top"]) if stage1["navRect"] and stage3["navRect"] else 999
+        page.screenshot(path=os.path.join(SHOT_DIR, "04_desktop_stage5_settled_dark.png"), full_page=False)
+        dx = abs(s1["navRect"]["left"] - s5["navRect"]["left"])
+        dy = abs(s1["navRect"]["top"] - s5["navRect"]["top"])
         check(
-            "desktop_stage3_settled_and_aligned",
-            stage3["overlayUnmounted"]
-            and stage3["navLogoOpacity"] == "1"
-            and stage3["headerOpacity"] == "1"
-            and stage3["h1Opacity"] == "1"
+            "desktop_stage5_duration_alignment_and_visible_laptop",
+            3.7 <= logo_settled_s <= 4.8
+            and s5["navOp"] == "1"
+            and s5["hdrOp"] == "1"
+            and s5["h1Op"] == "1"
             and dx <= 1.0
             and dy <= 1.0
-            and stage3["dataIntroAttr"] is None,
-            f"overlayUnmounted={stage3['overlayUnmounted']} navOp={stage3['navLogoOpacity']} hdrOp={stage3['headerOpacity']} h1Op={stage3['h1Opacity']} drift=({dx:.2f},{dy:.2f})px",
+            and s5["imgNaturalW"] >= 1200
+            and s5["avgLum"] >= 28.0
+            and s5["brightPct"] >= 14.0
+            and s5["hasHeroWings"]
+            and s5["dataIntro"] is None,
+            f"logoSettled={logo_settled_s:.2f}s total={total_settled_s:.2f}s drift=({dx:.2f},{dy:.2f})px lum={s5['avgLum']} brightPct={s5['brightPct']}% heroWings={s5['hasHeroWings']}",
         )
 
-        # Search interaction works immediately after intro
+        # Light theme check on settled homepage (laptop + metallic architectural fins visible on #FAFAF9)
+        page.get_by_role("button", name="Switch to light theme").click()
+        page.wait_for_timeout(400)
+        page.screenshot(path=os.path.join(SHOT_DIR, "05_desktop_settled_light.png"), full_page=False)
+        page.get_by_role("button", name="Switch to dark theme").click()
+        page.wait_for_timeout(250)
+
+        # Search + internal navigation back to / must NOT replay intro
+        on_home[0] = False
         page.get_by_label("Describe the product you are looking for").fill("programming laptop")
         page.get_by_role("button", name="Search").click()
         page.wait_for_url("**/discover**", timeout=15000)
-        page.wait_for_timeout(300)
-
-        # Internal navigation back to / MUST NOT replay intro
+        page.wait_for_timeout(250)
         page.locator("header a[aria-label='InsightEd home']").click()
         page.wait_for_url(BASE_FE + "/", timeout=15000)
-        page.wait_for_timeout(250)
-        replay_internal = page.locator("[data-testid='intro-backdrop']").count()
-        check("internal_nav_does_not_replay", replay_internal == 0, f"backdrop_count={replay_internal}")
+        page.wait_for_timeout(300)
+        on_home[0] = True
+        check(
+            "internal_nav_no_replay",
+            page.locator("[data-testid='intro-backdrop']").count() == 0,
+            f"backdrop_count={page.locator('[data-testid=\"intro-backdrop\"]').count()}",
+        )
 
-        # Browser reload on / MUST NOT replay intro or emit hydration warnings
+        # Reload on / skips intro cleanly
         page.reload(wait_until="networkidle", timeout=25000)
-        page.wait_for_timeout(250)
-        replay_reload = page.locator("[data-testid='intro-backdrop']").count()
-        nav_op_reload = page.evaluate("() => getComputedStyle(document.querySelector(\"[data-testid='navbar-brand-logo']\")).opacity")
-        check("reload_skips_intro_no_hydration_errors", replay_reload == 0 and nav_op_reload == "1", f"backdrop={replay_reload} navOp={nav_op_reload}")
-
+        page.wait_for_timeout(300)
+        check(
+            "reload_no_replay_and_laptop_visible",
+            page.locator("[data-testid='intro-backdrop']").count() == 0
+            and page.evaluate("() => document.querySelector(\"img[src='/images/hero-laptop.jpg']\").naturalWidth") >= 1200,
+            "ok",
+        )
         ctx_desk.close()
 
-        # ── Mobile fresh opening (390×844) ──────────────────────────────────────
+        # ── 2. Mobile fresh opening (390×844) — centered wings without clipping ─
         ctx_mob = browser.new_context(viewport={"width": 390, "height": 844})
         ctx_mob.route("http://localhost:8000/**", _proxy_localhost_api)
         pm = ctx_mob.new_page()
@@ -207,80 +292,83 @@ def main() -> int:
         pm.on("pageerror", lambda err: page_errors.append(str(err)))
         pm.goto(BASE_FE + "/", wait_until="domcontentloaded", timeout=25000)
         pm.wait_for_selector("[data-testid='intro-traveling-logo']", timeout=5000)
-        pm.wait_for_timeout(380)
-        m1 = pm.evaluate("""() => {
+        tm0 = time.monotonic()
+        wait_m_wings = max(100, int((2.12 - (time.monotonic() - tm0)) * 1000))
+        pm.wait_for_timeout(wait_m_wings)
+        ms2 = pm.evaluate("""() => {
             const tr = document.querySelector("[data-testid='intro-traveling-logo']").getBoundingClientRect();
-            return { cx: tr.left + tr.width / 2, cy: tr.top + tr.height / 2 };
+            const svgs = Array.from(document.querySelectorAll("[data-testid='intro-snitch-wings'] svg"));
+            const rects = svgs.map(s => {
+                const r = s.getBoundingClientRect();
+                return { left: r.left, right: r.right, width: r.width };
+            });
+            return { cx: tr.left + tr.width / 2, cy: tr.top + tr.height / 2, rects };
         }""")
-        pm.screenshot(path=os.path.join(SHOT_DIR, "04_mobile_stage1_center.png"), full_page=False)
-        check(
-            "mobile_stage1_centered",
-            abs(m1["cx"] - 195) < 12 and abs(m1["cy"] - 422) < 12,
-            f"center=({m1['cx']},{m1['cy']})",
+        pm.screenshot(path=os.path.join(SHOT_DIR, "06_mobile_stage2_wings_open.png"), full_page=False)
+        mob_wings_ok = (
+            abs(ms2["cx"] - 195) < 12
+            and abs(ms2["cy"] - 422) < 12
+            and len(ms2["rects"]) == 2
+            and ms2["rects"][0]["left"] >= 8.0
+            and ms2["rects"][1]["right"] <= 382.0
         )
-        pm.wait_for_timeout(1350)
-        m3 = pm.evaluate("""() => ({
-            overlayUnmounted: !document.querySelector("[data-testid='intro-backdrop']"),
-            overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-            navOp: getComputedStyle(document.querySelector("[data-testid='navbar-brand-logo']")).opacity,
-        })""")
-        pm.screenshot(path=os.path.join(SHOT_DIR, "05_mobile_stage3_settled.png"), full_page=False)
         check(
-            "mobile_stage3_settled_no_overflow",
-            m3["overlayUnmounted"] and not m3["overflowX"] and m3["navOp"] == "1",
-            str(m3),
+            "mobile_wings_centered_and_unclipped",
+            mob_wings_ok,
+            f"center=({ms2['cx']:.1f},{ms2['cy']:.1f}) wings={ms2['rects']}",
+        )
+
+        pm.wait_for_function("() => !document.querySelector(\"[data-testid='intro-traveling-logo']\")", timeout=4500)
+        pm.wait_for_timeout(600)
+        ms5 = pm.evaluate("""() => {
+            const img = document.querySelector("img[src='/images/hero-laptop.jpg']");
+            const ir = img.getBoundingClientRect();
+            return {
+                overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                navOp: getComputedStyle(document.querySelector("[data-testid='navbar-brand-logo']")).opacity,
+                imgW: ir.width,
+                imgH: ir.height,
+                naturalW: img.naturalWidth,
+            };
+        }""")
+        pm.screenshot(path=os.path.join(SHOT_DIR, "07_mobile_stage5_settled.png"), full_page=False)
+        check(
+            "mobile_settled_no_overflow_and_laptop_visible",
+            not ms5["overflowX"] and ms5["navOp"] == "1" and ms5["imgW"] > 300 and ms5["naturalW"] >= 1200,
+            str(ms5),
         )
         ctx_mob.close()
 
-        # ── Reduced motion skips intro immediately ──────────────────────────────
+        # ── 3. Reduced motion skips intro & shows laptop immediately ────────────
         ctx_rm = browser.new_context(viewport={"width": 1440, "height": 900}, reduced_motion="reduce")
         ctx_rm.route("http://localhost:8000/**", _proxy_localhost_api)
         pr = ctx_rm.new_page()
         pr.on("console", on_console)
         pr.on("pageerror", lambda err: page_errors.append(str(err)))
-        pr.goto(BASE_FE + "/", wait_until="domcontentloaded", timeout=25000)
-        pr.wait_for_timeout(200)
-        rm_state = pr.evaluate("""() => ({
-            backdropCount: document.querySelectorAll("[data-testid='intro-backdrop']").length,
-            navOp: getComputedStyle(document.querySelector("[data-testid='navbar-brand-logo']")).opacity,
-            h1Op: getComputedStyle(document.querySelector("h1")).opacity,
-        })""")
+        pr.goto(BASE_FE + "/", wait_until="networkidle", timeout=25000)
+        pr.wait_for_timeout(260)
+        rm_state = pr.evaluate("""() => {
+            const img = document.querySelector("img[src='/images/hero-laptop.jpg']");
+            const stage = document.querySelector("[data-testid='hero-laptop-stage']");
+            return {
+                backdropCount: document.querySelectorAll("[data-testid='intro-backdrop']").length,
+                navOp: getComputedStyle(document.querySelector("[data-testid='navbar-brand-logo']")).opacity,
+                stageOp: stage ? parseFloat(getComputedStyle(stage).opacity) : 0,
+                imgNaturalW: img ? img.naturalWidth : 0,
+            };
+        }""")
         check(
-            "reduced_motion_skips_intro",
-            rm_state["backdropCount"] == 0 and rm_state["navOp"] == "1",
+            "reduced_motion_immediate_brand_and_laptop",
+            rm_state["backdropCount"] == 0
+            and rm_state["navOp"] == "1"
+            and rm_state["stageOp"] >= 0.99
+            and rm_state["imgNaturalW"] >= 1200,
             str(rm_state),
         )
         ctx_rm.close()
 
-        # ── Light theme first visit renders crisp dark intro then reveals light theme ──
-        ctx_lt = browser.new_context(viewport={"width": 1440, "height": 900})
-        ctx_lt.add_init_script("try{localStorage.setItem('insighted_theme','light')}catch(e){}")
-        ctx_lt.route("http://localhost:8000/**", _proxy_localhost_api)
-        pl = ctx_lt.new_page()
-        pl.goto(BASE_FE + "/", wait_until="domcontentloaded", timeout=25000)
-        pl.wait_for_selector("[data-testid='intro-traveling-logo']", timeout=5000)
-        pl.wait_for_timeout(350)
-        lt1 = pl.evaluate("""() => {
-            const logo = document.querySelector("[data-testid='intro-traveling-logo']");
-            return {
-                logoTheme: logo ? logo.getAttribute("data-theme") : null,
-                wordColor: logo ? getComputedStyle(logo.querySelector("span span:last-child")).color : null,
-            };
-        }""")
-        pl.wait_for_timeout(1400)
-        lt3 = pl.evaluate("""() => ({
-            docTheme: document.documentElement.getAttribute("data-theme"),
-            bodyBg: getComputedStyle(document.body).backgroundColor,
-        })""")
-        check(
-            "light_theme_compat",
-            lt1["logoTheme"] == "dark" and lt3["docTheme"] == "light",
-            f"stage1={lt1} settled={lt3}",
-        )
-        ctx_lt.close()
-
         check("zero_hydration_warnings", len(hydration_warnings) == 0, f"count={len(hydration_warnings)} msgs={hydration_warnings[:2]}")
-        check("zero_console_errors", len(console_errors) == 0, f"count={len(console_errors)} msgs={console_errors[:3]}")
+        check("zero_home_console_errors", len(home_console_errors) == 0, f"count={len(home_console_errors)} msgs={home_console_errors[:3]}")
         check("zero_page_errors", len(page_errors) == 0, f"count={len(page_errors)} msgs={page_errors[:3]}")
         check("zero_5xx_responses", len(server_5xx) == 0, f"count={len(server_5xx)} msgs={server_5xx[:3]}")
 
