@@ -254,7 +254,7 @@ export function HeroLaptopStage({ ready = true }: { ready?: boolean }) {
             /* eslint-disable-next-line @next/next/no-img-element */
             <img
               src="/images/hero-laptop.jpg"
-              alt="Precision aluminum engineering laptop"
+              alt="InsightEd — Explore, Compare, Choose Smarter"
               loading="eager"
               decoding="async"
               fetchPriority="high"
