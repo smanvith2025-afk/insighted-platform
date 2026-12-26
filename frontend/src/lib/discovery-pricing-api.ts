@@ -535,6 +535,17 @@ export async function runOpenWorldDiscovery(payload: {
   });
 }
 
+export interface BudgetProximityInfo {
+  outcome:
+    | "Likely within budget"
+    | "Possibly near budget limit"
+    | "Likely above budget"
+    | "Insufficient information to estimate";
+  label: string;
+  explanation: string;
+  evidence_count: number;
+}
+
 export interface UnifiedDiscoveryResponse {
   job_id: string;
   status: string;
@@ -549,6 +560,8 @@ export interface UnifiedDiscoveryResponse {
     explanation: string;
   };
   query_intent: Record<string, unknown>;
+  priced_results?: UnifiedDiscoveryResponse["unified_results"];
+  unpriced_results?: UnifiedDiscoveryResponse["unified_results"];
   unified_results: Array<{
     product_id: string;
     variant_id: string;

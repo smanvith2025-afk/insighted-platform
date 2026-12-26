@@ -6,7 +6,7 @@ import { ChevronDown, Check, ArrowUpRight } from "lucide-react";
 import { ExpandableSection } from "@/components/motion/motion-primitives";
 import { formatINR } from "@/lib/format";
 import { resolveProductImage } from "@/lib/product-image";
-import type { BudgetStatusInfo, PriceProvenanceInfo } from "@/lib/discovery-pricing-api";
+import type { BudgetProximityInfo, BudgetStatusInfo, PriceProvenanceInfo } from "@/lib/discovery-pricing-api";
 
 export interface UnifiedDiscoveryCardData {
   product_id: string;
@@ -39,8 +39,11 @@ export interface UnifiedDiscoveryCardData {
   price_provenance?: PriceProvenanceInfo | null;
   secondary_price_reference?: (PriceProvenanceInfo & { price_inr: string; price_state: string }) | null;
   budget_status?: BudgetStatusInfo | null;
+  price_unavailable_reason?: string | null;
+  budget_proximity?: BudgetProximityInfo | null;
   price_notice: string | null;
   match_score?: number;
+  ranking_score?: number;
   evidence_confidence?: "high" | "medium" | "low";
   evidence_score?: number;
   hard_constraints_status?: "satisfied" | "unverified" | "failed";
@@ -386,6 +389,28 @@ export function UnifiedProductCard({
                 )}
               </div>
             ) : null}
+            {item.price_inr === null && (item.price_unavailable_reason || item.budget_proximity) && (
+              <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-[10px] leading-snug">
+                {item.price_unavailable_reason && (
+                  <p className="text-[var(--text-muted)]">{item.price_unavailable_reason}</p>
+                )}
+                {item.budget_proximity && (
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {item.budget_proximity.outcome}
+                      </span>
+                      <span className="text-[9px] font-medium text-[var(--text-muted)]">
+                        {item.budget_proximity.label}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      {item.budget_proximity.explanation}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
               <span className="truncate">
                 {item.review_summary?.pro_score_label

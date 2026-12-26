@@ -1122,14 +1122,12 @@ def score_and_annotate_card(
     #   GPU (<45) should not rank in Tier 0 ahead of discrete-GPU laptops.
     # - If user explicitly requested lightweight, a verified heavy chassis (>2.3 kg) should sit
     #   in Tier 2 behind verified lighter options (without hiding it completely).
-    workload_gpu_mismatch = (
-        wants_dgpu
-        and dims["gpu_compute"] is not None
-        and dims["gpu_compute"] < 45.0
+    workload_gpu_mismatch = wants_dgpu and (
+        dims["gpu_compute"] is None or dims["gpu_compute"] < 45.0
     )
     if workload_gpu_mismatch:
         tradeoffs.append(
-            "Integrated graphics only — limited suitability for requested GPU-intensive workload"
+            "Dedicated GPU missing or integrated-only — limited suitability for requested GPU-intensive workload"
         )
     heavy_for_lightweight = (
         wants_light

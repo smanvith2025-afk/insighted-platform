@@ -466,17 +466,85 @@ function DiscoverExperience() {
           </button>
         </div>
       ) : (
-        <StaggerList className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {results.map((item) => (
-            <StaggerItem key={item.variant_id}>
-              <UnifiedProductCard
-                item={item}
-                selectedForCompare={compareIds.includes(item.variant_id)}
-                onToggleCompare={toggleCompare}
-              />
-            </StaggerItem>
-          ))}
-        </StaggerList>
+        (() => {
+          const priced =
+            (metaInfo?.priced_results as UnifiedDiscoveryCardData[] | undefined) ??
+            results.filter((r) => r.price_inr !== null);
+          const unpriced =
+            (metaInfo?.unpriced_results as UnifiedDiscoveryCardData[] | undefined) ??
+            results.filter((r) => r.price_inr === null);
+          return (
+            <div className="space-y-10">
+              {/* Section A: Products with Price Available */}
+              <section aria-labelledby="priced-results-heading" className="space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                  <div>
+                    <h2
+                      id="priced-results-heading"
+                      className="text-base font-semibold tracking-tight text-[var(--text-primary)]"
+                    >
+                      Products with Price Available ({priced.length})
+                    </h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Ranked by query-specific fit and confidence; includes Indian retail offers and converted international references.
+                    </p>
+                  </div>
+                </div>
+                {priced.length === 0 ? (
+                  <div className="ie-surface rounded-xl p-6 text-center text-xs text-[var(--text-muted)]">
+                    No matching products currently have a verified Indian or converted international price.
+                  </div>
+                ) : (
+                  <StaggerList className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+                    {priced.map((item) => (
+                      <StaggerItem key={item.variant_id}>
+                        <UnifiedProductCard
+                          item={item}
+                          selectedForCompare={compareIds.includes(item.variant_id)}
+                          onToggleCompare={toggleCompare}
+                        />
+                      </StaggerItem>
+                    ))}
+                  </StaggerList>
+                )}
+              </section>
+
+              {/* Section B: Products with Price Unavailable */}
+              <section aria-labelledby="unpriced-results-heading" className="space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                  <div>
+                    <h2
+                      id="unpriced-results-heading"
+                      className="text-base font-semibold tracking-tight text-[var(--text-primary)]"
+                    >
+                      Products with Price Unavailable ({unpriced.length})
+                    </h2>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Relevant matches retained with verified specifications; unverified prices are never assumed affordable.
+                    </p>
+                  </div>
+                </div>
+                {unpriced.length === 0 ? (
+                  <div className="ie-surface rounded-xl p-6 text-center text-xs text-[var(--text-muted)]">
+                    Every matching product above has a sourced price available.
+                  </div>
+                ) : (
+                  <StaggerList className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+                    {unpriced.map((item) => (
+                      <StaggerItem key={item.variant_id}>
+                        <UnifiedProductCard
+                          item={item}
+                          selectedForCompare={compareIds.includes(item.variant_id)}
+                          onToggleCompare={toggleCompare}
+                        />
+                      </StaggerItem>
+                    ))}
+                  </StaggerList>
+                )}
+              </section>
+            </div>
+          );
+        })()
       )}
 
       {/* Floating Compare Dock */}

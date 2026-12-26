@@ -18,6 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.ids import new_uuid7
 from app.core.redis import get_redis
 from app.modules.discovery.models import Brand, Product, ProductCategory, ProductVariant
+from app.modules.discovery.open_world.budget_proximity import (
+    assess_budget_proximity,
+    derive_price_unavailable_reason,
+)
 from app.modules.discovery.open_world.identity_and_evidence import resolve_and_verify_candidate
 from app.modules.discovery.open_world.integrator import format_canonical_card, integrate_candidate
 from app.modules.discovery.open_world.models import DiscoveryCandidate, DiscoveryJob, DiscoverySource
@@ -209,19 +213,21 @@ async def find_local_matches(
 
     if intent.sku or intent.model_number:
         target = (intent.sku or intent.model_number or "").upper()
-        exact_rows = (
-            await db.execute(
-                select(ProductVariant)
-                .join(Product, Product.id == ProductVariant.product_id)
-                .where(
-                    Product.is_active.is_(True),
-                    Product.deleted_at.is_(None),
-                    (func.upper(ProductVariant.mpn_or_isbn) == target)
-                    | (func.upper(ProductVariant.model_number) == target),
-                )
-                .limit(limit)
+        exact_stmt = (
+            select(ProductVariant)
+            .join(Product, Product.id == ProductVariant.product_id)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .where(
+                Product.is_active.is_(True),
+                Product.deleted_at.is_(None),
+                (func.upper(ProductVariant.mpn_or_isbn) == target)
+                | (func.upper(ProductVariant.model_number) == target),
             )
-        ).scalars().all()
+            .limit(limit)
+        )
+        if intent.category_slug:
+            exact_stmt = exact_stmt.where(ProductCategory.slug == intent.category_slug)
+        exact_rows = (await db.execute(exact_stmt)).scalars().all()
         if exact_rows:
             exact_found = True
             for r in exact_rows:
@@ -417,15 +423,24 @@ async def _hydrate_variant_cards(
             if f_pid not in family_img_by_prod and f_url:
                 family_img_by_prod[f_pid] = f_url
 
+    # Map comparable priced siblings in the same product family for unpriced proximity assessment
+    priced_by_prod: dict[uuid.UUID, list[Decimal]] = {}
+    for var_id, off_list in offers_by_var.items():
+        var_obj = next((v for v in variants if v.id == var_id), None)
+        if var_obj is None:
+            continue
+        for off, _ in off_list:
+            if off.is_active and off.price_state != "unavailable" and off.current_price > Decimal("0"):
+                priced_by_prod.setdefault(var_obj.product_id, []).append(off.current_price)
+
     cards: list[dict[str, Any]] = []
     for var in variants:
         prod = prods.get(var.product_id)
         if prod is None:
             continue
         brand = brands.get(prod.brand_id) if prod.brand_id else None
-        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
-            offers_by_var.get(var.id, [])
-        )
+        var_offers = offers_by_var.get(var.id, [])
+        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(var_offers)
         card = format_canonical_card(
             prod,
             var,
@@ -435,6 +450,26 @@ async def _hydrate_variant_cards(
             price_provenance=best_prov,
             secondary_price_reference=secondary_ref,
         )
+        if best_offer is None:
+            has_unverified_offer = any(
+                off.price_state == "unavailable" or off.availability == "out_of_stock"
+                for off, _ in var_offers
+            )
+            has_specs_or_revs = bool(
+                specs_by_var.get(var.id)
+                or pro_by_var.get(var.id)
+                or pro_by_prod.get(prod.id)
+                or owner_cnt_by_var.get(var.id, 0) > 0
+            )
+            card["price_unavailable_reason"] = derive_price_unavailable_reason(
+                has_specs_or_reviews=has_specs_or_revs,
+                has_unverified_or_oos_offer=has_unverified_offer,
+            )
+            card["_comparable_family_prices"] = [
+                str(p) for p in priced_by_prod.get(prod.id, [])
+            ]
+        else:
+            card["price_unavailable_reason"] = None
         fam_img = family_img_by_prod.get(prod.id)
         card["family_image_url"] = fam_img if (not var.primary_image_url and fam_img) else None
         card["image_source"] = (
@@ -623,7 +658,35 @@ async def run_discovery_search(
                     combined.append(c)
         should_group = not (intent.product_family or intent.sku or intent.model_number)
         brand_cap = 2 if (should_group and not intent.brand) else None
-        return _sort_unified_cards(combined, sort, group_by_family=should_group, max_per_brand_top=brand_cap)
+        ordered = _sort_unified_cards(combined, sort, group_by_family=should_group, max_per_brand_top=brand_cap)
+        for item in ordered:
+            comp_raw = item.pop("_comparable_family_prices", None) or []
+            if item.get("price_inr") is None:
+                comp_decs = [Decimal(x) for x in comp_raw if x]
+                if not item.get("price_unavailable_reason"):
+                    has_sr = bool(item.get("specifications")) or bool(
+                        (item.get("review_summary") or {}).get("pro_review_count", 0)
+                    )
+                    item["price_unavailable_reason"] = derive_price_unavailable_reason(
+                        has_specs_or_reviews=has_sr,
+                        has_unverified_or_oos_offer=False,
+                    )
+                item["budget_proximity"] = assess_budget_proximity(
+                    item,
+                    budget_max_inr=intent.budget_max_inr,
+                    comparable_family_prices=comp_decs,
+                )
+            else:
+                item["price_unavailable_reason"] = None
+                item["budget_proximity"] = None
+        return ordered
+
+    def _split_pricing_sections(
+        unified: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        priced = [c for c in unified if c.get("price_inr") is not None]
+        unpriced = [c for c in unified if c.get("price_inr") is None]
+        return priced, unpriced
 
     def _summary(unified: list[dict[str, Any]]) -> str:
         parts = [f"{len(unified)} matching option(s)"]
@@ -637,7 +700,7 @@ async def run_discovery_search(
     now = datetime.now(UTC)
 
     # Always-on cache key (v6 — Notebookcheck intl reference pricing + budget intelligence)
-    cache_key = f"cache:owd:query:v11:{intent.query_hash}"
+    cache_key = f"cache:owd:query:v12:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:
@@ -679,6 +742,7 @@ async def run_discovery_search(
         await db.flush()
         fresh_cards, _ = await find_local_matches(db, intent, limit=24, sort_by=sort)
         unified = _merge_unified(fresh_cards, [])
+        priced_res, unpriced_res = _split_pricing_sections(unified)
         return {
             "job_id": str(job.id),
             "status": job.status,
@@ -691,6 +755,8 @@ async def run_discovery_search(
             "applied_features": list(intent.feature_preferences),
             "search_summary": _summary(unified),
             "unified_results": unified,
+            "priced_results": priced_res,
+            "unpriced_results": unpriced_res,
             "local_matches": fresh_cards,
             "initial_verified_discoveries": [],
             "source_status_summary": job.sources_attempted_json,
@@ -702,6 +768,7 @@ async def run_discovery_search(
         job.finished_at = now
         await db.flush()
         unified = _merge_unified(local_cards, [])
+        priced_res, unpriced_res = _split_pricing_sections(unified)
         r_counts: dict[str, int] = {}
         for uc in unified:
             rk = str(uc.get("evidence_readiness") or "insufficiently_verified")
@@ -719,6 +786,8 @@ async def run_discovery_search(
             "search_summary": _summary(unified),
             "evidence_readiness_counts": r_counts,
             "unified_results": unified,
+            "priced_results": priced_res,
+            "unpriced_results": unpriced_res,
             "local_matches": local_cards,
             "initial_verified_discoveries": [],
             "source_status_summary": [],
@@ -939,6 +1008,7 @@ async def run_discovery_search(
         rk = str(uc.get("evidence_readiness") or "insufficiently_verified")
         readiness_counts[rk] = readiness_counts.get(rk, 0) + 1
 
+    priced_res, unpriced_res = _split_pricing_sections(unified)
     return {
         "job_id": str(job.id),
         "status": job.status,
@@ -952,6 +1022,8 @@ async def run_discovery_search(
         "search_summary": _summary(unified),
         "evidence_readiness_counts": readiness_counts,
         "unified_results": unified,
+        "priced_results": priced_res,
+        "unpriced_results": unpriced_res,
         "local_matches": local_cards,
         "initial_verified_discoveries": new_cards,
         "source_status_summary": sources_summary,

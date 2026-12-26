@@ -36,6 +36,14 @@ _STOP_FILLER_WORDS = frozenset(
 
 _CATEGORY_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
+        "monitors-displays",
+        ("monitor", "monitors", "gaming monitor", "ultrawide", "qd-oled"),
+    ),
+    (
+        "mini-pcs-desktops",
+        ("mini pc", "mini-pc", "desktop pc", "nuc"),
+    ),
+    (
         "microcontrollers-dev-boards",
         ("arduino", "esp32", "esp8266", "stm32", "raspberry pi", "microcontroller", "pico", "teensy"),
     ),
