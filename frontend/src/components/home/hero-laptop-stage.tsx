@@ -43,15 +43,15 @@ function ArchitecturalHeroFins({
           <linearGradient id={`${gid}-panel-top`} x1="156" y1="126" x2="10" y2="48" gradientUnits="userSpaceOnUse">
             {isLight ? (
               <>
-                <stop offset="0%" stopColor="#D5CFC4" stopOpacity="0.88" />
-                <stop offset="52%" stopColor="#EFECE6" stopOpacity="0.95" />
-                <stop offset="100%" stopColor="#D8D3C9" stopOpacity="0.38" />
+                <stop offset="0%" stopColor="#D6B98C" stopOpacity="0.86" />
+                <stop offset="52%" stopColor="#EFE3CE" stopOpacity="0.94" />
+                <stop offset="100%" stopColor="#C9A26B" stopOpacity="0.34" />
               </>
             ) : (
               <>
-                <stop offset="0%" stopColor="#DFD6C3" stopOpacity="0.26" />
-                <stop offset="50%" stopColor="#F4F4F6" stopOpacity="0.17" />
-                <stop offset="100%" stopColor="#5EA8A7" stopOpacity="0.04" />
+                <stop offset="0%" stopColor="#E6B265" stopOpacity="0.32" />
+                <stop offset="50%" stopColor="#F8DFB4" stopOpacity="0.20" />
+                <stop offset="100%" stopColor="#B87D32" stopOpacity="0.04" />
               </>
             )}
           </linearGradient>
@@ -59,15 +59,15 @@ function ArchitecturalHeroFins({
           <linearGradient id={`${gid}-panel-mid`} x1="156" y1="138" x2="24" y2="104" gradientUnits="userSpaceOnUse">
             {isLight ? (
               <>
-                <stop offset="0%" stopColor="#CEC8BC" stopOpacity="0.8" />
-                <stop offset="58%" stopColor="#E8E5DE" stopOpacity="0.88" />
-                <stop offset="100%" stopColor="#D4D0C8" stopOpacity="0.3" />
+                <stop offset="0%" stopColor="#CCA978" stopOpacity="0.78" />
+                <stop offset="58%" stopColor="#E7D7BE" stopOpacity="0.86" />
+                <stop offset="100%" stopColor="#B9915A" stopOpacity="0.28" />
               </>
             ) : (
               <>
-                <stop offset="0%" stopColor="#CCC3B2" stopOpacity="0.2" />
-                <stop offset="56%" stopColor="#E4E4E7" stopOpacity="0.12" />
-                <stop offset="100%" stopColor="#71717A" stopOpacity="0.03" />
+                <stop offset="0%" stopColor="#D19A4E" stopOpacity="0.24" />
+                <stop offset="56%" stopColor="#F3D6A4" stopOpacity="0.14" />
+                <stop offset="100%" stopColor="#8F6024" stopOpacity="0.03" />
               </>
             )}
           </linearGradient>
@@ -75,22 +75,22 @@ function ArchitecturalHeroFins({
           <linearGradient id={`${gid}-edge`} x1="154" y1="128" x2="8" y2="46" gradientUnits="userSpaceOnUse">
             {isLight ? (
               <>
-                <stop offset="0%" stopColor="#8A8275" stopOpacity="0.55" />
-                <stop offset="55%" stopColor="#52525B" stopOpacity="0.4" />
-                <stop offset="100%" stopColor="#1F6E6D" stopOpacity="0.28" />
+                <stop offset="0%" stopColor="#8F6834" stopOpacity="0.62" />
+                <stop offset="55%" stopColor="#A67C44" stopOpacity="0.46" />
+                <stop offset="100%" stopColor="#C49A5E" stopOpacity="0.28" />
               </>
             ) : (
               <>
-                <stop offset="0%" stopColor="#E6DCC8" stopOpacity="0.58" />
-                <stop offset="52%" stopColor="#FFFFFF" stopOpacity="0.5" />
-                <stop offset="100%" stopColor="#5EA8A7" stopOpacity="0.26" />
+                <stop offset="0%" stopColor="#F5CA82" stopOpacity="0.72" />
+                <stop offset="52%" stopColor="#FFF0D2" stopOpacity="0.56" />
+                <stop offset="100%" stopColor="#D49542" stopOpacity="0.26" />
               </>
             )}
           </linearGradient>
 
           <linearGradient id={`${gid}-accent`} x1="150" y1="124" x2="22" y2="62" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor={isLight ? "#1F6E6D" : "#5EA8A7"} stopOpacity={isLight ? "0.42" : "0.5"} />
-            <stop offset="100%" stopColor={isLight ? "#8A8275" : "#E6DCC8"} stopOpacity="0.08" />
+            <stop offset="0%" stopColor={isLight ? "#A67C44" : "#F3C376"} stopOpacity={isLight ? "0.48" : "0.62"} />
+            <stop offset="100%" stopColor={isLight ? "#D6B98C" : "#B87D32"} stopOpacity="0.08" />
           </linearGradient>
         </defs>
 
@@ -221,35 +221,44 @@ export function HeroLaptopStage({ ready = true }: { ready?: boolean }) {
       initial={{ opacity: 0, y: 18, scale: 0.978 }}
       animate={ready ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: 18, scale: 0.978 }}
       transition={{ duration: 0.72, delay: ready ? 0.1 : 0, ease: EASE_APPLE }}
-      className="relative mx-auto w-full max-w-[630px] select-none overflow-visible"
+      className="relative mx-auto w-full max-w-[660px] select-none overflow-visible"
     >
-      {/* Delicate ambient studio halo behind laptop + fins */}
+      {/* Delicate ambient champagne-gold studio halo behind laptop + fins */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-x-8 -top-6 -bottom-4 overflow-hidden rounded-3xl opacity-65 blur-3xl"
+        className="pointer-events-none absolute -inset-x-10 -top-8 -bottom-6 overflow-hidden rounded-full opacity-75 blur-3xl"
         style={{
           background: isLight
-            ? "radial-gradient(ellipse 64% 52% at 50% 50%, rgba(31, 110, 109, 0.10), rgba(180, 168, 146, 0.14) 46%, transparent 74%)"
-            : "radial-gradient(ellipse 64% 52% at 50% 50%, rgba(94, 168, 167, 0.15), rgba(226, 214, 192, 0.08) 46%, transparent 74%)",
+            ? "radial-gradient(ellipse 66% 54% at 50% 52%, rgba(196, 146, 74, 0.16), rgba(214, 185, 140, 0.12) 48%, transparent 76%)"
+            : "radial-gradient(ellipse 68% 56% at 50% 54%, rgba(232, 174, 88, 0.18), rgba(247, 208, 142, 0.08) 48%, transparent 76%)",
         }}
       />
 
-      {/* Symmetrical secondary wing-inspired architectural fins behind the laptop */}
+      {/* Symmetrical wing-inspired architectural fins matched to champagne-gold */}
       <div data-testid="hero-laptop-wings" aria-hidden="true">
         <ArchitecturalHeroFins side="left" ready={ready} isLight={isLight} />
         <ArchitecturalHeroFins side="right" ready={ready} isLight={isLight} />
       </div>
 
-      {/* Central studio laptop frame — full 16:9 proportions, zero dark crushing overlay */}
+      {/* Seamless edge-feathered hero visual — melts into the stage without a pasted box border */}
       <div
-        className={`relative z-10 overflow-hidden rounded-2xl border bg-[#0a0a0b] ${
+        className={`relative z-10 overflow-hidden ${
           isLight
-            ? "border-black/15 ring-1 ring-black/5"
-            : "border-white/12 ring-1 ring-inset ring-white/[0.07]"
+            ? "rounded-3xl bg-[#070605] shadow-[0_24px_60px_-20px_rgba(32,24,14,0.38)]"
+            : ""
         }`}
-        style={{ boxShadow: "var(--shadow-stage)" }}
+        style={
+          isLight
+            ? undefined
+            : {
+                WebkitMaskImage:
+                  "radial-gradient(ellipse 84% 82% at 50% 52%, #000 48%, rgba(0,0,0,0.62) 70%, rgba(0,0,0,0.12) 88%, transparent 98%)",
+                maskImage:
+                  "radial-gradient(ellipse 84% 82% at 50% 52%, #000 48%, rgba(0,0,0,0.62) 70%, rgba(0,0,0,0.12) 88%, transparent 98%)",
+              }
+        }
       >
-        <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#0a0a0b]">
+        <div className="relative aspect-[16/9] w-full overflow-hidden">
           {!imgError ? (
             /* eslint-disable-next-line @next/next/no-img-element */
             <img
@@ -265,26 +274,27 @@ export function HeroLaptopStage({ ready = true }: { ready?: boolean }) {
             <StudioLaptopVectorFallback />
           )}
 
-          {/* Subtle top specular glass rim only — never darkens the laptop or its display */}
+          {/* Soft peripheral blend vignette so edges fuse naturally into the surrounding canvas */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-px"
+            className="pointer-events-none absolute inset-0"
             style={{
-              background:
-                "linear-gradient(90deg, transparent 8%, rgba(255,255,255,0.22) 50%, transparent 92%)",
+              background: isLight
+                ? "radial-gradient(ellipse 94% 90% at 50% 50%, transparent 68%, rgba(7,6,5,0.45) 100%)"
+                : "radial-gradient(ellipse 92% 88% at 50% 50%, transparent 62%, rgba(9,9,11,0.55) 86%, rgba(9,9,11,0.92) 100%)",
             }}
           />
         </div>
       </div>
 
-      {/* Grounded hairline studio horizon */}
+      {/* Grounded hairline champagne-gold studio horizon */}
       <div
         aria-hidden="true"
-        className="relative z-10 mx-auto mt-1.5 h-px w-2/3 opacity-70"
+        className="relative z-10 mx-auto mt-1 h-px w-2/3 opacity-75"
         style={{
           background: isLight
-            ? "linear-gradient(90deg, transparent, rgba(24,24,27,0.22), transparent)"
-            : "linear-gradient(90deg, transparent, rgba(229,219,200,0.26), transparent)",
+            ? "linear-gradient(90deg, transparent, rgba(166,124,68,0.34), transparent)"
+            : "linear-gradient(90deg, transparent, rgba(243,195,118,0.36), transparent)",
         }}
       />
     </motion.div>

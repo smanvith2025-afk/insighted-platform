@@ -192,7 +192,7 @@ describe("HeroLaptopStage", () => {
     render(<HeroLaptopStage ready={true} />);
 
     expect(screen.getByTestId("hero-laptop-wings")).toBeInTheDocument();
-    const img = screen.getByAltText("Precision aluminum engineering laptop") as HTMLImageElement;
+    const img = screen.getByAltText("InsightEd — Explore, Compare, Choose Smarter") as HTMLImageElement;
     expect(img).toBeInTheDocument();
     expect(img.getAttribute("src")).toBe("/images/hero-laptop.jpg");
 
