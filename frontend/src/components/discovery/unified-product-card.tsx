@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronDown, Check, ArrowUpRight } from "lucide-react";
 import { ExpandableSection } from "@/components/motion/motion-primitives";
 import { formatINR } from "@/lib/format";
+import type { BudgetStatusInfo, PriceProvenanceInfo } from "@/lib/discovery-pricing-api";
 
 export interface UnifiedDiscoveryCardData {
   product_id: string;
@@ -31,6 +32,10 @@ export interface UnifiedDiscoveryCardData {
   price_state: string;
   freshness_tier: string;
   price_inr: string | null;
+  price_source_kind?: string;
+  price_provenance?: PriceProvenanceInfo | null;
+  secondary_price_reference?: (PriceProvenanceInfo & { price_inr: string; price_state: string }) | null;
+  budget_status?: BudgetStatusInfo | null;
   price_notice: string | null;
   match_score?: number;
   evidence_confidence?: "high" | "medium" | "low";
@@ -134,16 +139,22 @@ function CategorySilhouette({ kind, brand }: { kind: ReturnType<typeof getCatego
   );
 }
 
-function priceBadge(state: string): { label: string; style: React.CSSProperties } {
-  if (state === "live") {
+function priceBadge(state: string, sourceKind?: string): { label: string; style: React.CSSProperties } {
+  if (sourceKind === "converted_international_reference") {
     return {
-      label: "Verified live",
+      label: "Intl. ref. (est.)",
+      style: { backgroundColor: "var(--accent-soft)", color: "var(--accent)", borderColor: "var(--border-subtle)" },
+    };
+  }
+  if (state === "live" || sourceKind === "verified_indian_live") {
+    return {
+      label: "Indian live",
       style: { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "var(--ok-border)" },
     };
   }
-  if (state === "cached") {
+  if (state === "cached" || sourceKind === "cached_indian_retailer") {
     return {
-      label: "Cached price",
+      label: "Indian cached",
       style: { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)", borderColor: "var(--warn-border)" },
     };
   }
@@ -157,6 +168,19 @@ function priceBadge(state: string): { label: string; style: React.CSSProperties 
     label: "Price unavailable",
     style: { backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)", borderColor: "var(--border-subtle)" },
   };
+}
+
+function budgetPillStyle(status?: string): React.CSSProperties {
+  if (status === "within_budget" || status === "at_budget") {
+    return { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)" };
+  }
+  if (status === "slightly_over_budget") {
+    return { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)" };
+  }
+  if (status === "substantially_over_budget") {
+    return { backgroundColor: "var(--error-bg)", color: "var(--error-text)" };
+  }
+  return { backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" };
 }
 
 function evidenceBadge(level?: string): { label: string; style: React.CSSProperties } {
@@ -198,9 +222,12 @@ export function UnifiedProductCard({
   const [imgFailed, setImgFailed] = useState(false);
 
   const kind = getCategoryKind(item.title);
-  const pBadge = priceBadge(item.price_state);
+  const pBadge = priceBadge(item.price_state, item.price_source_kind);
   const eBadge = evidenceBadge(item.evidence_confidence);
   const verifiedSpecCount = item.specifications.filter((s) => s.is_verified).length;
+  const prov = item.price_provenance;
+  const bStat = item.budget_status;
+  const showBudgetPill = bStat && bStat.status !== "no_budget_limit" && bStat.status !== "price_unavailable";
 
   // Order key hardware specs cleanly so CPU/GPU/RAM/Storage scan first
   const orderedSpecs = [...item.specifications].sort((a, b) => {
@@ -320,6 +347,26 @@ export function UnifiedProductCard({
                 {pBadge.label}
               </span>
             </div>
+            {(prov?.is_international_reference && prov.native_price && prov.native_currency) || showBudgetPill ? (
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                {prov?.is_international_reference && prov.native_price && prov.native_currency ? (
+                  <span className="text-[var(--text-muted)]">
+                    Ref: {Number(prov.native_price).toLocaleString()} {prov.native_currency}
+                    {prov.is_family_level_price ? " · family" : ""}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                {showBudgetPill && (
+                  <span
+                    style={budgetPillStyle(bStat.status)}
+                    className="rounded px-1.5 py-0.5 font-medium"
+                  >
+                    {bStat.label}
+                  </span>
+                )}
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
               <span className="truncate">
                 {item.review_summary?.pro_score_label

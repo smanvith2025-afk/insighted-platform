@@ -21,6 +21,7 @@ from app.core.safe_http import DnsResolver, SafeHttpClient, SafeHttpError
 from app.modules.discovery.identity import sanitize_text, slugify
 from app.modules.discovery.open_world.extractors import ExtractedOffer, sanitize_untrusted_web_text
 from app.modules.discovery.open_world.models import DiscoverySource
+from app.modules.discovery.open_world.notebookcheck_price import parse_notebookcheck_price
 from app.modules.discovery.open_world.query_understanding import DiscoveryIntent
 from app.modules.discovery.open_world.search_providers import (
     DiscoveredCandidatePayload,
@@ -834,6 +835,22 @@ class NotebookcheckAdapter:
                 }
             )
 
+        # Extract international reference price from Notebookcheck specs table (never fabricated!)
+        nb_offer: ExtractedOffer | None = None
+        parsed_nb_price = parse_notebookcheck_price(
+            spec_map.get("price"),
+            fallback_text=desc_raw if not spec_map.get("price") else None,
+        )
+        if parsed_nb_price is not None:
+            nb_offer = ExtractedOffer(
+                selling_price=parsed_nb_price.amount,
+                currency=parsed_nb_price.currency,
+                availability="unknown",
+                seller_url=source_url,
+                is_family_level_price=parsed_nb_price.is_family_level,
+                raw_price_text=parsed_nb_price.raw_text,
+            )
+
         # Keep uncertain identity cleanly tagged when no exact MPN exists
         has_core_specs = {"cpu", "gpu", "ram_gb"}.issubset(specs.keys())
         identity_status = "verified" if (model_number or has_core_specs) else "uncertain"
@@ -848,11 +865,19 @@ class NotebookcheckAdapter:
             sku=model_number,
             region_code="GLOBAL",
             specifications=specs,
-            raw_evidence={"description": desc_raw[:800], "family_name": fam_name},
+            raw_evidence={
+                "description": desc_raw[:800],
+                "family_name": fam_name,
+                "review_published_at": pro_review.get("published_at") if pro_review else None,
+                "price_market_code": parsed_nb_price.market_code if parsed_nb_price else None,
+            },
             evidence_type="open_spec_catalog",
             extractor_used="json_ld",
             source_type="open_spec_catalog",
             extraction_confidence=Decimal("0.900"),
+            offer=nb_offer,
+            seller_name="Notebookcheck International Reference" if nb_offer else None,
+            seller_domain="www.notebookcheck.net" if nb_offer else None,
             family_slug=fam_slug,
             family_name=fam_name,
             generation_year=gen_year,

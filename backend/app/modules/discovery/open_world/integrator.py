@@ -614,10 +614,15 @@ async def integrate_candidate(
     offer_enriched = False
     if (
         payload.offer is not None
-        and not payload.offer.is_family_level_price
         and payload.offer.selling_price is not None
         and payload.offer.currency
-        and _offer_matches_variant_config(variant, payload)
+        and (
+            source.source_key == "notebookcheck_catalog"
+            or (
+                not payload.offer.is_family_level_price
+                and _offer_matches_variant_config(variant, payload)
+            )
+        )
     ):
         offer_enriched = await _try_enrich_offer(
             db,
@@ -659,6 +664,55 @@ async def _try_enrich_offer(
     offer_data = payload.offer
     if offer_data is None or offer_data.selling_price is None or not offer_data.currency:
         return False
+
+    # Route Notebookcheck international reference prices through Frankfurter FX conversion
+    if source.source_key == "notebookcheck_catalog":
+        from app.modules.discovery.open_world.notebookcheck_price import (
+            ParsedNotebookcheckPrice,
+            upsert_notebookcheck_reference_offer,
+        )
+        from app.modules.pricing.frankfurter import convert_international_price
+
+        fx_res = await convert_international_price(
+            db,
+            offer_data.selling_price,
+            offer_data.currency,
+            now=now,
+        )
+        if fx_res is None:
+            return False
+        is_exact_cfg = bool(
+            not offer_data.is_family_level_price and _offer_matches_variant_config(variant, payload)
+        )
+        parsed = ParsedNotebookcheckPrice(
+            amount=offer_data.selling_price,
+            currency=offer_data.currency.strip().upper(),
+            market_code=str((payload.raw_evidence or {}).get("price_market_code") or "GLOBAL"),
+            is_family_level=not is_exact_cfg,
+            raw_text=str(offer_data.raw_price_text or f"{offer_data.selling_price} {offer_data.currency}"),
+        )
+        pub_dt: datetime | None = None
+        raw_pub = (payload.raw_evidence or {}).get("review_published_at")
+        if isinstance(raw_pub, str) and raw_pub.strip():
+            try:
+                pub_dt = datetime.fromisoformat(raw_pub.strip().replace("Z", "+00:00"))
+            except ValueError:
+                pub_dt = None
+        try:
+            _, action = await upsert_notebookcheck_reference_offer(
+                db,
+                variant=variant,
+                source_url=offer_data.seller_url,
+                parsed=parsed,
+                fx_result=fx_res,
+                prov=prov,
+                is_family_level=not is_exact_cfg,
+                review_published_at=pub_dt,
+                now=now,
+            )
+            return action in {"created", "updated"}
+        except Exception:
+            return False
 
     # Reuse an existing disabled/structural ProviderConfig if present (NEVER enables disabled providers!)
     pc = (await db.execute(select(ProviderConfig).limit(1))).scalar_one_or_none()
@@ -755,8 +809,14 @@ def format_canonical_card(
     brand: Brand | None,
     specs: list[ProductSpecification],
     best_offer: Offer | None,
+    *,
+    price_provenance: dict[str, Any] | None = None,
+    secondary_price_reference: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Serialize a verified canonical product/variant with honest price state."""
+    """Serialize a verified canonical product/variant with honest price provenance."""
+    from app.modules.discovery.open_world.notebookcheck_price import classify_offer_provenance
+
+    prov_info = price_provenance if price_provenance is not None else classify_offer_provenance(best_offer)
     return {
         "product_id": str(prod.id),
         "variant_id": str(variant.id),
@@ -790,10 +850,9 @@ def format_canonical_card(
         "price_state": best_offer.price_state if best_offer else "unavailable",
         "freshness_tier": best_offer.freshness_tier if best_offer else "unavailable",
         "price_inr": str(best_offer.current_price) if best_offer else None,
+        "price_source_kind": prov_info["price_source_kind"],
+        "price_provenance": prov_info,
+        "secondary_price_reference": secondary_price_reference,
         "shipping_unknown": (best_offer.shipping_charge is None) if best_offer else True,
-        "price_notice": (
-            None
-            if best_offer
-            else "Verified specifications available; live seller price currently unavailable."
-        ),
+        "price_notice": prov_info["note"],
     }

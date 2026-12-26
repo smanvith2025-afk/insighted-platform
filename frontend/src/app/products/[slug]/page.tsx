@@ -1260,32 +1260,56 @@ export default function ProductDetailPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {offers.map((offer) => (
-                    <tr key={offer.id} className="hover:bg-[var(--bg-elevated)]/40">
-                      <td className="py-2.5 pr-4 font-medium text-[var(--text-primary)]">{offer.seller.name}</td>
-                      <td className="py-2.5 pr-4 capitalize text-[var(--text-secondary)]">{offer.item_condition}</td>
-                      <td className="tabular-nums py-2.5 pr-4 font-mono text-[var(--text-primary)]">
-                        {formatINR(Number(offer.comparable_total_inr ?? offer.base_known_cost_inr))}
-                      </td>
-                      <td className="py-2.5 pr-4 text-[var(--text-secondary)]">
-                        {offer.shipping_unknown ? "Shipping unknown" : offer.shipping_charge_inr ? `Ship ${formatINR(Number(offer.shipping_charge_inr))}` : "Free"} · Tax {offer.tax_status}
-                      </td>
-                      <td className="py-2.5 pr-4">
-                        <PriceFreshnessBadge priceState={offer.price_state} freshnessTier={offer.freshness_tier} />
-                      </td>
-                      <td className="py-2.5">
-                        <a
-                          href={offer.seller_url}
-                          target="_blank"
-                          rel="noopener noreferrer nofollow sponsored"
-                          className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline"
-                        >
-                          Open
-                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                        </a>
-                      </td>
-                    </tr>
-                  ))}
+                  {offers.map((offer) => {
+                    const isIntlRef =
+                      offer.seller.domain === "www.notebookcheck.net" ||
+                      offer.seller.name.toLowerCase().includes("notebookcheck") ||
+                      (offer.native_currency !== null && offer.native_currency.toUpperCase() !== "INR");
+                    return (
+                      <tr key={offer.id} className="hover:bg-[var(--bg-elevated)]/40">
+                        <td className="py-2.5 pr-4">
+                          <div className="font-medium text-[var(--text-primary)]">{offer.seller.name}</div>
+                          {isIntlRef && (
+                            <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                              Converted international reference — not a guaranteed Indian retail price
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-4 capitalize text-[var(--text-secondary)]">{offer.item_condition}</td>
+                        <td className="tabular-nums py-2.5 pr-4 font-mono text-[var(--text-primary)]">
+                          <div>{formatINR(Number(offer.comparable_total_inr ?? offer.base_known_cost_inr))}</div>
+                          {isIntlRef && offer.native_price && offer.native_currency && (
+                            <div className="mt-0.5 text-[10px] font-normal text-[var(--text-muted)]">
+                              Orig: {Number(offer.native_price).toLocaleString()} {offer.native_currency}
+                              {offer.fx_snapshot
+                                ? ` @ ${Number(offer.fx_snapshot.rate).toFixed(4)} (${offer.fx_snapshot.source_name}, ${offer.fx_snapshot.observed_at.slice(0, 10)})`
+                                : ""}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-4 text-[var(--text-secondary)]">
+                          {offer.shipping_unknown ? "Shipping unknown" : offer.shipping_charge_inr ? `Ship ${formatINR(Number(offer.shipping_charge_inr))}` : "Free"} · Tax {offer.tax_status}
+                        </td>
+                        <td className="py-2.5 pr-4">
+                          <PriceFreshnessBadge
+                            priceState={isIntlRef ? "converted_international_reference" : offer.price_state}
+                            freshnessTier={offer.freshness_tier}
+                          />
+                        </td>
+                        <td className="py-2.5">
+                          <a
+                            href={offer.seller_url}
+                            target="_blank"
+                            rel="noopener noreferrer nofollow sponsored"
+                            className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline"
+                          >
+                            {isIntlRef ? "Source" : "Open"}
+                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

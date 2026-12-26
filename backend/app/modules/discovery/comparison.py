@@ -13,9 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.discovery.models import Brand, Product, ProductVariant
 from app.modules.discovery.open_world.integrator import format_canonical_card
+from app.modules.discovery.open_world.notebookcheck_price import select_best_offer_with_provenance
 from app.modules.discovery.open_world.query_understanding import understand_query
 from app.modules.discovery.open_world.ranking import score_and_annotate_card
-from app.modules.pricing.models import Offer
+from app.modules.pricing.models import Offer, Seller
 from app.modules.reviews.collector import collect_reviews_for_variant
 from app.modules.reviews.models import BenchmarkMeasurement, ProfessionalReview, Review
 from app.modules.reviews.service import get_variant_reviews_summary
@@ -205,19 +206,24 @@ async def build_fair_comparison(
         )
         specs_by_vid[vid] = {s.attr_key.lower(): s for s in specs}
 
-        best_offer = (
-            await db.execute(
-                select(Offer)
-                .where(
-                    Offer.variant_id == vid,
-                    Offer.is_active.is_(True),
-                    Offer.anomaly_flagged.is_(False),
-                    Offer.item_condition == "new",
+        var_offer_pairs = list(
+            (
+                await db.execute(
+                    select(Offer, Seller.name)
+                    .join(Seller, Seller.id == Offer.seller_id)
+                    .where(
+                        Offer.variant_id == vid,
+                        Offer.is_active.is_(True),
+                        Offer.anomaly_flagged.is_(False),
+                        Offer.item_condition == "new",
+                    )
+                    .order_by(Offer.current_price.asc())
                 )
-                .order_by(Offer.current_price.asc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+            ).all()
+        )
+        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
+            [(o, sn) for o, sn in var_offer_pairs]
+        )
         offers_by_vid[vid] = best_offer
 
         rev_dto = await get_variant_reviews_summary(db, vid)
@@ -231,7 +237,15 @@ async def build_fair_comparison(
         )
         bms_by_vid[vid] = bms
 
-        card = format_canonical_card(product, variant, brand, specs, best_offer)
+        card = format_canonical_card(
+            product,
+            variant,
+            brand,
+            specs,
+            best_offer,
+            price_provenance=best_prov,
+            secondary_price_reference=secondary_ref,
+        )
         pro_list = rev_dict.get("professional_reviews") or []
         scored_pr = next(
             (p for p in pro_list if p.get("score_value") is not None and p.get("score_scale")),
@@ -275,6 +289,10 @@ async def build_fair_comparison(
                 "hard_constraints_status": annotated["hard_constraints_status"],
                 "price_inr": str(best_offer.current_price) if best_offer else None,
                 "price_state": best_offer.price_state if best_offer else "unavailable",
+                "price_source_kind": best_prov["price_source_kind"],
+                "price_provenance": best_prov,
+                "secondary_price_reference": secondary_ref,
+                "budget_status": annotated.get("budget_status"),
                 "seller_url": best_offer.seller_url if best_offer else None,
                 "review_coverage_state": rev_dict.get("coverage_state"),
                 "category_counts": rev_dict.get("category_counts"),
@@ -451,7 +469,18 @@ def _compute_fair_verdict(
     uncertainties: list[str] = []
     for h in headers:
         if h["price_state"] == "unavailable":
-            uncertainties.append(f"{h['product_title']}: live INR price currently unavailable.")
+            uncertainties.append(f"{h['product_title']}: INR price currently unavailable.")
+        elif h.get("price_source_kind") == "converted_international_reference":
+            prov = h.get("price_provenance") or {}
+            nat = (
+                f" ({prov['native_price']} {prov['native_currency']})"
+                if prov.get("native_price") and prov.get("native_currency")
+                else ""
+            )
+            uncertainties.append(
+                f"{h['product_title']}: price is a converted Notebookcheck international reference{nat}, "
+                "not a guaranteed Indian retail selling price."
+            )
         if h["review_coverage_state"] == "no_reviews_found":
             uncertainties.append(f"{h['product_title']}: no owner/professional reviews extracted yet.")
         elif h["review_coverage_state"] == "extracted_family_only":

@@ -4,7 +4,10 @@ import { StatusBadge, type BadgeTone } from "@/components/status-badge";
 const STATE_CONFIG: Record<string, { label: string; tone: BadgeTone }> = {
   live: { label: "Live Verified", tone: "ok" },
   live_verified: { label: "Live Verified", tone: "ok" },
+  verified_indian_live: { label: "Indian Offer · Live", tone: "ok" },
   cached: { label: "Cached Price", tone: "warn" },
+  cached_indian_retailer: { label: "Indian Offer · Cached", tone: "warn" },
+  converted_international_reference: { label: "Intl. Reference (INR Est.)", tone: "neutral" },
   community_verified: { label: "Community Verified", tone: "neutral" },
   unavailable: { label: "Price Unavailable", tone: "error" },
   stale: { label: "Stale Price", tone: "warn" },

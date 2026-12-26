@@ -21,6 +21,9 @@ from app.modules.discovery.models import Brand, Product, ProductCategory, Produc
 from app.modules.discovery.open_world.identity_and_evidence import resolve_and_verify_candidate
 from app.modules.discovery.open_world.integrator import format_canonical_card, integrate_candidate
 from app.modules.discovery.open_world.models import DiscoveryCandidate, DiscoveryJob, DiscoverySource
+from app.modules.discovery.open_world.notebookcheck_price import (
+    select_best_offer_with_provenance,
+)
 from app.modules.discovery.open_world.query_understanding import DiscoveryIntent, understand_query
 from app.modules.discovery.open_world.ranking import score_and_annotate_card as _brand_neutral_score
 from app.modules.discovery.open_world.ranking import sort_and_group_cards as _sort_and_group_cards
@@ -31,7 +34,7 @@ from app.modules.discovery.open_world.search_providers import (
     build_default_open_world_adapters,
 )
 from app.modules.discovery.open_world.source_registry import seed_discovery_sources
-from app.modules.pricing.models import Offer
+from app.modules.pricing.models import Offer, Seller
 from app.modules.reviews.models import ProfessionalReview, Review, ReviewTopicSentiment
 from app.modules.specifications.models import ProductSpecification
 
@@ -289,21 +292,26 @@ async def find_local_matches(
 
     raw_cards = await _hydrate_variant_cards(db, variants)
 
-    # Budget filter: exclude ONLY offers with a KNOWN price above budget_max_inr (keep unpriced items visible!)
+    # Smart budget handling: keep within-budget, unpriced, AND strong matches slightly over budget (<=22%)
+    # plus exceptional matches (>88 fit) substantially over budget with transparent labels.
     filtered: list[dict[str, Any]] = []
     for c in raw_cards:
-        price_str = c.get("price_inr")
-        if price_str is not None:
-            p_dec = Decimal(price_str)
-            if intent.budget_max_inr is not None and p_dec > intent.budget_max_inr:
-                continue
-            if intent.budget_min_inr is not None and p_dec < intent.budget_min_inr:
-                continue
-        scored, _, _, _ = _score_and_annotate_card(
+        scored, m_score, _, _ = _score_and_annotate_card(
             c,
             intent,
             is_exact_sku=uuid.UUID(c["variant_id"]) in exact_ids,
         )
+        price_str = scored.get("price_inr")
+        b_stat = (scored.get("budget_status") or {}).get("status")
+        if price_str is not None:
+            p_dec = Decimal(price_str)
+            if intent.budget_min_inr is not None and p_dec < intent.budget_min_inr:
+                continue
+            if intent.budget_max_inr is not None:
+                if b_stat == "slightly_over_budget" and m_score < 72.0:
+                    continue
+                if b_stat == "substantially_over_budget" and m_score < 88.0:
+                    continue
         filtered.append(scored)
 
     should_group = not (intent.product_family or intent.sku or intent.model_number)
@@ -334,10 +342,11 @@ async def _hydrate_variant_cards(
         await db.execute(select(ProductSpecification).where(ProductSpecification.variant_id.in_(var_ids)))
     ).scalars().all():
         specs_by_var[sp.variant_id].append(sp)
-    best_offer_by_var: dict[uuid.UUID, Offer] = {}
-    for off in (
+    offers_by_var: dict[uuid.UUID, list[tuple[Offer, str]]] = {vid: [] for vid in var_ids}
+    for off, sname in (
         await db.execute(
-            select(Offer)
+            select(Offer, Seller.name)
+            .join(Seller, Seller.id == Offer.seller_id)
             .where(
                 Offer.variant_id.in_(var_ids),
                 Offer.is_active.is_(True),
@@ -346,8 +355,8 @@ async def _hydrate_variant_cards(
             )
             .order_by(Offer.current_price.asc())
         )
-    ).scalars().all():
-        best_offer_by_var.setdefault(off.variant_id, off)
+    ).all():
+        offers_by_var[off.variant_id].append((off, sname))
 
     # Hydrate real review intelligence summary (professional + owner + topic counts)
     pro_by_var: dict[uuid.UUID, list[ProfessionalReview]] = {vid: [] for vid in var_ids}
@@ -395,12 +404,17 @@ async def _hydrate_variant_cards(
         if prod is None:
             continue
         brand = brands.get(prod.brand_id) if prod.brand_id else None
+        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
+            offers_by_var.get(var.id, [])
+        )
         card = format_canonical_card(
             prod,
             var,
             brand,
             specs_by_var.get(var.id, []),
-            best_offer_by_var.get(var.id),
+            best_offer,
+            price_provenance=best_prov,
+            secondary_price_reference=secondary_ref,
         )
         exact_pro = list(pro_by_var.get(var.id) or [])
         exact_pro_ids = {p.id for p in exact_pro}
@@ -596,8 +610,8 @@ async def run_discovery_search(
     coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
-    # Always-on cache key (v5 — strict suitability/evidence separation + unknown handling)
-    cache_key = f"cache:owd:query:v5:{intent.query_hash}"
+    # Always-on cache key (v6 — Notebookcheck intl reference pricing + budget intelligence)
+    cache_key = f"cache:owd:query:v6:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:

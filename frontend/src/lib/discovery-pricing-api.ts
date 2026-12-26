@@ -209,6 +209,13 @@ export interface OfferSeller {
   reliability_score: string | null;
 }
 
+export interface OfferFxSnapshotDTO {
+  rate: string;
+  source_name: string;
+  observed_at: string;
+  disclaimer?: string;
+}
+
 export interface OfferDTO {
   id: string;
   variant_id: string;
@@ -216,6 +223,7 @@ export interface OfferDTO {
   current_price_inr: string;
   native_price: string | null;
   native_currency: string | null;
+  fx_snapshot?: OfferFxSnapshotDTO | null;
   mrp_inr: string | null;
   discount_amount_inr: string | null;
   discount_pct: string | null;
@@ -1213,6 +1221,46 @@ export interface CompareFullRow {
   cells: CompareFullCell[];
 }
 
+export interface PriceProvenanceInfo {
+  price_source_kind:
+    | "verified_indian_live"
+    | "cached_indian_retailer"
+    | "converted_international_reference"
+    | "community_verified"
+    | "unavailable";
+  price_label: string;
+  is_reference_price: boolean;
+  is_international_reference: boolean;
+  is_family_level_price: boolean;
+  match_level: "exact_configuration" | "family_level" | null;
+  seller_name: string | null;
+  source_url: string | null;
+  native_price: string | null;
+  native_currency: string | null;
+  fx_rate_to_inr: string | null;
+  fx_source: string | null;
+  fx_observed_at: string | null;
+  note: string | null;
+}
+
+export interface BudgetStatusInfo {
+  status:
+    | "no_budget_limit"
+    | "within_budget"
+    | "at_budget"
+    | "slightly_over_budget"
+    | "substantially_over_budget"
+    | "price_unavailable";
+  budget_max_inr: string | null;
+  price_inr: string | null;
+  delta_inr: string | null;
+  over_budget_amount_inr: string | null;
+  over_budget_pct: number | null;
+  is_reference_price: boolean;
+  label: string;
+  justification?: string;
+}
+
 export interface CompareFullHeader {
   variant_id: string;
   slug: string;
@@ -1229,6 +1277,10 @@ export interface CompareFullHeader {
   hard_constraints_status: string;
   price_inr: string | null;
   price_state: string;
+  price_source_kind?: string;
+  price_provenance?: PriceProvenanceInfo | null;
+  secondary_price_reference?: (PriceProvenanceInfo & { price_inr: string; price_state: string }) | null;
+  budget_status?: BudgetStatusInfo | null;
   seller_url: string | null;
   review_coverage_state: string | null;
   category_counts: Record<string, number> | null;

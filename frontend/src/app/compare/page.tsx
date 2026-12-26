@@ -454,9 +454,38 @@ function CompareInner() {
                           </div>
                           <div className="tabular-nums pt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
                             {h.price_inr !== null ? formatINR(Number(h.price_inr)) : "Price unavailable"}
-                            <span className="ml-1.5 text-[10px] font-normal text-[var(--text-muted)]">
-                              ({h.price_state})
-                            </span>
+                            <div className="mt-0.5 text-[10px] font-normal text-[var(--text-muted)]">
+                              {h.price_source_kind === "converted_international_reference"
+                                ? `Intl. ref.${
+                                    h.price_provenance?.native_price && h.price_provenance?.native_currency
+                                      ? ` (${Number(h.price_provenance.native_price).toLocaleString()} ${h.price_provenance.native_currency})`
+                                      : ""
+                                  }${h.price_provenance?.is_family_level_price ? " · family" : ""}`
+                                : h.price_source_kind === "verified_indian_live"
+                                  ? "Verified Indian retailer offer"
+                                  : h.price_source_kind === "cached_indian_retailer"
+                                    ? "Cached Indian retailer offer"
+                                    : h.price_state === "unavailable"
+                                      ? "No INR price available"
+                                      : h.price_state}
+                            </div>
+                            {h.budget_status &&
+                              h.budget_status.status !== "no_budget_limit" &&
+                              h.budget_status.status !== "price_unavailable" && (
+                                <div
+                                  className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={
+                                    h.budget_status.status === "within_budget" ||
+                                    h.budget_status.status === "at_budget"
+                                      ? { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)" }
+                                      : h.budget_status.status === "slightly_over_budget"
+                                        ? { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)" }
+                                        : { backgroundColor: "var(--error-bg)", color: "var(--error-text)" }
+                                  }
+                                >
+                                  {h.budget_status.label}
+                                </div>
+                              )}
                           </div>
                         </div>
                         <button

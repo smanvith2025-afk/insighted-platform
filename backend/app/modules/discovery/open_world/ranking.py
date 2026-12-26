@@ -727,6 +727,93 @@ def _classify_evidence_readiness(
     return "insufficiently_verified"
 
 
+_SLIGHT_OVER_BUDGET_MAX_PCT = 22.0
+_STRONG_FIT_FOR_SLIGHT_OVER = 72.0
+_EXCEPTIONAL_FIT_FOR_SUBSTANTIAL_OVER = 88.0
+
+
+def evaluate_budget_status(
+    price_inr: Decimal | str | None,
+    budget_max_inr: Decimal | None,
+    *,
+    is_reference_price: bool = False,
+) -> dict[str, Any]:
+    """Compute honest, transparent budget evaluation for Indian & converted international prices."""
+    if budget_max_inr is None:
+        return {
+            "status": "no_budget_limit" if price_inr is not None else "price_unavailable",
+            "budget_max_inr": None,
+            "price_inr": str(price_inr) if price_inr is not None else None,
+            "delta_inr": None,
+            "over_budget_amount_inr": None,
+            "over_budget_pct": None,
+            "is_reference_price": is_reference_price,
+            "label": "No budget limit" if price_inr is not None else "Price unavailable",
+        }
+
+    if price_inr is None:
+        return {
+            "status": "price_unavailable",
+            "budget_max_inr": str(budget_max_inr),
+            "price_inr": None,
+            "delta_inr": None,
+            "over_budget_amount_inr": None,
+            "over_budget_pct": None,
+            "is_reference_price": False,
+            "label": "Price unavailable",
+        }
+
+    p_dec = price_inr if isinstance(price_inr, Decimal) else Decimal(str(price_inr))
+    diff = p_dec - budget_max_inr
+    ref_tag = " (intl. ref.)" if is_reference_price else ""
+
+    if diff < Decimal("0"):
+        return {
+            "status": "within_budget",
+            "budget_max_inr": str(budget_max_inr),
+            "price_inr": str(p_dec),
+            "delta_inr": str(diff),
+            "over_budget_amount_inr": "0.00",
+            "over_budget_pct": 0.0,
+            "is_reference_price": is_reference_price,
+            "label": f"Within budget{ref_tag}",
+        }
+    if diff == Decimal("0"):
+        return {
+            "status": "at_budget",
+            "budget_max_inr": str(budget_max_inr),
+            "price_inr": str(p_dec),
+            "delta_inr": "0.00",
+            "over_budget_amount_inr": "0.00",
+            "over_budget_pct": 0.0,
+            "is_reference_price": is_reference_price,
+            "label": f"At budget{ref_tag}",
+        }
+
+    pct_over = round(float(diff / budget_max_inr * Decimal("100")), 1) if budget_max_inr > 0 else 0.0
+    if pct_over <= _SLIGHT_OVER_BUDGET_MAX_PCT:
+        return {
+            "status": "slightly_over_budget",
+            "budget_max_inr": str(budget_max_inr),
+            "price_inr": str(p_dec),
+            "delta_inr": str(diff),
+            "over_budget_amount_inr": str(diff),
+            "over_budget_pct": pct_over,
+            "is_reference_price": is_reference_price,
+            "label": f"{_fmt_inr(diff)} above budget (+{pct_over:g}%){ref_tag}",
+        }
+    return {
+        "status": "substantially_over_budget",
+        "budget_max_inr": str(budget_max_inr),
+        "price_inr": str(p_dec),
+        "delta_inr": str(diff),
+        "over_budget_amount_inr": str(diff),
+        "over_budget_pct": pct_over,
+        "is_reference_price": is_reference_price,
+        "label": f"{_fmt_inr(diff)} above budget (+{pct_over:g}%){ref_tag}",
+    }
+
+
 def score_and_annotate_card(
     card: dict[str, Any],
     intent: DiscoveryIntent,
@@ -766,18 +853,47 @@ def score_and_annotate_card(
         failed_reqs.append(f"Brand ({brand}) does not match requested {intent.brand}")
 
     price_str = card.get("price_inr")
+    price_prov = card.get("price_provenance") or {}
+    is_intl_ref = bool(price_prov.get("is_international_reference"))
+    budget_status = evaluate_budget_status(
+        price_str,
+        intent.budget_max_inr,
+        is_reference_price=is_intl_ref,
+    )
+    b_stat = budget_status["status"]
     if intent.budget_max_inr is not None:
         if price_str is not None:
             p_dec = Decimal(str(price_str))
-            if p_dec > intent.budget_max_inr:
+            ref_suffix = " (converted intl. reference)" if is_intl_ref else ""
+            if b_stat in {"within_budget", "at_budget"}:
+                cmp_sym = "=" if b_stat == "at_budget" else "≤"
+                satisfied_reqs.append(
+                    f"Within budget ({_fmt_inr(p_dec)} {cmp_sym} {_fmt_inr(intent.budget_max_inr)}){ref_suffix}"
+                )
+                reasons.append(
+                    f"{'At budget' if b_stat == 'at_budget' else 'Priced within budget'} at "
+                    f"{_fmt_inr(p_dec)}{ref_suffix}"
+                )
+            elif b_stat == "slightly_over_budget":
+                over_amt = Decimal(str(budget_status["over_budget_amount_inr"]))
+                pct_over = float(budget_status["over_budget_pct"])
                 failed_reqs.append(
-                    f"Price {_fmt_inr(p_dec)} exceeds budget {_fmt_inr(intent.budget_max_inr)}"
+                    f"Price {_fmt_inr(p_dec)} is {_fmt_inr(over_amt)} (+{pct_over:g}%) above "
+                    f"{_fmt_inr(intent.budget_max_inr)}{ref_suffix}"
+                )
+                tradeoffs.append(
+                    f"{_fmt_inr(over_amt)} (+{pct_over:g}%) above budget{ref_suffix} — "
+                    "consider only if fit justifies extra cost"
                 )
             else:
-                satisfied_reqs.append(
-                    f"Within budget ({_fmt_inr(p_dec)} ≤ {_fmt_inr(intent.budget_max_inr)})"
+                over_amt = Decimal(str(budget_status["over_budget_amount_inr"]))
+                pct_over = float(budget_status["over_budget_pct"])
+                failed_reqs.append(
+                    f"Price {_fmt_inr(p_dec)} exceeds budget by {_fmt_inr(over_amt)} (+{pct_over:g}%){ref_suffix}"
                 )
-                reasons.append(f"Priced within budget at {_fmt_inr(p_dec)}")
+                tradeoffs.append(
+                    f"Substantially above budget (+{_fmt_inr(over_amt)}, +{pct_over:g}%){ref_suffix}"
+                )
         else:
             gpu_tier = hw["gpu_tier"]
             b_fmt = _fmt_inr(intent.budget_max_inr)
@@ -955,13 +1071,27 @@ def score_and_annotate_card(
     )
 
     # Ranking constraint tier (mathematically ordered, zero evidence-density bonus):
-    # - Tier 0: compliant OR unpriced non-flagship WITH >=60% of query-requested
-    #           suitability weights known (prevents 2-attribute cherry-picking).
-    # - Tier 1: compliant OR unpriced non-flagship WITH <60% of query-requested
-    #           suitability weights known (stays discoverable, needs verification).
+    # - Tier 0: compliant (within/at budget) OR unpriced non-flagship WITH >=60% known query weights.
+    # - Tier 1: compliant/unpriced with <60% known weights (no failed constraints).
     # - Tier 2: unverified explicit spec constraint OR likely-over-budget flagship GPU.
-    # - Tier 3: verified hard-constraint failure (ALWAYS last).
-    if hc_status == "failed":
+    # - Tier 3: strong fit slightly over budget (<=22%, fit>=72) OR exceptional fit (>88)
+    #           substantially over budget — visible with explicit budget delta, never jumps ahead
+    #           of budget-compliant options.
+    # - Tier 4: verified hard-constraint failure (ALWAYS last).
+    non_budget_failed = any(not r.startswith("Price ") for r in failed_reqs)
+    strong_slight_over = (
+        not non_budget_failed
+        and b_stat == "slightly_over_budget"
+        and match_score >= _STRONG_FIT_FOR_SLIGHT_OVER
+    )
+    exceptional_sub_over = (
+        not non_budget_failed
+        and b_stat == "substantially_over_budget"
+        and match_score >= _EXCEPTIONAL_FIT_FOR_SUBSTANTIAL_OVER
+    )
+    if hc_status == "failed" and not strong_slight_over and not exceptional_sub_over:
+        rank_tier = 4
+    elif strong_slight_over or exceptional_sub_over:
         rank_tier = 3
     elif unverified_spec_constraint or likely_over_budget:
         rank_tier = 2
@@ -970,6 +1100,18 @@ def score_and_annotate_card(
     else:
         rank_tier = 0
 
+    if strong_slight_over:
+        budget_status["justification"] = (
+            f"Strong technical fit ({match_score:.1f}/100) slightly above budget "
+            f"by {_fmt_inr(Decimal(str(budget_status['over_budget_amount_inr'])))} "
+            f"(+{budget_status['over_budget_pct']:g}%)."
+        )
+    elif exceptional_sub_over:
+        budget_status["justification"] = (
+            f"Exceptional technical fit ({match_score:.1f}/100), though substantially above budget "
+            f"(+{_fmt_inr(Decimal(str(budget_status['over_budget_amount_inr'])))})."
+        )
+
     enriched = {
         **card,
         "match_score": match_score,
@@ -977,6 +1119,7 @@ def score_and_annotate_card(
         "evidence_score": ev_score,
         "evidence_readiness": evidence_readiness,
         "hard_constraints_status": hc_status,
+        "budget_status": budget_status,
         "evidence_summary": {
             "verified_spec_count": verified_spec_count,
             "total_spec_count": len(specs),
@@ -1043,7 +1186,7 @@ def sort_and_group_cards(
     diversity_score_band: float = 15.0,
 ) -> list[dict[str, Any]]:
     """Sort strictly by exact-SKU & constraint tier first, then pure suitability score."""
-    _fallback_tier = {"satisfied": 0, "unverified": 2, "failed": 3}
+    _fallback_tier = {"satisfied": 0, "unverified": 2, "failed": 4}
 
     def _get_tier(c: dict[str, Any]) -> int:
         rt = c.get("_rank_tier")
