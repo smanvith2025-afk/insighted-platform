@@ -9,6 +9,7 @@ import {
   FEATURE_OPTIONS,
 } from "@/components/discovery/discovery-controls";
 import { UnifiedProductCard } from "@/components/discovery/unified-product-card";
+import { BestRecommendationPanel } from "@/components/discovery/best-recommendation-panel";
 
 const pushMock = vi.fn();
 const replaceMock = vi.fn();
@@ -206,5 +207,87 @@ describe("Student-first unified discovery UI/UX", () => {
     fireEvent.click(toggle);
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
     expect(screen.getByRole("button", { name: /Switch to dark theme/i })).toBeInTheDocument();
+  });
+
+  it("renders BestRecommendationPanel with display/battery evidence, compromises, runner-up comparison, and alternatives", () => {
+    render(
+      <BestRecommendationPanel
+        recommendation={{
+          verdict_title: "Best overall choice",
+          variant_id: "var-ideapad",
+          slug: "lenovo-ideapad-pro-5",
+          title: "Lenovo IdeaPad Pro 5",
+          variant_label: "32GB · 1024GB",
+          brand: "Lenovo",
+          price_inr: "98108.80",
+          price_source_kind: "converted_international_reference",
+          budget_status: {
+            status: "within_budget",
+            budget_max_inr: "200000.00",
+            price_inr: "98108.80",
+            delta_inr: "-101891.20",
+            over_budget_amount_inr: "0.00",
+            over_budget_pct: 0,
+            is_reference_price: true,
+            label: "Within budget (intl. ref.)",
+          },
+          match_score: 84.3,
+          ranking_score: 82.6,
+          evidence_confidence: "high",
+          evidence_readiness: "evidence_rich",
+          why_it_wins: ["Standout OLED display and strong everyday headroom."],
+          display_evidence: {
+            summary: '14" · 2880 X 1800 · OLED · 120 Hz · 1100 nits measured/verified',
+            measured: true,
+            score: 87.1,
+            missing: [],
+          },
+          battery_evidence: {
+            summary: "84 Wh capacity (independent runtime not measured)",
+            evidence_type: "capacity_supporting_only",
+            methodology: "Battery capacity is supporting specification only, not a measured runtime test.",
+            score: 78.0,
+          },
+          advantages: ["Strong display specs (OLED 2880 X 1800)"],
+          compromises: [
+            "Independent Wi-Fi battery runtime is not measured yet for this exact config (only 84 Wh capacity is verified).",
+          ],
+          evidence_summary: {
+            confidence: "high",
+            verified_spec_count: 14,
+            total_spec_count: 15,
+            review_scope: "exact_config",
+            pro_score_label: "Notebookcheck 87/100",
+            owner_review_count: 19,
+            missing_critical: [],
+          },
+          runner_up_comparison: {
+            variant_id: "var-gram",
+            title: "LG Gram 16",
+            variant_label: "16GB · 1024GB",
+            price_inr: "128960.00",
+            why_winner_beats_runner_up: ["Higher display score (87 vs 73)."],
+            what_runner_up_does_better: ["Has an independently measured 18.1 h Wi-Fi battery test."],
+          },
+          priority_alternatives: [
+            {
+              priority: "Verified measured battery endurance",
+              variant_id: "var-gram",
+              title: "LG Gram 16",
+              price_inr: "128960.00",
+              reason: "Independently tested at 18.1 h Wi-Fi surfing (1.20 kg).",
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Best overall choice")).toBeInTheDocument();
+    expect(screen.getByText("Lenovo IdeaPad Pro 5")).toBeInTheDocument();
+    expect(screen.getByText("Within budget (intl. ref.)")).toBeInTheDocument();
+    expect(screen.getByText("Capacity only (unmeasured)")).toBeInTheDocument();
+    expect(screen.getByText(/84 Wh capacity \(independent runtime not measured\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/vs\. Runner-up: LG Gram 16/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verified measured battery endurance:/i)).toBeInTheDocument();
   });
 });

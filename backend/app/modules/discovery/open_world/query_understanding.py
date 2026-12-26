@@ -112,6 +112,10 @@ _USE_CASE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("coding", "programming", "software", "cs", "cse", "btech", "computer science", "developer", "dev",
          "engineering student"),
     ),
+    (
+        "student",
+        ("student", "students", "college", "university", "campus", "study", "classes", "coursework"),
+    ),
 )
 
 _FEATURE_PREF_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -455,6 +459,32 @@ def understand_query(
             continue
         if f_key not in feat_list and any(_matches_term(lowered, kw) for kw in keywords):
             feat_list.append(f_key)
+
+    # Contextual natural-language extraction for compound phrases like
+    # "good display and battery" or "good battery and screen" where the adjective
+    # precedes the first noun and applies to the paired requirement.
+    if (
+        "long_battery" not in feat_list
+        and "long_battery" not in suppressed_feats
+        and _matches_term(lowered, "battery")
+    ):
+        feat_list.append("long_battery")
+    if (
+        "good_display" not in feat_list
+        and "good_display" not in suppressed_feats
+        and (
+            _matches_term(lowered, "good display")
+            or _matches_term(lowered, "good screen")
+            or (
+                (_matches_term(lowered, "display") or _matches_term(lowered, "screen"))
+                and any(
+                    _matches_term(lowered, adj)
+                    for adj in ("good", "great", "best", "excellent", "bright", "sharp", "vivid")
+                )
+            )
+        )
+    ):
+        feat_list.append("good_display")
 
     # Category defaults cleanly via explicit filter, parser hint, brand/family, or laptop feature chips
     cat_slug = category or base.category_hint

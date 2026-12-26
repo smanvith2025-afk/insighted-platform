@@ -29,8 +29,12 @@ from app.modules.discovery.open_world.notebookcheck_price import (
     select_best_offer_with_provenance,
 )
 from app.modules.discovery.open_world.query_understanding import DiscoveryIntent, understand_query
-from app.modules.discovery.open_world.ranking import score_and_annotate_card as _brand_neutral_score
-from app.modules.discovery.open_world.ranking import sort_and_group_cards as _sort_and_group_cards
+from app.modules.discovery.open_world.ranking import (
+    build_benchmarks_summary,
+    score_and_annotate_card as _brand_neutral_score,
+    select_best_recommendation as _select_best_recommendation,
+    sort_and_group_cards as _sort_and_group_cards,
+)
 from app.modules.discovery.open_world.search_providers import (
     OpenWorldSourceAdapter,
     RestrictedSourceStubAdapter,
@@ -39,7 +43,12 @@ from app.modules.discovery.open_world.search_providers import (
 )
 from app.modules.discovery.open_world.source_registry import seed_discovery_sources
 from app.modules.pricing.models import Offer, Seller
-from app.modules.reviews.models import ProfessionalReview, Review, ReviewTopicSentiment
+from app.modules.reviews.models import (
+    BenchmarkMeasurement,
+    ProfessionalReview,
+    Review,
+    ReviewTopicSentiment,
+)
 from app.modules.specifications.models import ProductSpecification
 
 logger = structlog.get_logger(__name__)
@@ -404,6 +413,17 @@ async def _hydrate_variant_cards(
     ).all():
         topics_by_var[tv_vid].append(tv_topic)
 
+    bm_rows_by_var: dict[uuid.UUID, list[BenchmarkMeasurement]] = {}
+    for bm in (
+        await db.execute(
+            select(BenchmarkMeasurement).where(BenchmarkMeasurement.variant_id.in_(var_ids))
+        )
+    ).scalars().all():
+        bm_rows_by_var.setdefault(bm.variant_id, []).append(bm)
+    bm_by_var: dict[uuid.UUID, dict[str, Any]] = {
+        vid: build_benchmarks_summary(rows) for vid, rows in bm_rows_by_var.items()
+    }
+
     # Family-level verified image fallback (read-only hydration; never mutates DB primary_image_url)
     family_img_by_prod: dict[uuid.UUID, str] = {}
     for var_row in variants:
@@ -510,6 +530,7 @@ async def _hydrate_variant_cards(
             "owner_review_count": owner_cnt_by_var.get(var.id, 0),
             "topics": topics_by_var.get(var.id, [])[:5],
         }
+        card["benchmarks_summary"] = bm_by_var.get(var.id, {})
         cards.append(card)
     return cards
 
@@ -630,7 +651,7 @@ async def run_discovery_search(
     local_cards: list[dict[str, Any]] = []
     exact_found = False
     try:
-        local_cards, exact_found = await find_local_matches(db, intent, limit=24, sort_by=sort)
+        local_cards, exact_found = await find_local_matches(db, intent, limit=100, sort_by=sort)
         if local_cards:
             await _incr_metric("local_hits")
     except Exception as exc:
@@ -699,8 +720,8 @@ async def run_discovery_search(
     coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
-    # Always-on cache key (v6 — Notebookcheck intl reference pricing + budget intelligence)
-    cache_key = f"cache:owd:query:v12:{intent.query_hash}"
+    # Always-on cache key (v13 — query-driven intent, battery evidence & best-choice comparison)
+    cache_key = f"cache:owd:query:v13:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:
@@ -740,9 +761,10 @@ async def run_discovery_search(
         job.candidates_discovered = int(cached_payload.get("candidates_discovered", 0))
         job.candidates_verified = int(cached_payload.get("candidates_verified", 0))
         await db.flush()
-        fresh_cards, _ = await find_local_matches(db, intent, limit=24, sort_by=sort)
+        fresh_cards, _ = await find_local_matches(db, intent, limit=100, sort_by=sort)
         unified = _merge_unified(fresh_cards, [])
         priced_res, unpriced_res = _split_pricing_sections(unified)
+        best_rec = _select_best_recommendation(unified, intent)
         return {
             "job_id": str(job.id),
             "status": job.status,
@@ -754,6 +776,7 @@ async def run_discovery_search(
             "budget_resolution": budget_res,
             "applied_features": list(intent.feature_preferences),
             "search_summary": _summary(unified),
+            "best_recommendation": best_rec,
             "unified_results": unified,
             "priced_results": priced_res,
             "unpriced_results": unpriced_res,
@@ -769,6 +792,7 @@ async def run_discovery_search(
         await db.flush()
         unified = _merge_unified(local_cards, [])
         priced_res, unpriced_res = _split_pricing_sections(unified)
+        best_rec = _select_best_recommendation(unified, intent)
         r_counts: dict[str, int] = {}
         for uc in unified:
             rk = str(uc.get("evidence_readiness") or "insufficiently_verified")
@@ -785,6 +809,7 @@ async def run_discovery_search(
             "applied_features": list(intent.feature_preferences),
             "search_summary": _summary(unified),
             "evidence_readiness_counts": r_counts,
+            "best_recommendation": best_rec,
             "unified_results": unified,
             "priced_results": priced_res,
             "unpriced_results": unpriced_res,
@@ -1009,6 +1034,7 @@ async def run_discovery_search(
         readiness_counts[rk] = readiness_counts.get(rk, 0) + 1
 
     priced_res, unpriced_res = _split_pricing_sections(unified)
+    best_rec = _select_best_recommendation(unified, intent)
     return {
         "job_id": str(job.id),
         "status": job.status,
@@ -1021,6 +1047,7 @@ async def run_discovery_search(
         "applied_features": list(intent.feature_preferences),
         "search_summary": _summary(unified),
         "evidence_readiness_counts": readiness_counts,
+        "best_recommendation": best_rec,
         "unified_results": unified,
         "priced_results": priced_res,
         "unpriced_results": unpriced_res,

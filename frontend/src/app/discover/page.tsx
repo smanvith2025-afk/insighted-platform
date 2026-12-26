@@ -12,6 +12,7 @@ import {
   QUICK_START_CHIPS,
 } from "@/components/discovery/discovery-controls";
 import { ResearchProgressPanel } from "@/components/discovery/research-progress-panel";
+import { BestRecommendationPanel } from "@/components/discovery/best-recommendation-panel";
 import {
   type UnifiedDiscoveryCardData,
   UnifiedProductCard,
@@ -475,6 +476,10 @@ function DiscoverExperience() {
             results.filter((r) => r.price_inr === null);
           return (
             <div className="space-y-10">
+              {metaInfo?.best_recommendation && (
+                <BestRecommendationPanel recommendation={metaInfo.best_recommendation} />
+              )}
+
               {/* Section A: Products with Price Available */}
               <section aria-labelledby="priced-results-heading" className="space-y-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">

@@ -15,7 +15,11 @@ from app.modules.discovery.models import Brand, Product, ProductVariant
 from app.modules.discovery.open_world.integrator import format_canonical_card
 from app.modules.discovery.open_world.notebookcheck_price import select_best_offer_with_provenance
 from app.modules.discovery.open_world.query_understanding import understand_query
-from app.modules.discovery.open_world.ranking import score_and_annotate_card
+from app.modules.discovery.open_world.ranking import (
+    build_benchmarks_summary,
+    candidate_ranking_sort_key,
+    score_and_annotate_card,
+)
 from app.modules.pricing.models import Offer, Seller
 from app.modules.reviews.collector import collect_reviews_for_variant
 from app.modules.reviews.models import BenchmarkMeasurement, ProfessionalReview, Review
@@ -110,6 +114,7 @@ class CompareFullRequest(BaseModel):
 
     variant_ids: list[uuid.UUID] = Field(min_length=2, max_length=4)
     workload: str = Field(default="all_round", max_length=40)
+    query: str | None = Field(default=None, max_length=300)
     budget_cap_inr: Decimal | None = Field(default=None, gt=0)
     auto_research: bool = True
     diff_only: bool = False
@@ -130,6 +135,7 @@ async def build_fair_comparison(
     *,
     variant_ids: list[uuid.UUID],
     workload: str = "all_round",
+    query: str | None = None,
     budget_cap_inr: Decimal | None = None,
     auto_research: bool = True,
     diff_only: bool = False,
@@ -181,7 +187,7 @@ async def build_fair_comparison(
         await db.commit()
 
     # 2. Load canonical data for every variant
-    base_q = WORKLOAD_QUERIES.get(workload, WORKLOAD_QUERIES["all_round"])
+    base_q = (query.strip() if query and query.strip() else WORKLOAD_QUERIES.get(workload, WORKLOAD_QUERIES["all_round"]))
     intent = understand_query(base_q, budget_max_inr=budget_cap_inr)
 
     headers: list[dict[str, Any]] = []
@@ -246,6 +252,7 @@ async def build_fair_comparison(
             price_provenance=best_prov,
             secondary_price_reference=secondary_ref,
         )
+        card["benchmarks_summary"] = build_benchmarks_summary(bms)
         pro_list = rev_dict.get("professional_reviews") or []
         scored_pr = next(
             (p for p in pro_list if p.get("score_value") is not None and p.get("score_scale")),
@@ -270,6 +277,7 @@ async def build_fair_comparison(
         annotated, m_score, _, _ = score_and_annotate_card(card, intent, is_exact_sku=False)
         comp = assess_spec_completeness(specs)
         annotated["completeness"] = comp
+        rb = annotated.get("ranking_breakdown") or {}
         scored_cards.append(annotated)
 
         headers.append(
@@ -283,6 +291,9 @@ async def build_fair_comparison(
                 "model_number": variant.model_number,
                 "has_spec_conflict": any(s.has_spec_conflict for s in specs),
                 "match_score": m_score,
+                "ranking_score": annotated.get("ranking_score", m_score),
+                "rank_tier": rb.get("rank_tier", 0),
+                "battery_evidence_type": rb.get("battery_evidence_type"),
                 "evidence_confidence": annotated["evidence_confidence"],
                 "spec_completeness_pct": comp["completeness_pct"],
                 "critical_missing": comp["critical_missing"],
@@ -431,18 +442,13 @@ def _compute_fair_verdict(
             "missing_fields_that_could_change_verdict": all_missing[:8],
         }
 
-    # Rank strictly by constraint tier then brand-neutral MCDA score
-    _tier = {"satisfied": 0, "unverified": 1, "failed": 2}
-    ordered = sorted(
-        scored_cards,
-        key=lambda c: (
-            _tier.get(str(c.get("hard_constraints_status") or "satisfied"), 1),
-            -float(c.get("match_score") or 0),
-        ),
-    )
+    # Rank strictly with the same merit ordering key as Discovery (tier, ranking_score, match_score)
+    ordered = sorted(scored_cards, key=candidate_ranking_sort_key)
     winner = ordered[0]
     w_id = str(winner["variant_id"])
     w_hdr = next(h for h in headers if h["variant_id"] == w_id)
+    w_rb = winner.get("ranking_breakdown") or {}
+    w_dims = w_rb.get("dimensions") or {}
 
     why = list(winner.get("match_reasons") or [])
     if budget_cap_inr is not None and w_hdr.get("price_inr"):
@@ -486,11 +492,25 @@ def _compute_fair_verdict(
         elif h["review_coverage_state"] == "extracted_family_only":
             uncertainties.append(f"{h['product_title']}: reviews are family-level only (not exact SKU).")
 
+    # Flag battery evidence asymmetry when the winner has a measured test and others only have capacity
+    for c in ordered[1:]:
+        c_rb = c.get("ranking_breakdown") or {}
+        if (
+            w_rb.get("battery_evidence_type") == "measured_independent"
+            and c_rb.get("battery_evidence_type") == "capacity_supporting_only"
+        ):
+            oh = next(h for h in headers if h["variant_id"] == str(c["variant_id"]))
+            uncertainties.append(
+                f"{oh['product_title']}: battery runtime is not independently measured (capacity only), "
+                f"whereas {w_hdr['product_title']} has a measured Wi-Fi test."
+            )
+
     return {
         "status": "evidence_backed",
         "summary": (
             f"For {workload.replace('_', ' ')}, {w_hdr['product_title']} ({w_hdr['variant_label']}) "
-            f"leads with Fit {w_hdr['match_score']:.1f}/100 (Evidence: {w_hdr['evidence_confidence']}, "
+            f"leads with Rank {float(w_hdr.get('ranking_score', w_hdr['match_score'])):.1f}/100 "
+            f"(Fit {w_hdr['match_score']:.1f}/100, Evidence: {w_hdr['evidence_confidence']}, "
             f"Specs: {w_hdr['spec_completeness_pct']:.0f}%)."
         ),
         "recommended_variant_id": w_id,

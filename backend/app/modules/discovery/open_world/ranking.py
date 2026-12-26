@@ -120,6 +120,11 @@ _CPU_TIER_PATTERNS: tuple[tuple[str, float, str], ...] = (
         5.8,
         "Mainstream CPU",
     ),
+    (
+        r"\b(?:i7[-\s]*1[01]\d{2,3}[a-z]*|i5[-\s]*1[01]\d{2,3}[a-z]*|ryzen\s*[57]\s*[45]\d{3}[a-z]*)\b",
+        5.2,
+        "Older-gen Mainstream CPU",
+    ),
     (r"\b(?:i3[-\s]*\d+|ryzen\s*3|core\s*3|celeron|pentium)\b", 4.0, "Entry CPU"),
 )
 
@@ -329,6 +334,9 @@ def _extract_hardware_profile(card: dict[str, Any]) -> dict[str, Any]:
         res_raw = mr.group(0).upper() if mr else None
     hz = _extract_num(_pick("refresh_hz")[0] or fallback_text, r"(\d{2,3})\s*hz")
     raw_nits = _extract_num(_pick("brightness_nits")[0], r"(\d{3,4})")
+    bm_sum = card.get("benchmarks_summary") or {}
+    if raw_nits is None and bm_sum.get("display_peak_brightness_nits") is not None:
+        raw_nits = float(bm_sum["display_peak_brightness_nits"])
     nits = raw_nits if (raw_nits is not None and 150 <= raw_nits <= 2000) else None
     color_gamut_raw, _ = _pick("color_gamut")
     delta_e = _extract_num(_pick("color_accuracy_delta_e")[0], r"(\d+(?:\.\d{1,2})?)")
@@ -356,11 +364,20 @@ def _extract_hardware_profile(card: dict[str, Any]) -> dict[str, Any]:
     elif weight_kg is None:
         missing_attrs.append("weight_kg")
 
-    # Battery (Wh) & measured Wi-Fi runtime
+    # Battery (Wh) & measured Wi-Fi runtime (distinguish measured runtime vs capacity-only)
     battery_raw, battery_ver = _pick("battery_wh")
     raw_bat = _extract_num(battery_raw, r"(\d{2,3}(?:\.\d)?)")
     battery_wh = raw_bat if (raw_bat is not None and 25 <= raw_bat <= 110) else None
     wifi_runtime_h = _extract_num(_pick("battery_runtime_wifi_h")[0], r"(\d{1,2}(?:\.\d)?)")
+    if wifi_runtime_h is None and bm_sum.get("battery_runtime_wifi_h") is not None:
+        wifi_runtime_h = float(bm_sum["battery_runtime_wifi_h"])
+    battery_methodology = bm_sum.get("battery_test_methodology")
+    if wifi_runtime_h is not None:
+        battery_evidence_type = "measured_independent"
+    elif battery_wh is not None:
+        battery_evidence_type = "capacity_supporting_only"
+    else:
+        battery_evidence_type = "unknown"
     if battery_wh is not None and battery_ver:
         verified_attrs.append("battery_wh")
     elif battery_wh is None and wifi_runtime_h is None:
@@ -395,8 +412,14 @@ def _extract_hardware_profile(card: dict[str, Any]) -> dict[str, Any]:
         "weight_kg": weight_kg,
         "battery_wh": battery_wh,
         "battery_runtime_wifi_h": wifi_runtime_h,
+        "battery_evidence_type": battery_evidence_type,
+        "battery_test_methodology": battery_methodology,
+        "display_measured": nits is not None or delta_e is not None or bool(color_gamut_raw),
         "chassis_material": chassis_raw,
         "fan_noise_db": fan_noise_db,
+        "ports_raw": _pick("ports")[0],
+        "webcam_raw": _pick("webcam")[0],
+        "wireless_raw": _pick("wireless")[0],
         "gpu_tgp_w": tgp_w,
         "vram_gb": vram_gb,
         "verified_attributes": verified_attrs,
@@ -439,6 +462,7 @@ def _dimension_scores(
                 gpu_score = max(20.0, gpu_score - 6.0)
 
     # 3. Display quality (honest scoring across panel, resolution, brightness, gamut, DeltaE, Hz)
+    #    Do not assume OLED automatically means best display; brightness, resolution & accuracy matter.
     panel = (hw["panel_raw"] or "").upper()
     res = (hw["res_raw"] or "").upper()
     nits = hw["brightness_nits"]
@@ -449,35 +473,40 @@ def _dimension_scores(
     if panel or res or nits is not None or hz is not None or gamut:
         d_parts: list[tuple[float, float]] = []
         if panel:
-            if any(x in panel for x in ("OLED", "AMOLED", "MINI", "XDR")):
-                d_parts.append((94.0, 0.38))
+            if any(x in panel for x in ("MINI", "XDR")):
+                d_parts.append((90.0, 0.28))
+            elif any(x in panel for x in ("OLED", "AMOLED")):
+                d_parts.append((87.0, 0.28))
             elif "IPS" in panel:
-                d_parts.append((64.0, 0.38))
+                d_parts.append((72.0, 0.28))
             else:
-                d_parts.append((40.0, 0.38))
+                d_parts.append((44.0, 0.28))
         if res:
             if _RES_HIGH_RE.search(res):
-                d_parts.append((95.0, 0.24))
+                d_parts.append((94.0, 0.24))
             elif _RES_QHD_RE.search(res):
-                d_parts.append((82.0, 0.24))
+                d_parts.append((83.0, 0.24))
             else:
-                d_parts.append((56.0, 0.24))
+                d_parts.append((60.0, 0.24))
         if nits is not None:
-            n_s = 95.0 if nits >= 500 else 84.0 if nits >= 400 else 70.0 if nits >= 300 else 46.0
-            d_parts.append((n_s, 0.18))
+            n_s = (
+                95.0 if nits >= 500 else 84.0 if nits >= 400 else 72.0 if nits >= 300
+                else 58.0 if nits >= 250 else 40.0
+            )
+            d_parts.append((n_s, 0.24))
         if gamut:
             if "dci-p3" in gamut or "adobergb" in gamut:
                 g_s = 94.0
             elif "100%" in gamut and "srgb" in gamut:
-                g_s = 76.0
+                g_s = 78.0
             elif "srgb" in gamut:
-                g_s = 60.0
+                g_s = 62.0
             else:
                 g_s = 48.0
             d_parts.append((g_s, 0.12))
         if hz is not None:
-            h_s = 90.0 if hz >= 165 else 80.0 if hz >= 120 else 68.0 if hz >= 90 else 54.0
-            d_parts.append((h_s, 0.08))
+            h_s = 90.0 if hz >= 165 else 84.0 if hz >= 120 else 74.0 if hz >= 90 else 58.0
+            d_parts.append((h_s, 0.12))
         display_score = sum(v * w for v, w in d_parts) / sum(w for _, w in d_parts)
         if delta_e is not None:
             if delta_e <= 1.5:
@@ -519,30 +548,45 @@ def _dimension_scores(
         else:
             portability = w_s
 
-    # 5. Battery (prefer measured Wi-Fi runtime when available, else capacity Wh)
+    # 5. Battery (prefer measured Wi-Fi runtime; capacity Wh is supporting info, not a substitute!)
     bat_wh = hw["battery_wh"]
     wifi_h = hw["battery_runtime_wifi_h"]
     battery: float | None = None
     if wifi_h is not None:
         battery = (
-            96.0 if wifi_h >= 12.0 else 86.0 if wifi_h >= 9.5 else 74.0 if wifi_h >= 7.5
-            else 58.0 if wifi_h >= 5.5 else 40.0
+            96.0 if wifi_h >= 16.0 else 90.0 if wifi_h >= 12.0 else 80.0 if wifi_h >= 9.5
+            else 68.0 if wifi_h >= 7.5 else 52.0 if wifi_h >= 5.5 else 34.0
         )
     elif bat_wh is not None:
         if bat_wh >= 90:
-            battery = 92.0
+            battery = 76.0
         elif bat_wh >= 80:
-            battery = 84.0
+            battery = 72.0
         elif bat_wh >= 70:
-            battery = 74.0
+            battery = 66.0
         elif bat_wh >= 60:
-            battery = 62.0
+            battery = 58.0
         elif bat_wh >= 50:
             battery = 48.0
         else:
-            battery = 34.0
-        if gpu_tier is not None and gpu_tier >= 7.0 and (hw["gpu_tgp_w"] or 0) >= 100:
-            battery = max(30.0, battery - 10.0)
+            battery = 36.0
+        cpu_low = (hw["cpu_raw"] or "").lower()
+        is_hx_cpu = bool(re.search(r"\bhx\b", cpu_low))
+        has_high_dgpu = gpu_tier is not None and (gpu_tier >= 6.0 or (hw["gpu_tgp_w"] or 0) >= 80)
+        is_efficient_soc = (
+            not has_high_dgpu
+            and not is_hx_cpu
+            and bool(
+                re.search(
+                    r"\b(?:apple\s*m[1-5]|snapdragon\s*x|2\d{2}v|ryzen\s*ai\s*[579]|i[57][-\s]*1\d{3}u)\b",
+                    cpu_low,
+                )
+            )
+        )
+        if has_high_dgpu or is_hx_cpu:
+            battery = max(28.0, battery - 16.0)
+        elif is_efficient_soc:
+            battery = min(78.0, battery + 6.0)
 
     # 6. Programming / CSE suitability (requires CPU OR RAM; storage alone is insufficient)
     prog: float | None = None
@@ -596,17 +640,22 @@ def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
         "display": 0.14,
         "portability": 0.14,
         "battery": 0.12,
-        "programming_fit": 0.18,
+        "programming_fit": 0.06,
         "build_quality": 0.04,
     }
 
+    if "student" in uses and not any(k in uses for k in ("gaming", "cad_3d", "ml_ai")):
+        w["portability"] += 0.08
+        w["battery"] += 0.06
+        w["build_quality"] += 0.04
+        w["performance"] += 0.02
     if "lightweight" in feats or "ultrabook" in uses:
         w["portability"] += 0.36
         w["battery"] += 0.08
     if "good_display" in feats:
         w["display"] += 0.38
     if "long_battery" in feats:
-        w["battery"] += 0.36
+        w["battery"] += 0.38
     if "high_cpu" in feats:
         w["performance"] += 0.44
     if "gaming" in uses or "gaming_graphics" in feats:
@@ -614,7 +663,7 @@ def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
         w["performance"] += 0.14
     if "ml_ai" in uses or "ai_ml" in feats:
         w["gpu_compute"] += 0.42
-        w["programming_fit"] += 0.22
+        w["programming_fit"] += 0.28
         w["performance"] += 0.12
     if "cad_3d" in uses or "workstation" in uses or (
         "powerful_performance" in feats and "high_cpu" not in feats
@@ -629,7 +678,7 @@ def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
         w["performance"] += 0.18
         w["gpu_compute"] += 0.12
     if "coding" in uses or "programming" in feats:
-        w["programming_fit"] += 0.28
+        w["programming_fit"] += 0.34
         w["battery"] += 0.06
     if "upgradeable_ram" in feats:
         w["programming_fit"] += 0.06
@@ -1053,11 +1102,21 @@ def score_and_annotate_card(
         )
     if hw["weight_kg"] is None and wants_light:
         tradeoffs.append("Weight unknown — verify portability before buying")
-    if dims["battery"] is not None and dims["battery"] >= 78.0:
+    if dims["battery"] is not None and dims["battery"] >= 74.0:
         if hw["battery_runtime_wifi_h"] is not None:
             reasons.append(f"Measured Wi-Fi battery runtime ({hw['battery_runtime_wifi_h']:.1f} h)")
         elif hw["battery_wh"] is not None:
-            reasons.append(f"Large battery capacity ({hw['battery_wh']:.0f} Wh)")
+            reasons.append(
+                f"Large {hw['battery_wh']:.0f} Wh battery capacity (independent runtime unmeasured)"
+            )
+    if (
+        "long_battery" in intent.feature_preferences
+        and hw["battery_runtime_wifi_h"] is None
+        and hw["battery_wh"] is not None
+    ):
+        tradeoffs.append(
+            f"Battery runtime not independently measured — {hw['battery_wh']:.0f} Wh is capacity only"
+        )
     if dims["gpu_compute"] is not None and dims["gpu_compute"] >= 70.0 and wants_dgpu:
         reasons.append(f"Capable dedicated GPU ({hw['gpu_raw'] or hw['gpu_label']})")
     if hw["cpu_raw"] and dims["performance"] is not None and dims["performance"] >= 75.0:
@@ -1134,9 +1193,19 @@ def score_and_annotate_card(
         and hw["weight_kg"] is not None
         and hw["weight_kg"] > 2.3
     )
+    heavy_for_student = (
+        "student" in intent.use_cases
+        and not wants_dgpu
+        and hw["weight_kg"] is not None
+        and hw["weight_kg"] > 2.2
+    )
     if heavy_for_lightweight:
         tradeoffs.append(
             f"Heavy chassis ({hw['weight_kg']:.2f} kg) relative to lightweight preference"
+        )
+    elif heavy_for_student:
+        tradeoffs.append(
+            f"Heavy chassis ({hw['weight_kg']:.2f} kg) — less practical for daily student carry"
         )
 
     if hc_status == "failed" and not strong_slight_over and not exceptional_sub_over:
@@ -1148,6 +1217,7 @@ def score_and_annotate_card(
         or likely_over_budget
         or workload_gpu_mismatch
         or heavy_for_lightweight
+        or heavy_for_student
     ):
         rank_tier = 2
     elif all_w > 0 and known_weight_coverage < 0.60:
@@ -1200,6 +1270,25 @@ def score_and_annotate_card(
             "missing_weighted_coverage": round(missing_weighted_coverage, 3),
             "suitability_score": match_score,
             "ranking_score": ranking_score,
+            "battery_evidence_type": hw["battery_evidence_type"],
+            "battery_test_methodology": hw["battery_test_methodology"],
+            "display_measured": hw["display_measured"],
+            "hardware_snapshot": {
+                "cpu": hw["cpu_raw"],
+                "gpu": hw["gpu_raw"],
+                "ram_gb": hw["ram_gb"],
+                "storage_gb": hw["storage_gb"],
+                "panel_type": hw["panel_raw"],
+                "resolution": hw["res_raw"],
+                "refresh_hz": hw["refresh_hz"],
+                "brightness_nits": hw["brightness_nits"],
+                "color_gamut": hw["color_gamut"],
+                "color_accuracy_delta_e": hw["color_accuracy_delta_e"],
+                "display_inches": hw["display_inches"],
+                "weight_kg": hw["weight_kg"],
+                "battery_wh": hw["battery_wh"],
+                "battery_runtime_wifi_h": hw["battery_runtime_wifi_h"],
+            },
             "affordability_confidence": (
                 "confirmed_indian_retail"
                 if card.get("price_source_kind") in {"verified_indian_live", "cached_indian_retailer"}
@@ -1233,6 +1322,57 @@ def score_and_annotate_card(
         match_score,
         float(dims["performance"] if dims["performance"] is not None else _FALLBACK_UNKNOWN_SCORE),
         float(dims["portability"] if dims["portability"] is not None else _FALLBACK_UNKNOWN_SCORE),
+    )
+
+
+def build_benchmarks_summary(measurements: list[Any]) -> dict[str, Any]:
+    """Build a canonical benchmark summary dict from BenchmarkMeasurement ORM rows.
+
+    Shared by Discovery and Comparison so both engines evaluate identical measured
+    battery runtime and display brightness evidence.
+    """
+    entry: dict[str, Any] = {}
+    for bm in measurements:
+        metric = getattr(bm, "metric_name", None)
+        val = getattr(bm, "value_numeric", None)
+        if val is None:
+            continue
+        if metric == "Wi-Fi Web Surfing Battery Runtime" and "battery_runtime_wifi_h" not in entry:
+            entry["battery_runtime_wifi_h"] = float(val)
+            entry["battery_test_methodology"] = getattr(bm, "test_methodology", None)
+        elif metric == "Display Peak Brightness" and "display_peak_brightness_nits" not in entry:
+            entry["display_peak_brightness_nits"] = float(val)
+            entry["display_test_methodology"] = getattr(bm, "test_methodology", None)
+    return entry
+
+
+def candidate_ranking_sort_key(card: dict[str, Any]) -> tuple[int, int, float, float, str]:
+    """Canonical merit ordering key shared by Discovery and Comparison verdicts.
+
+    Orders strictly by exact-SKU flag, hard-constraint / suitability rank_tier,
+    confidence-aware ranking_score, pure match_score, and stable title tie-break.
+    """
+    _fallback_tier = {"satisfied": 0, "unverified": 2, "failed": 4}
+    rb = card.get("ranking_breakdown") or {}
+    rt = card.get("_rank_tier")
+    if not isinstance(rt, int):
+        rb_rt = rb.get("rank_tier")
+        rt = rb_rt if isinstance(rb_rt, int) else _fallback_tier.get(
+            str(card.get("hard_constraints_status") or "satisfied"), 2
+        )
+    rs = card.get("_ranking_score")
+    if not isinstance(rs, (int, float)):
+        rb_rs = rb.get("ranking_score")
+        rs = float(rb_rs) if isinstance(rb_rs, (int, float)) else float(
+            card.get("ranking_score") or card.get("match_score") or 0.0
+        )
+    ms = float(card.get("match_score") or 0.0)
+    return (
+        0 if card.get("_is_exact_sku") else 1,
+        rt,
+        -float(rs),
+        -ms,
+        str(card.get("title") or ""),
     )
 
 
@@ -1403,3 +1543,379 @@ def sort_and_group_cards(
             brand_counts[b_key] = cnt + 1
 
     return _clean(top_selected + deferred)
+
+
+def _primary_evidence_quality(card: dict[str, Any], intent: DiscoveryIntent) -> float:
+    """Measure how strongly a candidate's PRIMARY query requirements are backed by evidence (0..1)."""
+    rb = card.get("ranking_breakdown") or {}
+    snap = rb.get("hardware_snapshot") or {}
+    feats = set(intent.feature_preferences)
+    uses = set(intent.use_cases)
+    checks: list[float] = []
+
+    if "good_display" in feats or "creator" in uses:
+        disp_ev = 0.0
+        if snap.get("panel_type"):
+            disp_ev += 0.30
+        if snap.get("resolution"):
+            disp_ev += 0.25
+        if snap.get("brightness_nits") is not None:
+            disp_ev += 0.30
+        if snap.get("refresh_hz") is not None:
+            disp_ev += 0.15
+        checks.append(disp_ev)
+
+    if "long_battery" in feats:
+        bat_type = rb.get("battery_evidence_type")
+        if bat_type == "measured_independent":
+            checks.append(1.0)
+        elif bat_type == "capacity_supporting_only":
+            checks.append(0.55)
+        else:
+            checks.append(0.0)
+
+    if "lightweight" in feats or "ultrabook" in uses or "student" in uses:
+        checks.append(1.0 if snap.get("weight_kg") is not None else 0.0)
+
+    if "high_cpu" in feats or "coding" in uses or "programming" in feats:
+        checks.append(1.0 if snap.get("cpu") is not None else 0.0)
+
+    if "gaming" in uses or "gaming_graphics" in feats or "ml_ai" in uses or "cad_3d" in uses:
+        checks.append(1.0 if snap.get("gpu") is not None else 0.0)
+
+    if not checks:
+        return float(rb.get("known_weight_coverage") or 0.5)
+    return sum(checks) / len(checks)
+
+
+def select_best_recommendation(
+    ranked_cards: list[dict[str, Any]],
+    intent: DiscoveryIntent,
+) -> dict[str, Any] | None:
+    """Compare top contenders head-to-head on the user's priorities before recommending.
+
+    Does NOT blindly crown the highest ranking_score: evaluates primary requirement evidence,
+    context suitability (e.g. student portability/usability), runner-up advantages, compromises,
+    and priority-switch alternatives.
+    """
+    if not ranked_cards:
+        return None
+
+    # Prefer priced, budget-compliant candidates (tier <= 1); fall back to priced, then overall.
+    compliant_priced = [
+        c
+        for c in ranked_cards
+        if c.get("price_inr") is not None
+        and ((c.get("ranking_breakdown") or {}).get("rank_tier", 0) <= 1)
+    ]
+    pool = compliant_priced[:8] if compliant_priced else [
+        c for c in ranked_cards if c.get("price_inr") is not None
+    ][:8]
+    if not pool:
+        pool = ranked_cards[:8]
+
+    def _selection_score(card: dict[str, Any]) -> tuple[float, float]:
+        rb = card.get("ranking_breakdown") or {}
+        dims = rb.get("dimensions") or {}
+        weights = rb.get("weights") or {}
+        r_score = float(card.get("ranking_score") or card.get("match_score") or 0.0)
+        ev_q = _primary_evidence_quality(card, intent)
+
+        # Weighted average on PRIMARY requested dimensions only
+        primary_dims: list[str] = []
+        feats = set(intent.feature_preferences)
+        uses = set(intent.use_cases)
+        if "good_display" in feats or "creator" in uses:
+            primary_dims.append("display")
+        if "long_battery" in feats:
+            primary_dims.append("battery")
+        if "lightweight" in feats or "ultrabook" in uses:
+            primary_dims.append("portability")
+        if "high_cpu" in feats:
+            primary_dims.append("performance")
+        if "coding" in uses or "programming" in feats:
+            primary_dims.append("programming_fit")
+        if "gaming" in uses or "gaming_graphics" in feats or "ml_ai" in uses or "cad_3d" in uses:
+            primary_dims.append("gpu_compute")
+
+        if primary_dims:
+            p_vals = [float(dims[d]) for d in primary_dims if dims.get(d) is not None]
+            p_avg = (sum(p_vals) / len(p_vals)) if p_vals else r_score
+            # Combine conservative ranking score, primary-requirement fit, and bounded primary-evidence coverage.
+            # When primary evidence is already solid (>= 0.70), do not let minor measurement-type differences
+            # override a stronger overall ranking_score; penalize genuinely weak primary evidence (< 0.70).
+            composite = r_score * 0.72 + p_avg * 0.24 + min(ev_q, 0.85) * 4.0
+            if ev_q < 0.70:
+                composite -= (0.70 - ev_q) * 20.0
+        else:
+            composite = r_score * 0.90 + min(ev_q, 0.85) * 10.0
+            if ev_q < 0.65:
+                composite -= (0.65 - ev_q) * 18.0
+
+        # Small tie-breaker for exact-config professional/owner review backing
+        rev_sum = card.get("review_summary") or {}
+        if int(rev_sum.get("pro_review_exact_count") or 0) > 0:
+            composite += 1.0
+        if "student" in uses and dims.get("portability") is not None:
+            # Practical student portability balance (neither ultra-heavy nor penalized if weights already account)
+            wt = (rb.get("hardware_snapshot") or {}).get("weight_kg")
+            if wt is not None and float(wt) <= 1.55:
+                composite += 1.0
+        return round(composite, 3), float(weights.get("display") or 0.0)
+
+    contenders = sorted(pool, key=lambda c: _selection_score(c)[0], reverse=True)
+    winner = contenders[0]
+    runner_up = contenders[1] if len(contenders) > 1 else None
+
+    # Ensure runner-up comparison highlights the closest alternative that isn't an older budget step-down
+    if len(contenders) > 2:
+        top_ru = contenders[1]
+        if (
+            (top_ru.get("ranking_breakdown") or {}).get("battery_evidence_type") != "measured_independent"
+            and Decimal(str(top_ru.get("price_inr") or "0")) > Decimal(str(winner.get("price_inr") or "0")) + Decimal("40000")
+        ):
+            # Keep closest contender as runner_up, while priority_alternatives still surfaces measured battery
+            pass
+
+    w_rb = winner.get("ranking_breakdown") or {}
+    w_dims = w_rb.get("dimensions") or {}
+    w_snap = w_rb.get("hardware_snapshot") or {}
+    w_rev = winner.get("review_summary") or {}
+    w_ev = winner.get("evidence_summary") or {}
+
+    # Build verified display & battery evidence blocks
+    disp_parts: list[str] = []
+    if w_snap.get("display_inches"):
+        disp_parts.append(f"{float(w_snap['display_inches']):g}\"")
+    if w_snap.get("resolution"):
+        disp_parts.append(str(w_snap["resolution"]))
+    if w_snap.get("panel_type"):
+        disp_parts.append(str(w_snap["panel_type"]))
+    if w_snap.get("refresh_hz"):
+        disp_parts.append(f"{int(w_snap['refresh_hz'])} Hz")
+    if w_snap.get("brightness_nits"):
+        disp_parts.append(f"{int(w_snap['brightness_nits'])} nits measured/verified")
+    if w_snap.get("color_gamut"):
+        disp_parts.append(str(w_snap["color_gamut"]))
+    if w_snap.get("color_accuracy_delta_e") is not None:
+        disp_parts.append(f"Delta-E {w_snap['color_accuracy_delta_e']}")
+
+    display_evidence = {
+        "summary": " · ".join(disp_parts) if disp_parts else "Display specs not verified",
+        "measured": bool(w_rb.get("display_measured")),
+        "score": w_dims.get("display"),
+        "missing": [
+            m
+            for m in ("brightness_nits", "color_gamut")
+            if (m == "brightness_nits" and w_snap.get("brightness_nits") is None)
+            or (m == "color_gamut" and not w_snap.get("color_gamut"))
+        ],
+    }
+
+    bat_type = w_rb.get("battery_evidence_type") or "unknown"
+    if bat_type == "measured_independent" and w_snap.get("battery_runtime_wifi_h") is not None:
+        bat_summary = (
+            f"{float(w_snap['battery_runtime_wifi_h']):.1f} h measured Wi-Fi runtime"
+            + (f" ({float(w_snap['battery_wh']):.0f} Wh)" if w_snap.get("battery_wh") else "")
+        )
+        bat_note = w_rb.get("battery_test_methodology") or "Independent Wi-Fi web surfing test."
+    elif bat_type == "capacity_supporting_only" and w_snap.get("battery_wh") is not None:
+        bat_summary = f"{float(w_snap['battery_wh']):.0f} Wh capacity (independent runtime not measured)"
+        bat_note = (
+            "Battery capacity is supporting specification only, not a measured runtime test; "
+            f"paired with {w_snap.get('cpu') or 'its CPU'} efficiency expectations."
+        )
+    else:
+        bat_summary = "Battery runtime and capacity unverified"
+        bat_note = "No independent battery test or Wh capacity on record."
+
+    battery_evidence = {
+        "summary": bat_summary,
+        "evidence_type": bat_type,
+        "methodology": bat_note,
+        "score": w_dims.get("battery"),
+    }
+
+    # Why it wins + advantages + compromises
+    why_wins: list[str] = []
+    if w_dims.get("display") is not None and w_dims["display"] >= 80.0:
+        why_wins.append(f"Standout display quality ({display_evidence['summary']}).")
+    if bat_type == "measured_independent":
+        why_wins.append(f"Proven battery endurance ({battery_evidence['summary']}).")
+    elif w_snap.get("battery_wh") is not None and float(w_snap["battery_wh"]) >= 75:
+        why_wins.append(
+            f"Large {float(w_snap['battery_wh']):.0f} Wh battery paired with efficient {w_snap.get('cpu') or 'hardware'}."
+        )
+    if w_snap.get("weight_kg") is not None and float(w_snap["weight_kg"]) <= 1.55:
+        why_wins.append(f"Student-friendly {float(w_snap['weight_kg']):.2f} kg portable chassis.")
+    if w_snap.get("ram_gb") and int(w_snap["ram_gb"]) >= 16:
+        why_wins.append(
+            f"Strong everyday headroom ({w_snap.get('cpu') or 'modern CPU'}, {int(w_snap['ram_gb'])}GB RAM"
+            + (f", {int(w_snap['storage_gb'])}GB SSD" if w_snap.get("storage_gb") else "")
+            + ")."
+        )
+    if winner.get("price_inr") and intent.budget_max_inr is not None:
+        p_val = Decimal(str(winner["price_inr"]))
+        if p_val <= intent.budget_max_inr:
+            why_wins.append(
+                f"Fits well within your {_fmt_inr(intent.budget_max_inr)} budget at {_fmt_inr(p_val)}."
+            )
+
+    advantages = list(dict.fromkeys([*(winner.get("match_reasons") or []), *why_wins]))[:4]
+
+    compromises: list[str] = list(winner.get("tradeoffs") or [])
+    if bat_type == "capacity_supporting_only" and "long_battery" in intent.feature_preferences:
+        msg = (
+            f"Independent Wi-Fi battery runtime is not measured yet for this exact config "
+            f"(only {float(w_snap['battery_wh']):.0f} Wh capacity is verified)."
+        )
+        if msg not in compromises:
+            compromises.insert(0, msg)
+    if (winner.get("price_provenance") or {}).get("is_international_reference"):
+        compromises.append(
+            "Displayed price is a converted international reference — confirm live Indian retail pricing before checkout."
+        )
+    if w_dims.get("gpu_compute") is not None and w_dims["gpu_compute"] < 45.0:
+        compromises.append("Integrated graphics only — not intended for heavy 3D gaming or CUDA workloads.")
+    compromises = list(dict.fromkeys(compromises))[:4]
+
+    # Runner-up comparison
+    runner_up_comp: dict[str, Any] | None = None
+    if runner_up is not None:
+        r_rb = runner_up.get("ranking_breakdown") or {}
+        r_dims = r_rb.get("dimensions") or {}
+        r_snap = r_rb.get("hardware_snapshot") or {}
+        why_beats: list[str] = []
+        runner_better: list[str] = []
+
+        if w_dims.get("display") is not None and r_dims.get("display") is not None:
+            if w_dims["display"] > r_dims["display"] + 2.0:
+                why_beats.append(f"Higher display score ({w_dims['display']:.0f} vs {r_dims['display']:.0f}).")
+            elif r_dims["display"] > w_dims["display"] + 2.0:
+                runner_better.append(f"Stronger display score ({r_dims['display']:.0f} vs {w_dims['display']:.0f}).")
+        if w_snap.get("brightness_nits") and r_snap.get("brightness_nits"):
+            if w_snap["brightness_nits"] > r_snap["brightness_nits"] + 80:
+                why_beats.append(
+                    f"Brighter verified screen ({int(w_snap['brightness_nits'])} vs {int(r_snap['brightness_nits'])} nits)."
+                )
+            elif r_snap["brightness_nits"] > w_snap["brightness_nits"] + 80:
+                runner_better.append(
+                    f"Brighter verified screen ({int(r_snap['brightness_nits'])} vs {int(w_snap['brightness_nits'])} nits)."
+                )
+        if w_dims.get("battery") is not None and r_dims.get("battery") is not None:
+            if w_dims["battery"] > r_dims["battery"] + 2.0:
+                why_beats.append(f"Better battery rating ({w_dims['battery']:.0f} vs {r_dims['battery']:.0f}).")
+            elif r_dims["battery"] > w_dims["battery"] + 2.0:
+                runner_better.append(f"Better battery rating ({r_dims['battery']:.0f} vs {w_dims['battery']:.0f}).")
+        if r_rb.get("battery_evidence_type") == "measured_independent" and bat_type != "measured_independent":
+            runner_better.append(
+                f"Has an independently measured {float(r_snap['battery_runtime_wifi_h']):.1f} h Wi-Fi battery test."
+            )
+        if winner.get("price_inr") and runner_up.get("price_inr"):
+            wp, rp = Decimal(str(winner["price_inr"])), Decimal(str(runner_up["price_inr"]))
+            if wp + Decimal("5000") < rp:
+                why_beats.append(f"Costs {_fmt_inr(rp - wp)} less ({_fmt_inr(wp)} vs {_fmt_inr(rp)}).")
+            elif rp + Decimal("5000") < wp:
+                runner_better.append(f"Costs {_fmt_inr(wp - rp)} less ({_fmt_inr(rp)} vs {_fmt_inr(wp)}).")
+        if w_dims.get("performance") is not None and r_dims.get("performance") is not None:
+            if w_dims["performance"] > r_dims["performance"] + 3.0:
+                why_beats.append(f"Faster CPU/RAM configuration ({w_dims['performance']:.0f} vs {r_dims['performance']:.0f}).")
+            elif r_dims["performance"] > w_dims["performance"] + 3.0:
+                runner_better.append(f"Faster CPU/RAM configuration ({r_dims['performance']:.0f} vs {w_dims['performance']:.0f}).")
+        if w_snap.get("weight_kg") and r_snap.get("weight_kg"):
+            if float(r_snap["weight_kg"]) + 0.1 < float(w_snap["weight_kg"]):
+                runner_better.append(
+                    f"Lighter to carry ({float(r_snap['weight_kg']):.2f} kg vs {float(w_snap['weight_kg']):.2f} kg)."
+                )
+        if not why_beats:
+            why_beats.append(
+                f"Stronger overall balance for your query priorities (Fit {winner.get('match_score')}/100, Rank {winner.get('ranking_score')}/100)."
+            )
+        if not runner_better:
+            runner_better.append("Comparable alternative if you prefer its form factor or ecosystem.")
+
+        runner_up_comp = {
+            "variant_id": runner_up.get("variant_id"),
+            "title": runner_up.get("family_name") or runner_up.get("title"),
+            "variant_label": runner_up.get("variant_label"),
+            "price_inr": runner_up.get("price_inr"),
+            "why_winner_beats_runner_up": why_beats,
+            "what_runner_up_does_better": runner_better,
+        }
+
+    # Priority-switch alternatives from contenders[1:]
+    priority_alts: list[dict[str, Any]] = []
+    if bat_type != "measured_independent":
+        measured_bat_alt = next(
+            (
+                c
+                for c in contenders[1:]
+                if (c.get("ranking_breakdown") or {}).get("battery_evidence_type") == "measured_independent"
+            ),
+            None,
+        )
+        if measured_bat_alt is not None:
+            m_snap = (measured_bat_alt.get("ranking_breakdown") or {}).get("hardware_snapshot") or {}
+            priority_alts.append(
+                {
+                    "priority": "Verified measured battery endurance",
+                    "variant_id": measured_bat_alt.get("variant_id"),
+                    "title": measured_bat_alt.get("family_name") or measured_bat_alt.get("title"),
+                    "price_inr": measured_bat_alt.get("price_inr"),
+                    "reason": (
+                        f"Independently tested at {float(m_snap['battery_runtime_wifi_h']):.1f} h Wi-Fi surfing"
+                        + (f" ({float(m_snap['weight_kg']):.2f} kg)" if m_snap.get("weight_kg") else "")
+                        + "."
+                    ),
+                }
+            )
+    if len(contenders) > 1:
+        best_perf_alt = max(
+            contenders[1:],
+            key=lambda c: float(((c.get("ranking_breakdown") or {}).get("dimensions") or {}).get("performance") or 0.0),
+        )
+        bp_dims = (best_perf_alt.get("ranking_breakdown") or {}).get("dimensions") or {}
+        if float(bp_dims.get("performance") or 0.0) > float(w_dims.get("performance") or 0.0) + 1.0 or float(
+            bp_dims.get("gpu_compute") or 0.0
+        ) > float(w_dims.get("gpu_compute") or 0.0) + 20.0:
+            priority_alts.append(
+                {
+                    "priority": "Higher GPU / sustained creative workload performance",
+                    "variant_id": best_perf_alt.get("variant_id"),
+                    "title": best_perf_alt.get("family_name") or best_perf_alt.get("title"),
+                    "price_inr": best_perf_alt.get("price_inr"),
+                    "reason": "Stronger compute/GPU headroom if workloads expand beyond everyday student use.",
+                }
+            )
+
+    return {
+        "verdict_title": "Best overall choice",
+        "variant_id": winner.get("variant_id"),
+        "slug": winner.get("slug"),
+        "title": winner.get("family_name") or winner.get("title"),
+        "variant_label": winner.get("variant_label"),
+        "brand": winner.get("brand"),
+        "price_inr": winner.get("price_inr"),
+        "price_source_kind": winner.get("price_source_kind"),
+        "budget_status": winner.get("budget_status"),
+        "match_score": winner.get("match_score"),
+        "ranking_score": winner.get("ranking_score"),
+        "evidence_confidence": winner.get("evidence_confidence"),
+        "evidence_readiness": winner.get("evidence_readiness"),
+        "why_it_wins": why_wins,
+        "display_evidence": display_evidence,
+        "battery_evidence": battery_evidence,
+        "advantages": advantages,
+        "compromises": compromises,
+        "evidence_summary": {
+            "confidence": winner.get("evidence_confidence"),
+            "verified_spec_count": w_ev.get("verified_spec_count", 0),
+            "total_spec_count": w_ev.get("total_spec_count", 0),
+            "review_scope": w_ev.get("review_scope", "none"),
+            "pro_score_label": w_rev.get("pro_score_label"),
+            "owner_review_count": w_rev.get("owner_review_count", 0),
+            "missing_critical": w_ev.get("critical_missing_for_query", []),
+        },
+        "runner_up_comparison": runner_up_comp,
+        "priority_alternatives": priority_alts[:2],
+    }

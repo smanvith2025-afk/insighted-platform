@@ -203,6 +203,7 @@ async def compare_full(
         db,
         variant_ids=payload.variant_ids,
         workload=payload.workload,
+        query=payload.query,
         budget_cap_inr=payload.budget_cap_inr,
         auto_research=payload.auto_research,
         diff_only=payload.diff_only,

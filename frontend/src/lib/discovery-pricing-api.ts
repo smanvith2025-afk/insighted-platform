@@ -546,6 +546,61 @@ export interface BudgetProximityInfo {
   evidence_count: number;
 }
 
+export interface BestRecommendationSummary {
+  verdict_title: string;
+  variant_id: string;
+  slug: string;
+  title: string;
+  variant_label: string;
+  brand: string | null;
+  price_inr: string | null;
+  price_source_kind?: string;
+  budget_status?: BudgetStatusInfo | null;
+  match_score?: number;
+  ranking_score?: number;
+  evidence_confidence?: "high" | "medium" | "low";
+  evidence_readiness?: string;
+  why_it_wins: string[];
+  display_evidence: {
+    summary: string;
+    measured: boolean;
+    score: number | null;
+    missing: string[];
+  };
+  battery_evidence: {
+    summary: string;
+    evidence_type: "measured_independent" | "capacity_supporting_only" | "unknown";
+    methodology: string;
+    score: number | null;
+  };
+  advantages: string[];
+  compromises: string[];
+  evidence_summary: {
+    confidence: string;
+    verified_spec_count: number;
+    total_spec_count: number;
+    review_scope: string;
+    pro_score_label: string | null;
+    owner_review_count: number;
+    missing_critical: string[];
+  };
+  runner_up_comparison: {
+    variant_id: string;
+    title: string;
+    variant_label: string;
+    price_inr: string | null;
+    why_winner_beats_runner_up: string[];
+    what_runner_up_does_better: string[];
+  } | null;
+  priority_alternatives: Array<{
+    priority: string;
+    variant_id: string;
+    title: string;
+    price_inr: string | null;
+    reason: string;
+  }>;
+}
+
 export interface UnifiedDiscoveryResponse {
   job_id: string;
   status: string;
@@ -560,6 +615,7 @@ export interface UnifiedDiscoveryResponse {
     explanation: string;
   };
   query_intent: Record<string, unknown>;
+  best_recommendation?: BestRecommendationSummary | null;
   priced_results?: UnifiedDiscoveryResponse["unified_results"];
   unpriced_results?: UnifiedDiscoveryResponse["unified_results"];
   unified_results: Array<{
