@@ -36,9 +36,11 @@ EVIDENCE_HIERARCHY_RANK: dict[str, int] = {
 
 _RAM_VAL_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(gb|tb)", re.IGNORECASE)
 _REFRESH_VAL_RE = re.compile(r"(\d{2,3})\s*hz", re.IGNORECASE)
-_INCH_VAL_RE = re.compile(r'(\d{2}(?:\.\d+)?)\s*(?:inch|in|"|″)?', re.IGNORECASE)
-_BAT_VAL_RE = re.compile(r"(\d{2,3}(?:\.\d+)?)\s*whr?", re.IGNORECASE)
-_WEIGHT_VAL_RE = re.compile(r"(\d(?:\.\d{1,2})?)\s*(kg|g)\b", re.IGNORECASE)
+_INCH_VAL_RE = re.compile(
+    r'(?<!\d)(?<!\.)(\d{1,2}(?:\.\d{1,2})?)(?:\s*(?:inch|in|"|″))?(?!\d)', re.IGNORECASE
+)
+_BAT_VAL_RE = re.compile(r"(?<!\d)(\d{2,3}(?:\.\d+)?)\s*whr?\b", re.IGNORECASE)
+_WEIGHT_VAL_RE = re.compile(r"(?<!\d)(\d+(?:\.\d{1,3})?)\s*(kg|g)\b", re.IGNORECASE)
 
 
 def normalize_ram_spec(raw: str | None) -> str | None:
@@ -87,7 +89,10 @@ def normalize_display_inches(raw: str | None) -> str | None:
     m = _INCH_VAL_RE.search(raw)
     if not m:
         return None
-    return str(Decimal(m.group(1)).normalize())
+    num = Decimal(m.group(1))
+    if not (Decimal("5.0") <= num <= Decimal("24.0")):
+        return None
+    return str(num.normalize())
 
 
 def extract_laptop_differentiators(
@@ -134,7 +139,9 @@ def parse_numeric_spec(attr_key: str, raw: str) -> tuple[Decimal | None, str | N
     elif attr_key == "display_inches":
         m = _INCH_VAL_RE.search(raw)
         if m:
-            return Decimal(m.group(1)).quantize(Decimal("0.01")), "in"
+            num = Decimal(m.group(1))
+            if Decimal("5.0") <= num <= Decimal("24.0"):
+                return num.quantize(Decimal("0.01")), "in"
     elif attr_key == "battery_wh":
         m = _BAT_VAL_RE.search(raw)
         if m:
@@ -145,7 +152,8 @@ def parse_numeric_spec(attr_key: str, raw: str) -> tuple[Decimal | None, str | N
             num = Decimal(m.group(1))
             if m.group(2).lower() == "g":
                 num = num / Decimal("1000")
-            return num.quantize(Decimal("0.01")), "kg"
+            if Decimal("0.200") <= num <= Decimal("10.000"):
+                return num.quantize(Decimal("0.001")), "kg"
     return None, None
 
 

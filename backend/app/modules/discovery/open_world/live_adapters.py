@@ -110,12 +110,12 @@ _DISPLAY_INCH_RE = re.compile(
 _RES_SPEC_RE = re.compile(r"\b(\d{4}\s*x\s*\d{4}|2\.8K|3K|3\.2K|4K|WQXGA|WUXGA|QHD\+|QHD|FHD\+|FHD)\b", re.I)
 _HZ_SPEC_RE = re.compile(r"\b(60|90|120|144|165|240|300|360)\s*Hz\b", re.I)
 _PANEL_SPEC_RE = re.compile(r"\b(OLED|AMOLED|Mini[-\s]?LED|IPS|Liquid Retina XDR)\b", re.I)
-_WEIGHT_KG_RE = re.compile(r"(\d\.\d{1,3})\s*kg", re.I)
+_WEIGHT_KG_RE = re.compile(r"(?<!\d)(\d\.\d{1,3})\s*kg\b", re.I)
 _CHARGER_G_RE = re.compile(r"Power Supply:\s*(\d{3,4})\s*g", re.I)
-_BATTERY_WH_RE = re.compile(r"(\d{2,3}(?:\.\d+)?)\s*Wh", re.I)
-_TGP_W_RE = re.compile(r"(\d{2,3})\s*W\s*(?:TDP|TGP)", re.I)
-_VRAM_GB_RE = re.compile(r"(\d{1,2})\s*GB\s*VRAM", re.I)
-_NITS_RE = re.compile(r"(\d{3,4})[-\s]?nit", re.I)
+_BATTERY_WH_RE = re.compile(r"(?<!\d)(\d{2,3}(?:\.\d+)?)\s*Wh\b", re.I)
+_TGP_W_RE = re.compile(r"(?<!\d)(\d{2,3})\s*W\s*(?:TDP|TGP)", re.I)
+_VRAM_GB_RE = re.compile(r"(?<!\d)(\d{1,2})\s*GB\s*VRAM", re.I)
+_NITS_RE = re.compile(r"(?<!\d)(\d{1,2},\d{3}|\d{3,4})[-\s]?nit", re.I)
 _OS_SPEC_RE = re.compile(r"\b(Windows\s*11\s*(?:Pro|Home)?|Windows\s*10|macOS|Ubuntu|Linux)\b", re.I)
 
 
@@ -328,7 +328,9 @@ def _extract_specs_from_text(text: str) -> dict[str, str]:
     if m := _VRAM_GB_RE.search(clean):
         specs["vram_gb"] = f"{m.group(1)} GB"
     if m := _NITS_RE.search(clean):
-        specs["brightness_nits"] = f"{m.group(1)} nits"
+        nits_clean = m.group(1).replace(",", "")
+        if nits_clean.isdigit() and 150 <= int(nits_clean) <= 2000:
+            specs["brightness_nits"] = f"{int(nits_clean)} nits"
     if m := _OS_SPEC_RE.search(clean):
         specs["os"] = re.sub(r"\s+", " ", m.group(1)).strip()
     return specs
@@ -646,11 +648,13 @@ class NotebookcheckAdapter:
         plain_page = _strip_html(page_html)
         if "brightness_nits" not in specs and (
             m_br := re.search(
-                r"(?:average|brightness)[^.]{0,35}?(\d{3}(?:\.\d+)?)\s*(?:cd/m|nits)", plain_page, re.I
+                r"(?:average|brightness)[^.]{0,35}?(?<!\d)(\d{1,2},\d{3}|\d{3,4}(?:\.\d+)?)\s*(?:cd/m|nits)",
+                plain_page,
+                re.I,
             )
         ):
-            val_nits = float(m_br.group(1))
-            if 150 <= val_nits <= 1800:
+            val_nits = float(m_br.group(1).replace(",", ""))
+            if 150 <= val_nits <= 2000:
                 specs["brightness_nits"] = f"{val_nits:.0f} nits"
         if "color_accuracy_delta_e" not in specs and (
             m_de := re.search(r"DeltaE[^0-9]{0,12}(\d\.\d{1,2})", plain_page, re.I)

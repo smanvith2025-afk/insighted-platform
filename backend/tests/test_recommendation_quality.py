@@ -348,3 +348,31 @@ def test_sparse_gaming_laptop_cannot_cherry_pick_over_qualified_ultrabook() -> N
     ranked = sort_and_group_cards([ag, au], "relevance", group_by_family=True)
     assert ranked[0]["variant_id"] == "ultra-ok"
     assert ag["evidence_readiness"] != "recommended"
+
+
+def test_three_decimal_weight_and_comma_nits_parsing_never_truncates() -> None:
+    """Regression: 3-decimal Notebookcheck weights (1.911 kg, 1.591 kg, 1.431 kg) and
+    comma-formatted brightness (1,000-nit, 1,100 nits) must never truncate to their
+    trailing digits (1.00 kg / 000 nits / 100 nits), and 8.80 inch must never parse as 80 in."""
+    from decimal import Decimal
+
+    from app.modules.discovery.open_world.identity_and_evidence import parse_numeric_spec
+    from app.modules.discovery.open_world.live_adapters import _extract_specs_from_text
+
+    assert parse_numeric_spec("weight_kg", "1.911 kg") == (Decimal("1.911"), "kg")
+    assert parse_numeric_spec("weight_kg", "1.591 kg") == (Decimal("1.591"), "kg")
+    assert parse_numeric_spec("weight_kg", "1.431 kg") == (Decimal("1.431"), "kg")
+    assert parse_numeric_spec("weight_kg", "1.104 kg") == (Decimal("1.104"), "kg")
+    assert parse_numeric_spec("weight_kg", "1430 g") == (Decimal("1.430"), "kg")
+
+    # 8.80 inch tablet must not parse as 80 in
+    assert parse_numeric_spec("display_inches", "8.80 inch") == (Decimal("8.80"), "in")
+    assert parse_numeric_spec("display_inches", "80 in") == (None, None)
+
+    # Comma-formatted nits must parse as 1000 / 1100 nits, never 000 / 100 nits
+    s1 = _extract_specs_from_text("1,000-nit OLED at 120 Hz inside a convertible")
+    assert s1.get("brightness_nits") == "1000 nits"
+    s2 = _extract_specs_from_text("A 1,100 nit OLED and AMD Zen 5 in a creator laptop")
+    assert s2.get("brightness_nits") == "1100 nits"
+    s3 = _extract_specs_from_text("Low-noise 000 nits typo ignored")
+    assert "brightness_nits" not in s3
