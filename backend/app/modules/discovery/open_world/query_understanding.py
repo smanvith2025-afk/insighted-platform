@@ -45,7 +45,10 @@ _FAMILY_PATTERNS: tuple[str, ...] = (
 )
 
 # Unrestricted INR amount parser supporting "2 lakhs", "2L", "2.5 lakh", "₹1,45,000", "250000"
-_INR_TOKEN = r"(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(lakh|lakhs|lac|lacs|l|k)?\b"
+_INR_TOKEN = (
+    r"(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)(?![.\d])\s*"
+    r"(lakh|lakhs|lac|lacs|l|k)?\b(?!\s*(?:kg|g|gb|tb|hz|wh|whr|inch|in|w|nits|mm|cm)\b)"
+)
 _RANGE_RE = re.compile(rf"\bbetween\s*{_INR_TOKEN}\s*(?:and|to|-)\s*{_INR_TOKEN}", re.IGNORECASE)
 _UNDER_RE = re.compile(
     rf"\b(?:under|below|less\s+than|max|upto|up\s+to|within|budget(?:\s+of)?)\s*{_INR_TOKEN}",
@@ -84,6 +87,10 @@ _RES_RE = re.compile(r"\b(4k|uhd|qhd\+?|wqhd|wqxga|fhd\+?|wuxga|2\.8k|3k|3\.2k|1
 _PANEL_RE = re.compile(r"\b(oled|amoled|mini[-\s]?led|ips|va|tn|liquid retina xdr)\b", re.IGNORECASE)
 _BATTERY_RE = re.compile(r"\b(\d{2,3}(?:\.\d+)?)\s*whr?\b", re.IGNORECASE)
 _WEIGHT_RE = re.compile(r"\b(\d\.\d{1,2})\s*kg\b", re.IGNORECASE)
+_MAX_WEIGHT_RE = re.compile(
+    r"\b(?:under|below|less\s+than|max(?:imum)?|up\s+to|<=?)\s*(\d(?:\.\d{1,2})?)\s*kg\b",
+    re.IGNORECASE,
+)
 _OS_RE = re.compile(r"\b(windows\s*11(?:\s*pro|\s*home)?|windows\s*10|macos|ubuntu|linux|dos|free\s*dos)\b", re.I)
 _EXCLUDE_BRAND_RE = re.compile(
     r"\b(?:no|without|exclude|except)\s+(asus|lenovo|hp|dell|acer|msi|apple|samsung|lg|gigabyte)\b",
@@ -182,8 +189,21 @@ class DiscoveryIntent:
             hard_constraints["gpu"] = self.required_specs["gpu"]
         if self.required_specs.get("ram_gb"):
             hard_constraints["ram_gb"] = self.required_specs["ram_gb"]
+        if self.required_specs.get("max_weight_kg"):
+            hard_constraints["max_weight_kg"] = self.required_specs["max_weight_kg"]
         if self.exclusions:
             hard_constraints["exclusions"] = dict(self.exclusions)
+        secondary_keys = {"upgradeable_ram", "quiet_cool"}
+        important_prefs = [
+            k
+            for k in dict.fromkeys([*self.feature_preferences, *self.use_cases])
+            if k not in secondary_keys
+        ]
+        secondary_prefs = [k for k in self.feature_preferences if k in secondary_keys]
+        if self.required_specs.get("ports"):
+            secondary_prefs.append("ports")
+        if self.required_specs.get("keyboard"):
+            secondary_prefs.append("keyboard")
         soft_prefs = list(dict.fromkeys([*self.feature_preferences, *self.use_cases]))
         return {
             "raw_query": self.raw_query,
@@ -205,6 +225,8 @@ class DiscoveryIntent:
             "market": self.market,
             "required_specs": dict(self.required_specs),
             "hard_constraints": hard_constraints,
+            "important_preferences": important_prefs,
+            "secondary_preferences": secondary_prefs,
             "soft_preferences": soft_prefs,
             "intended_use": self.intended_use,
             "use_cases": list(self.use_cases),
@@ -347,7 +369,10 @@ def understand_query(
         specs["panel_type"] = m_panel.group(1).upper()
     if m_bat := _BATTERY_RE.search(sanitized):
         specs["battery_wh"] = float(m_bat.group(1))
-    if m_wt := _WEIGHT_RE.search(sanitized):
+    if m_max_wt := _MAX_WEIGHT_RE.search(sanitized):
+        specs["max_weight_kg"] = float(m_max_wt.group(1))
+        specs["weight_kg"] = float(m_max_wt.group(1))
+    elif m_wt := _WEIGHT_RE.search(sanitized):
         specs["weight_kg"] = float(m_wt.group(1))
     if m_os := _OS_RE.search(sanitized):
         specs["os"] = re.sub(r"\s+", " ", m_os.group(1)).strip()

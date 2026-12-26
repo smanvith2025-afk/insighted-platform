@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -595,8 +596,8 @@ async def run_discovery_search(
     coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
-    # Always-on cache key (v4 — brand-neutral MCDA + multi-brand discovery)
-    cache_key = f"cache:owd:query:v4:{intent.query_hash}"
+    # Always-on cache key (v5 — strict suitability/evidence separation + unknown handling)
+    cache_key = f"cache:owd:query:v5:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:
@@ -661,6 +662,10 @@ async def run_discovery_search(
         job.finished_at = now
         await db.flush()
         unified = _merge_unified(local_cards, [])
+        r_counts: dict[str, int] = {}
+        for uc in unified:
+            rk = str(uc.get("evidence_readiness") or "insufficiently_verified")
+            r_counts[rk] = r_counts.get(rk, 0) + 1
         return {
             "job_id": str(job.id),
             "status": job.status,
@@ -672,6 +677,7 @@ async def run_discovery_search(
             "budget_resolution": budget_res,
             "applied_features": list(intent.feature_preferences),
             "search_summary": _summary(unified),
+            "evidence_readiness_counts": r_counts,
             "unified_results": unified,
             "local_matches": local_cards,
             "initial_verified_discoveries": [],
@@ -853,6 +859,46 @@ async def run_discovery_search(
     )
 
     unified = _merge_unified(local_cards, new_cards)
+
+    # Pre-ranking enrichment for top candidates missing query-critical specs (best-effort, bounded)
+    critical_targets: list[uuid.UUID] = []
+    for uc in unified[:8]:
+        crit_miss = (uc.get("evidence_summary") or {}).get("critical_missing_for_query") or []
+        if crit_miss and uc.get("variant_id"):
+            with contextlib.suppress(ValueError):
+                critical_targets.append(uuid.UUID(str(uc["variant_id"])))
+        if len(critical_targets) >= 3:
+            break
+    if critical_targets:
+        from app.modules.specifications.enrichment import enrich_variant_specifications
+
+        enriched_any = False
+        for c_vid in critical_targets:
+            try:
+                e_res = await asyncio.wait_for(
+                    enrich_variant_specifications(db, c_vid),
+                    timeout=4.0,
+                )
+                if int(e_res.get("added_specs") or 0) > 0:
+                    enriched_any = True
+            except Exception:
+                pass
+        if enriched_any:
+            await db.flush()
+            refreshed_vars = (
+                await db.execute(select(ProductVariant).where(ProductVariant.id.in_(critical_targets)))
+            ).scalars().all()
+            refreshed_cards = await _hydrate_variant_cards(db, list(refreshed_vars))
+            refreshed_by_id = {str(rc["variant_id"]): rc for rc in refreshed_cards}
+            local_updated = [refreshed_by_id.get(str(lc.get("variant_id")), lc) for lc in local_cards]
+            new_updated = [refreshed_by_id.get(str(nc.get("variant_id")), nc) for nc in new_cards]
+            unified = _merge_unified(local_updated, new_updated)
+
+    readiness_counts: dict[str, int] = {}
+    for uc in unified:
+        rk = str(uc.get("evidence_readiness") or "insufficiently_verified")
+        readiness_counts[rk] = readiness_counts.get(rk, 0) + 1
+
     return {
         "job_id": str(job.id),
         "status": job.status,
@@ -864,6 +910,7 @@ async def run_discovery_search(
         "budget_resolution": budget_res,
         "applied_features": list(intent.feature_preferences),
         "search_summary": _summary(unified),
+        "evidence_readiness_counts": readiness_counts,
         "unified_results": unified,
         "local_matches": local_cards,
         "initial_verified_discoveries": new_cards,
