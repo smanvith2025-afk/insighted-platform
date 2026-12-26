@@ -606,7 +606,9 @@ def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
     if "good_display" in feats:
         w["display"] += 0.38
     if "long_battery" in feats:
-        w["battery"] += 0.30
+        w["battery"] += 0.36
+    if "high_cpu" in feats:
+        w["performance"] += 0.44
     if "gaming" in uses or "gaming_graphics" in feats:
         w["gpu_compute"] += 0.40
         w["performance"] += 0.14
@@ -614,9 +616,14 @@ def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
         w["gpu_compute"] += 0.42
         w["programming_fit"] += 0.22
         w["performance"] += 0.12
-    if "cad_3d" in uses or "workstation" in uses or "powerful_performance" in feats:
+    if "cad_3d" in uses or "workstation" in uses or (
+        "powerful_performance" in feats and "high_cpu" not in feats
+    ):
         w["performance"] += 0.30
-        w["gpu_compute"] += 0.28
+        if "high_cpu" not in feats and any(
+            k in uses for k in ("cad_3d", "workstation", "gaming", "ml_ai")
+        ):
+            w["gpu_compute"] += 0.28
     if "creator" in uses or "video_editing" in feats:
         w["display"] += 0.20
         w["performance"] += 0.18
@@ -628,6 +635,11 @@ def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
         w["programming_fit"] += 0.06
     if "quiet_cool" in feats:
         w["build_quality"] += 0.06
+
+    # Explicitly down-weight dimensions the user marked as secondary / less important.
+    for sec_dim in intent.secondary_dimensions:
+        if sec_dim in w:
+            w[sec_dim] = w[sec_dim] * 0.25
 
     total = sum(w.values()) or 1.0
     return {k: round(v / total, 4) for k, v in w.items()}
@@ -642,7 +654,7 @@ def _query_critical_missing_attrs(hw: dict[str, Any], intent: DiscoveryIntent) -
         missing.append("weight_kg")
     if "good_display" in feats and not (hw["panel_raw"] or hw["res_raw"]):
         missing.append("display")
-    if ("coding" in uses or "programming" in feats) and hw["cpu_tier"] is None:
+    if ("coding" in uses or "programming" in feats or "high_cpu" in feats) and hw["cpu_tier"] is None:
         missing.append("cpu")
     if ("coding" in uses or "programming" in feats) and hw["ram_gb"] is None:
         missing.append("ram_gb")

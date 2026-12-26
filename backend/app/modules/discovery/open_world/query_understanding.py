@@ -125,7 +125,18 @@ _FEATURE_PREF_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "lightweight",
         ("light weight", "lightweight", "light-weight", "thin and light", "portable", "ultrabook", "compact"),
     ),
-    ("long_battery", ("long battery", "battery life", "all day battery", "all-day battery", "good battery")),
+    (
+        "long_battery",
+        ("long battery", "battery life", "all day battery", "all-day battery", "good battery",
+         "high battery", "best battery", "excellent battery", "great battery", "strong battery",
+         "longest battery"),
+    ),
+    (
+        "high_cpu",
+        ("high processor", "best processor", "strong processor", "fast processor", "powerful processor",
+         "processor performance", "high cpu", "highest cpu", "best cpu", "strong cpu", "fast cpu",
+         "powerful cpu", "cpu performance"),
+    ),
     (
         "powerful_performance",
         ("powerful", "performance", "heavy", "multitasking", "simulation", "simulations",
@@ -142,6 +153,32 @@ _FEATURE_PREF_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("upgradeable_ram", ("upgradeable", "upgradable", "expandable ram")),
     ("quiet_cool", ("quiet", "cool", "silent", "thermals", "low fan")),
 )
+
+
+_SECONDARY_CLAUSE_RE = re.compile(
+    r"(?:^|[,.;])\s*([a-z0-9/\s&]+?)\s+(?:is|are)\s+"
+    r"(?:secondary|less\s+important|minor|optional|not\s+a\s+priority)\b",
+    re.IGNORECASE,
+)
+_SECONDARY_DIM_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("performance", ("processor", "cpu", "performance")),
+    ("gpu_compute", ("gpu", "graphics", "gaming")),
+    ("display", ("display", "screen", "panel")),
+    ("battery", ("battery", "battery life")),
+    ("portability", ("weight", "portability", "lightweight")),
+    ("programming_fit", ("programming", "coding")),
+)
+
+
+def _extract_secondary_dimensions(text: str) -> tuple[str, ...]:
+    """Extract dimensions the user explicitly marked as secondary or less important."""
+    found: list[str] = []
+    for m in _SECONDARY_CLAUSE_RE.finditer(text):
+        phrase = f" {m.group(1).lower()} "
+        for dim_key, keywords in _SECONDARY_DIM_KEYWORDS:
+            if dim_key not in found and any(_matches_term(phrase, kw) for kw in keywords):
+                found.append(dim_key)
+    return tuple(found)
 
 
 def _matches_term(text: str, term: str) -> bool:
@@ -174,6 +211,7 @@ class DiscoveryIntent:
     exclusions: dict[str, Any] = field(default_factory=dict)
     use_cases: tuple[str, ...] = ()
     feature_preferences: tuple[str, ...] = ()
+    secondary_dimensions: tuple[str, ...] = ()
     query_budget_max_inr: Decimal | None = None
     budget_source: str = "none"
 
@@ -231,6 +269,7 @@ class DiscoveryIntent:
             "intended_use": self.intended_use,
             "use_cases": list(self.use_cases),
             "feature_preferences": list(self.feature_preferences),
+            "secondary_dimensions": list(self.secondary_dimensions),
             "exclusions": dict(self.exclusions),
         }
 
@@ -390,6 +429,21 @@ def understand_query(
         if any(_matches_term(lowered, kw) for kw in keywords):
             use_cases_list.append(use_key)
 
+    # Extract explicitly deprioritized / secondary dimensions BEFORE feature boosts
+    # so "processor is secondary" or "display and battery are secondary" never boost those dimensions.
+    secondary_dims = _extract_secondary_dimensions(sanitized)
+    _sec_to_feat = {
+        "performance": {"high_cpu", "powerful_performance"},
+        "display": {"good_display"},
+        "battery": {"long_battery"},
+        "gpu_compute": {"gaming_graphics"},
+        "portability": {"lightweight"},
+        "programming_fit": {"programming"},
+    }
+    suppressed_feats: set[str] = set()
+    for sd in secondary_dims:
+        suppressed_feats.update(_sec_to_feat.get(sd, set()))
+
     # Multi-label feature preferences (query + explicit UI feature chips)
     feat_list: list[str] = []
     for f_key in features or []:
@@ -397,6 +451,8 @@ def understand_query(
         if nf in VALID_FEATURE_KEYS and nf not in feat_list:
             feat_list.append(nf)
     for f_key, keywords in _FEATURE_PREF_KEYWORDS:
+        if f_key in suppressed_feats:
+            continue
         if f_key not in feat_list and any(_matches_term(lowered, kw) for kw in keywords):
             feat_list.append(f_key)
 
@@ -408,7 +464,13 @@ def understand_query(
         or "laptop" in lowered
         or "notebook" in lowered
         or "gpu" in specs
-        or any(f in feat_list for f in ("gaming_graphics", "lightweight", "good_display", "ai_ml", "programming"))
+        or any(
+            f in feat_list
+            for f in (
+                "gaming_graphics", "lightweight", "good_display", "long_battery",
+                "high_cpu", "ai_ml", "programming",
+            )
+        )
     ):
         cat_slug = "laptops-workstations"
 
@@ -459,6 +521,7 @@ def understand_query(
         exclusions=exclusions,
         use_cases=tuple(use_cases_list),
         feature_preferences=tuple(feat_list),
+        secondary_dimensions=secondary_dims,
         query_budget_max_inr=q_max_b,
         budget_source=budget_source,
     )

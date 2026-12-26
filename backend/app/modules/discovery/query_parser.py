@@ -142,7 +142,7 @@ def parse_search_query(raw: str | None) -> ParsedQuery:
 
     category_hint: str | None = None
     for slug, keywords in _CATEGORY_HINTS:
-        if any(kw in lowered for kw in keywords):
+        if any(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", lowered) for kw in keywords):
             category_hint = slug
             break
 
