@@ -1011,15 +1011,31 @@ def score_and_annotate_card(
         total_w += wt
 
     known_weight_coverage = (total_w / all_w) if all_w > 0 else 0.0
+    missing_weighted_coverage = max(0.0, 1.0 - known_weight_coverage)
     match_score = (weighted_sum / total_w) if total_w > 0 else _FALLBACK_UNKNOWN_SCORE
 
     # Exact SKU/family lookup relevance bonus (NOT brand bias!)
+    lookup_bonus = 0.0
     if is_exact_sku:
-        match_score = min(100.0, match_score + 12.0)
+        lookup_bonus = 12.0
     elif intent.product_family and intent.product_family.lower() in title.lower():
-        match_score = min(100.0, match_score + 8.0)
+        lookup_bonus = 8.0
 
-    match_score = round(max(0.0, min(100.0, match_score)), 1)
+    match_score = round(max(0.0, min(100.0, match_score + lookup_bonus)), 1)
+
+    # Confidence-aware conservative ranking score (prevents missing-data inflation):
+    # - Known criteria contribute their exact verified `weighted_sum`.
+    # - Missing weighted criteria contribute at the neutral uncertainty prior (50.0), NOT 90+ and NOT 0.
+    # - Therefore, deleting a verified good spec (>50) strictly lowers `ranking_score`, and a
+    #   product missing a heavily weighted requested spec (e.g. battery) cannot beat a competitor
+    #   whose verified specs match or exceed it.
+    missing_weight = max(0.0, all_w - total_w)
+    conservative_raw = (
+        (weighted_sum + missing_weight * _FALLBACK_UNKNOWN_SCORE) / all_w
+        if all_w > 0
+        else _FALLBACK_UNKNOWN_SCORE
+    )
+    ranking_score = round(max(0.0, min(100.0, conservative_raw + lookup_bonus)), 1)
 
     # ------------------------------------------------------------------
     # 3. Transparent human-readable reasons & tradeoffs (no fake claims)
@@ -1156,6 +1172,7 @@ def score_and_annotate_card(
     enriched = {
         **card,
         "match_score": match_score,
+        "ranking_score": ranking_score,
         "evidence_confidence": ev_level,
         "evidence_score": ev_score,
         "evidence_readiness": evidence_readiness,
@@ -1179,12 +1196,26 @@ def score_and_annotate_card(
             "missing_attributes": hw["missing_attributes"],
             "critical_missing_for_query": critical_missing,
             "review_scope": review_scope,
-            "unknown_handling": "excluded_from_suitability_denominator",
+            "unknown_handling": "conservative_neutral_prior_for_ranking",
+            "known_criterion_contribution": round(weighted_sum, 2),
             "known_weight_coverage": round(known_weight_coverage, 3),
+            "missing_weighted_coverage": round(missing_weighted_coverage, 3),
+            "suitability_score": match_score,
+            "ranking_score": ranking_score,
+            "affordability_confidence": (
+                "confirmed_indian_retail"
+                if card.get("price_source_kind") in {"verified_indian_live", "cached_indian_retailer"}
+                else (
+                    "international_reference_only"
+                    if card.get("price_source_kind") == "converted_international_reference"
+                    else "unverified_price_unavailable"
+                )
+            ),
             "rank_tier": rank_tier,
             "note": (
-                "Match score measures requirement suitability only. "
-                "Evidence confidence is tracked separately."
+                "Suitability score reflects verified specs only. Competitive ranking uses "
+                "confidence-aware scoring (missing weighted criteria at 50.0 neutral prior) "
+                "so missing data cannot inflate a product's position."
             ),
         },
         "satisfied_requirements": list(dict.fromkeys(satisfied_reqs)),
@@ -1195,6 +1226,7 @@ def score_and_annotate_card(
         "tradeoffs": list(dict.fromkeys(tradeoffs))[:3],
         "_is_exact_sku": is_exact_sku,
         "_rank_tier": rank_tier,
+        "_ranking_score": ranking_score,
         "_perf_score": dims["performance"] if dims["performance"] is not None else -1.0,
         "_port_score": dims["portability"] if dims["portability"] is not None else -1.0,
     }
@@ -1244,10 +1276,20 @@ def sort_and_group_cards(
             cp = dict(c)
             cp.pop("_is_exact_sku", None)
             cp.pop("_rank_tier", None)
+            cp.pop("_ranking_score", None)
             cp.pop("_perf_score", None)
             cp.pop("_port_score", None)
             out.append(cp)
         return out
+
+    def _get_rank_score(c: dict[str, Any]) -> float:
+        rs = c.get("_ranking_score")
+        if isinstance(rs, (int, float)):
+            return float(rs)
+        rb_rs = (c.get("ranking_breakdown") or {}).get("ranking_score")
+        if isinstance(rb_rs, (int, float)):
+            return float(rb_rs)
+        return float(c.get("match_score") or 0.0)
 
     if sort_by == "price_asc":
         ordered = sorted(
@@ -1289,6 +1331,7 @@ def sort_and_group_cards(
             key=lambda c: (
                 0 if c.get("_is_exact_sku") else 1,
                 _get_tier(c),
+                -_get_rank_score(c),
                 -float(c.get("match_score") or 0),
                 str(c.get("title") or ""),
             ),

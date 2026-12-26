@@ -133,3 +133,40 @@ def test_same_products_reorder_when_query_priorities_flip() -> None:
     assert e_cpu > e_oled
     assert d_cpu != e_cpu
     assert d_oled != e_oled
+
+
+def test_removing_requested_spec_cannot_improve_competitive_ranking() -> None:
+    qa = understand_query("High processor, best display, high battery life under ₹2 lakh.")
+    complete = _make_card(
+        vid="complete",
+        title="Complete Laptop 14",
+        cpu="AMD Ryzen AI 7 350",
+        ram_gb=32,
+        panel="OLED",
+        res="2880x1800",
+        battery_wh=84,
+        weight_kg=1.40,
+        price_inr="98108.80",
+    )
+    incomplete = {
+        **complete,
+        "variant_id": "incomplete",
+        "title": "Incomplete Laptop 14",
+        "price_inr": None,
+        "price_state": "unavailable",
+        "price_source_kind": "unavailable",
+        "specifications": [
+            s for s in complete["specifications"] if s["attr_key"] not in {"battery_wh", "weight_kg", "ram_gb"}
+        ],
+    }
+
+    a_comp, _, _, _ = score_and_annotate_card(complete, qa)
+    a_inc, _, _, _ = score_and_annotate_card(incomplete, qa)
+
+    assert a_comp["ranking_breakdown"]["missing_weighted_coverage"] < (
+        a_inc["ranking_breakdown"]["missing_weighted_coverage"]
+    )
+    assert a_comp["ranking_score"] > a_inc["ranking_score"]
+    assert a_comp["ranking_breakdown"]["affordability_confidence"] == "confirmed_indian_retail"
+    assert a_inc["ranking_breakdown"]["affordability_confidence"] == "unverified_price_unavailable"
+
