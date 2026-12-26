@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronDown, Check, ArrowUpRight } from "lucide-react";
 import { ExpandableSection } from "@/components/motion/motion-primitives";
 import { formatINR } from "@/lib/format";
+import { resolveProductImage } from "@/lib/product-image";
 import type { BudgetStatusInfo, PriceProvenanceInfo } from "@/lib/discovery-pricing-api";
 
 export interface UnifiedDiscoveryCardData {
@@ -20,6 +21,8 @@ export interface UnifiedDiscoveryCardData {
   generation_year?: number | null;
   identity_status?: string;
   image_url?: string | null;
+  family_image_url?: string | null;
+  image_source?: "verified" | "family_fallback" | "none";
   is_demo_seed: boolean;
   origin: string;
   specifications: Array<{
@@ -219,7 +222,7 @@ export function UnifiedProductCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showRanking, setShowRanking] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
 
   const kind = getCategoryKind(item.title);
   const pBadge = priceBadge(item.price_state, item.price_source_kind);
@@ -241,7 +244,13 @@ export function UnifiedProductCard({
   const safeSlug = item.slug && item.slug !== "undefined" ? item.slug : item.product_id;
   const detailHref = `/products/${encodeURIComponent(safeSlug)}?variant=${encodeURIComponent(item.variant_id)}`;
   const configsHref = `/products/${encodeURIComponent(safeSlug)}#configuration`;
-  const showImage = Boolean(item.image_url && item.image_url.startsWith("https://") && !imgFailed);
+  const resolvedImg = resolveProductImage({
+    primaryUrl: item.image_url?.startsWith("https://") ? item.image_url : null,
+    familyUrl: item.family_image_url?.startsWith("https://") ? item.family_image_url : null,
+    seed: `${item.product_id}:${item.variant_id}`,
+    failedUrls,
+  });
+  const isFallbackImg = resolvedImg.tier !== "verified";
   const siblingCount = item.sibling_config_count ?? 0;
 
   return (
@@ -255,20 +264,30 @@ export function UnifiedProductCard({
         <Link
           href={detailHref}
           className="relative block aspect-[16/9.5] w-full overflow-hidden border-b border-[var(--border-subtle)]"
-          style={{ backgroundColor: showImage ? "#ffffff" : "var(--bg-elevated)" }}
+          style={{ backgroundColor: resolvedImg.tier === "representative_fallback" ? "#0d1117" : "#ffffff" }}
         >
-          {showImage ? (
-            <div className="flex h-full w-full items-center justify-center p-4">
+          {resolvedImg.tier === "representative_fallback" && kind !== "laptop" ? (
+            <CategorySilhouette kind={kind} brand={item.brand} />
+          ) : (
+            <div className={`flex h-full w-full items-center justify-center ${resolvedImg.tier === "representative_fallback" ? "" : "p-4"}`}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={item.image_url!}
-                alt={item.family_name || item.title}
-                onError={() => setImgFailed(true)}
-                className="max-h-full max-w-full object-contain transition-transform duration-500 ease-out group-hover:scale-[1.035]"
+                src={resolvedImg.src}
+                alt={`${item.family_name || item.title}${resolvedImg.altSuffix}`}
+                onError={() => setFailedUrls((prev) => (prev.includes(resolvedImg.src) ? prev : [...prev, resolvedImg.src]))}
+                className={
+                  resolvedImg.tier === "representative_fallback"
+                    ? "h-full w-full object-cover opacity-95 transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                    : "max-h-full max-w-full object-contain transition-transform duration-500 ease-out group-hover:scale-[1.035]"
+                }
               />
             </div>
-          ) : (
-            <CategorySilhouette kind={kind} brand={item.brand} />
+          )}
+
+          {isFallbackImg && resolvedImg.badgeLabel && (
+            <span className="pointer-events-none absolute right-2.5 bottom-2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[9px] text-white/85 backdrop-blur-sm">
+              {resolvedImg.badgeLabel}
+            </span>
           )}
 
           {/* Subtle top metadata badges */}

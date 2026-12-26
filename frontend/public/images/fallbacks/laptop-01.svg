@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="400" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0d1117"/><stop offset="1" stop-color="#141c28"/>
+    </linearGradient>
+    <linearGradient id="scr" x1="160" y1="88" x2="480" y2="270" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#182230"/><stop offset="1" stop-color="#0e1622"/>
+    </linearGradient>
+    <linearGradient id="base" x1="88" y1="278" x2="552" y2="310" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2c3440"/><stop offset="0.5" stop-color="#1c222c"/><stop offset="1" stop-color="#131820"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.48">
+      <stop stop-color="#2dd4bf" stop-opacity="0.18"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="640" height="400" fill="url(#bg)"/>
+  <ellipse cx="320" cy="210" rx="230" ry="120" fill="url(#glow)"/>
+  <ellipse cx="320" cy="316" rx="210" ry="14" fill="#000" fill-opacity="0.45"/>
+  <rect x="148" y="76" width="344" height="206" rx="14" fill="#1e2530" stroke="#394354" stroke-width="2"/>
+  <rect x="160" y="88" width="320" height="182" rx="6" fill="url(#scr)"/>
+  <path d="M160 220 C240 165, 360 155, 480 205 L480 270 L160 270 Z" fill="#2dd4bf" fill-opacity="0.08"/>
+  <path d="M92 282 H548 L526 306 C523 309 518 311 512 311 H128 C122 311 117 309 114 306 L92 282 Z" fill="url(#base)" stroke="#3d4758" stroke-width="1.5"/>
+  <rect x="278" y="282" width="84" height="6" rx="3" fill="#0c1017"/>
+</svg>

@@ -34,6 +34,7 @@ import {
   type VariantReviewsSummary,
 } from "@/lib/discovery-pricing-api";
 import { formatINR } from "@/lib/format";
+import { resolveProductImage } from "@/lib/product-image";
 
 const WINNER_LABELS: Array<{
   key: "cheapest" | "best_value" | "most_reliable" | "within_budget";
@@ -124,7 +125,7 @@ export default function ProductDetailPage() {
   const [selectedVariantId, setSelectedVariantId] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedImgUrls, setFailedImgUrls] = useState<string[]>([]);
 
   const [budgetCapInr, setBudgetCapInr] = useState(initialBudgetParam);
   const [includeStale, setIncludeStale] = useState(false);
@@ -173,7 +174,7 @@ export default function ProductDetailPage() {
 
   const loadVariantData = useCallback(async () => {
     if (!selectedVariantId) return;
-    setImgFailed(false);
+    setFailedImgUrls([]);
     const [offersRes, cmpRes, histRes, revRes] = await Promise.allSettled([
       listVariantOffers(selectedVariantId, includeStale),
       compareVariantOffers(selectedVariantId, {
@@ -378,10 +379,14 @@ export default function ProductDetailPage() {
   const benchmarks = reviewsSummary?.benchmarks ?? [];
   const topicSentiments = reviewsSummary?.topic_sentiments ?? [];
   const ownerReviews = reviewsSummary?.reviews ?? [];
-  const primaryImage =
-    activeVariant?.primary_image_url ??
-    product.variants.find((v) => v.primary_image_url)?.primary_image_url ??
-    null;
+  const familyHeroImage =
+    product.variants.find((v) => v.primary_image_url && v.id !== activeVariant?.id)?.primary_image_url ?? null;
+  const resolvedHeroImg = resolveProductImage({
+    primaryUrl: activeVariant?.primary_image_url ?? null,
+    familyUrl: familyHeroImage,
+    seed: `${product.id}:${activeVariant?.id ?? product.slug}`,
+    failedUrls: failedImgUrls,
+  });
 
   const bestOfferPrice = comparison?.winners.cheapest
     ? formatINR(
@@ -433,28 +438,31 @@ export default function ProductDetailPage() {
           <div className="grid gap-0 lg:grid-cols-12">
             {/* Studio Image Stage */}
             <div
-              className="flex aspect-[16/10] items-center justify-center border-b border-[var(--border-subtle)] p-6 lg:col-span-5 lg:aspect-auto lg:min-h-[300px] lg:border-r lg:border-b-0"
-              style={{ backgroundColor: primaryImage && !imgFailed ? "#ffffff" : "var(--bg-elevated)" }}
+              className="relative flex aspect-[16/10] items-center justify-center overflow-hidden border-b border-[var(--border-subtle)] lg:col-span-5 lg:aspect-auto lg:min-h-[300px] lg:border-r lg:border-b-0"
+              style={{
+                backgroundColor:
+                  resolvedHeroImg.tier === "representative_fallback" ? "#0d1117" : "#ffffff",
+              }}
             >
-              {primaryImage && !imgFailed ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img
-                  src={primaryImage}
-                  alt={product.family_name || product.title}
-                  onError={() => setImgFailed(true)}
-                  className="max-h-72 max-w-full object-contain transition-transform duration-500 hover:scale-[1.03]"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-[var(--text-muted)]">
-                  <svg viewBox="0 0 120 76" className="h-20 w-32 opacity-40" fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <rect x="20" y="10" width="80" height="48" rx="4" />
-                    <path d="M10 60h100l-4 6H14l-4-6z" />
-                    <line x1="50" y1="58" x2="70" y2="58" strokeWidth="2.2" />
-                  </svg>
-                  <span className="font-mono text-[10px] uppercase tracking-widest opacity-60">
-                    Studio image pending
-                  </span>
-                </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={resolvedHeroImg.src}
+                alt={`${product.family_name || product.title}${resolvedHeroImg.altSuffix}`}
+                onError={() =>
+                  setFailedImgUrls((prev) =>
+                    prev.includes(resolvedHeroImg.src) ? prev : [...prev, resolvedHeroImg.src],
+                  )
+                }
+                className={
+                  resolvedHeroImg.tier === "representative_fallback"
+                    ? "h-full w-full object-cover opacity-95"
+                    : "max-h-72 max-w-full object-contain p-6 transition-transform duration-500 hover:scale-[1.03]"
+                }
+              />
+              {resolvedHeroImg.badgeLabel && (
+                <span className="pointer-events-none absolute right-3 bottom-3 rounded bg-black/70 px-2 py-0.5 font-mono text-[10px] text-white/85 backdrop-blur-sm">
+                  {resolvedHeroImg.badgeLabel}
+                </span>
               )}
             </div>
 

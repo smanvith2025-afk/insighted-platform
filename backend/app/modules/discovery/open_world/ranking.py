@@ -1072,7 +1072,7 @@ def score_and_annotate_card(
 
     # Ranking constraint tier (mathematically ordered, zero evidence-density bonus):
     # - Tier 0: compliant (within/at budget) OR unpriced non-flagship WITH >=60% known query weights.
-    # - Tier 1: compliant/unpriced with <60% known weights (no failed constraints).
+    # - Tier 1: non-failed compliant/unpriced with <60% known weights.
     # - Tier 2: unverified explicit spec constraint OR likely-over-budget flagship GPU.
     # - Tier 3: strong fit slightly over budget (<=22%, fit>=72) OR exceptional fit (>88)
     #           substantially over budget — visible with explicit budget delta, never jumps ahead
@@ -1182,7 +1182,7 @@ def sort_and_group_cards(
     *,
     group_by_family: bool = True,
     max_per_brand_top: int | None = 2,
-    top_window: int = 5,
+    top_window: int = 10,
     diversity_score_band: float = 15.0,
 ) -> list[dict[str, Any]]:
     """Sort strictly by exact-SKU & constraint tier first, then pure suitability score."""
@@ -1282,7 +1282,9 @@ def sort_and_group_cards(
     if max_per_brand_top is None or max_per_brand_top <= 0 or sort_by != "relevance":
         return _clean(representatives)
 
-    # Symmetric, brand-neutral top-N diversity guard within the same constraint tier & score band
+    # Symmetric, brand-neutral diversity guard across top_window (tier + score-band gated).
+    # Prevents 4-5 consecutive same-brand items when competitive alternatives exist in the same
+    # constraint tier without enforcing a 1-per-brand quota or overriding genuinely superior fits.
     top_selected: list[dict[str, Any]] = []
     deferred: list[dict[str, Any]] = []
     brand_counts: dict[str, int] = {}
@@ -1293,16 +1295,23 @@ def sort_and_group_cards(
             continue
         b_key = str(cand.get("brand") or "unknown").strip().lower()
         cnt = brand_counts.get(b_key, 0)
-        if cnt < max_per_brand_top:
+        in_consecutive_run = (
+            len(top_selected) >= 2
+            and str(top_selected[-1].get("brand") or "unknown").strip().lower() == b_key
+            and str(top_selected[-2].get("brand") or "unknown").strip().lower() == b_key
+        )
+        max_for_pos = max_per_brand_top if len(top_selected) < 5 else max_per_brand_top + 1
+        if cnt < max_for_pos and not in_consecutive_run:
             top_selected.append(cand)
             brand_counts[b_key] = cnt + 1
             continue
         cand_tier = _get_tier(cand)
         cand_score = float(cand.get("match_score") or 0.0)
+        eff_band = diversity_score_band if len(top_selected) < 5 else min(diversity_score_band, 8.0)
         has_competitive_alt = any(
             str(alt.get("brand") or "unknown").strip().lower() != b_key
             and _get_tier(alt) == cand_tier
-            and (cand_score - float(alt.get("match_score") or 0.0)) <= diversity_score_band
+            and (cand_score - float(alt.get("match_score") or 0.0)) <= eff_band
             for alt in representatives[i + 1 :]
         )
         if has_competitive_alt:

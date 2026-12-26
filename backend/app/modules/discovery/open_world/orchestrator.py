@@ -398,6 +398,25 @@ async def _hydrate_variant_cards(
     ).all():
         topics_by_var[tv_vid].append(tv_topic)
 
+    # Family-level verified image fallback (read-only hydration; never mutates DB primary_image_url)
+    family_img_by_prod: dict[uuid.UUID, str] = {}
+    for var_row in variants:
+        if var_row.primary_image_url and var_row.product_id not in family_img_by_prod:
+            family_img_by_prod[var_row.product_id] = var_row.primary_image_url
+    missing_img_prods = [pid for pid in prod_ids if pid not in family_img_by_prod]
+    if missing_img_prods:
+        for f_pid, f_url in (
+            await db.execute(
+                select(ProductVariant.product_id, ProductVariant.primary_image_url).where(
+                    ProductVariant.product_id.in_(missing_img_prods),
+                    ProductVariant.primary_image_url.is_not(None),
+                    ProductVariant.primary_image_url != "",
+                )
+            )
+        ).all():
+            if f_pid not in family_img_by_prod and f_url:
+                family_img_by_prod[f_pid] = f_url
+
     cards: list[dict[str, Any]] = []
     for var in variants:
         prod = prods.get(var.product_id)
@@ -415,6 +434,13 @@ async def _hydrate_variant_cards(
             best_offer,
             price_provenance=best_prov,
             secondary_price_reference=secondary_ref,
+        )
+        fam_img = family_img_by_prod.get(prod.id)
+        card["family_image_url"] = fam_img if (not var.primary_image_url and fam_img) else None
+        card["image_source"] = (
+            "verified"
+            if var.primary_image_url
+            else ("family_fallback" if fam_img else "none")
         )
         exact_pro = list(pro_by_var.get(var.id) or [])
         exact_pro_ids = {p.id for p in exact_pro}
@@ -611,7 +637,7 @@ async def run_discovery_search(
     now = datetime.now(UTC)
 
     # Always-on cache key (v6 — Notebookcheck intl reference pricing + budget intelligence)
-    cache_key = f"cache:owd:query:v6:{intent.query_hash}"
+    cache_key = f"cache:owd:query:v7:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:
