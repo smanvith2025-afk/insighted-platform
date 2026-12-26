@@ -117,6 +117,7 @@ export default function ProductDetailPage() {
   const sp = useSearchParams();
   const slug = params?.slug ?? "";
   const initialVariantParam = sp.get("variant") ?? "";
+  const initialBudgetParam = sp.get("budget") ?? "";
   const { user } = useAuth();
 
   const [product, setProduct] = useState<ProductDetail | null>(null);
@@ -125,7 +126,7 @@ export default function ProductDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
 
-  const [budgetCapInr, setBudgetCapInr] = useState("");
+  const [budgetCapInr, setBudgetCapInr] = useState(initialBudgetParam);
   const [includeStale, setIncludeStale] = useState(false);
   const [offers, setOffers] = useState<OfferDTO[]>([]);
   const [comparison, setComparison] = useState<ComparisonResponse | null>(null);
@@ -1184,9 +1185,27 @@ export default function ProductDetailPage() {
       {activeVariant && (
         <section id="seller-offers" className="ie-surface scroll-mt-28 space-y-4 rounded-xl p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
-              Seller offers &amp; pricing ({offers.length})
-            </h2>
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+                Seller offers &amp; pricing ({offers.length})
+              </h2>
+              {offers.length > 0 && (() => {
+                const isIntl = (o: OfferDTO) =>
+                  o.seller.domain === "www.notebookcheck.net" ||
+                  o.seller.name.toLowerCase().includes("notebookcheck") ||
+                  (o.native_currency !== null && o.native_currency.toUpperCase() !== "INR");
+                const indianIn = offers.filter((o) => !isIntl(o) && (o.availability === "in_stock" || o.availability === "limited_stock")).length;
+                const indianOos = offers.filter((o) => !isIntl(o) && o.availability === "out_of_stock").length;
+                const intlRef = offers.filter(isIntl).length;
+                const parts: string[] = [];
+                if (indianIn > 0) parts.push(`${indianIn} in-stock Indian`);
+                if (indianOos > 0) parts.push(`${indianOos} out-of-stock Indian`);
+                if (intlRef > 0) parts.push(`${intlRef} converted intl. ref.`);
+                return parts.length > 0 ? (
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{parts.join(" · ")}</p>
+                ) : null;
+              })()}
+            </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <input
                 type="number"
@@ -1210,7 +1229,16 @@ export default function ProductDetailPage() {
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {WINNER_LABELS.map(({ key, title }) => {
               const w = comparison?.winners[key] ?? null;
-              const reason = comparison?.ineligible_reasons[key];
+              const rawReason = comparison?.ineligible_reasons[key];
+              const reasonMap: Record<string, string> = {
+                no_eligible_new_offers: "No in-stock Indian retail offers available for comparison.",
+                no_confirmed_shipping_offers: "Shipping cost unconfirmed — cannot verify lowest delivered total.",
+                insufficient_reliability_evidence: "Seller reliability data unavailable — cannot rank reliability.",
+                budget_not_provided: "Enter a budget cap above to highlight the best option within budget.",
+                no_offers_within_budget: "No eligible in-stock offer falls within your budget cap.",
+                no_confirmed_budget_offers: "No offer with confirmed shipping falls within your budget cap.",
+              };
+              const reason = rawReason ? (reasonMap[rawReason] ?? rawReason.replace(/_/g, " ")) : null;
               return (
                 <div
                   key={key}

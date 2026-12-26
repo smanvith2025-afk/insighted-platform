@@ -26,17 +26,63 @@ export function PriceHistoryChart({ history }: { history: PriceHistoryResponse }
   const activePoints = history.series.filter((p) => p.effective_status !== "retracted" && p.record_kind !== "retraction");
   const { summary } = history;
 
+  const latestPoint = activePoints[activePoints.length - 1] ?? null;
+  const isIntlRefSeries = history.notices.some((n) => n.toLowerCase().includes("international reference"));
+
   if (!history.has_sufficient_data || activePoints.length < 2) {
     return (
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-center">
-        <p className="text-sm font-medium text-[var(--text-primary)]">Insufficient verified price history</p>
-        <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
-          {summary.insufficient_data_reason ??
-            "At least two verified observations are required before rendering a trend line. InsightEd never fabricates historical prices."}
-        </p>
-        <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">
-          Observed points: {summary.observation_count} · Distinct days: {summary.distinct_days}
-        </p>
+      <div className="space-y-3">
+        {activePoints.length > 0 && (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+                {isIntlRefSeries ? "Latest Intl. Ref." : "Latest Observed"}
+              </div>
+              <div className="mt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {latestPoint ? formatINR(Number(latestPoint.amount_inr)) : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Min Observed</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-emerald-300">
+                {summary.min_observed_inr ? formatINR(Number(summary.min_observed_inr)) : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Max Observed</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-amber-300">
+                {summary.max_observed_inr ? formatINR(Number(summary.max_observed_inr)) : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+              <div className="text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">Observed Period</div>
+              <div className="mt-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                {summary.first_observed_at
+                  ? new Date(summary.first_observed_at).toLocaleDateString("en-IN")
+                  : "—"}
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-center">
+          <p className="text-sm font-medium text-[var(--text-primary)]">
+            {activePoints.length > 0
+              ? isIntlRefSeries
+                ? "Single international reference snapshot recorded"
+                : "Early price history snapshot recorded"
+              : "Insufficient verified price history"}
+          </p>
+          <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
+            {summary.insufficient_data_reason ??
+              "At least three distinct observation days are required before rendering a trend line. InsightEd never fabricates historical prices."}
+          </p>
+          <p className="mt-2 font-mono text-[11px] text-[var(--text-secondary)]">
+            Observed points: {summary.observation_count} · Distinct days: {summary.distinct_days}
+          </p>
+          {history.notices.length > 0 && (
+            <p className="mt-2 text-[11px] text-[var(--text-muted)]">{history.notices.join(" ")}</p>
+          )}
+        </div>
       </div>
     );
   }

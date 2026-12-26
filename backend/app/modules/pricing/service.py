@@ -2014,8 +2014,27 @@ async def get_variant_price_history(
     edges = await repo.list_superseding_history_edges(db, variant_id, condition=condition)
 
     clean_source_type = source_type.strip() if source_type and source_type.strip() else None
+    extra_notices: list[str] = []
+    effective_rows = rows
+    if clean_source_type is None and rows:
+        indian_rows = [r for r in rows if r[1] != "open_spec_catalog"]
+        intl_rows = [r for r in rows if r[1] == "open_spec_catalog"]
+        if indian_rows and intl_rows:
+            effective_rows = indian_rows
+            extra_notices.append(
+                f"{len(intl_rows)} converted international reference observation(s) "
+                "kept separate from Indian retailer price history "
+                "(filter source_type=open_spec_catalog to view them separately)."
+            )
+        elif intl_rows and not indian_rows:
+            effective_rows = intl_rows
+            extra_notices.append(
+                "Showing converted international reference price observation(s) "
+                "(Notebookcheck + Frankfurter FX) — not Indian retailer price history."
+            )
+
     analytics = history_service.compute_price_history_analytics(
-        rows,
+        effective_rows,
         edges,
         source_type_filter=clean_source_type,
         include_superseded=include_superseded,
@@ -2043,7 +2062,7 @@ async def get_variant_price_history(
         has_sufficient_data=analytics.has_sufficient_data,
         downsampled=analytics.downsampled,
         gap_notice=analytics.gap_notice,
-        notices=analytics.notices,
+        notices=[*analytics.notices, *extra_notices],
     )
     return resp, analytics.total_series_points
 

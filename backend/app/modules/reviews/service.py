@@ -491,10 +491,20 @@ async def get_variant_reviews_summary(
             )
 
     has_research = bool(reviews or pro_dtos or bm_dtos or exp_rows)
-    exact_pro_cnt = sum(1 for p in pro_dtos if p.config_match_level == "exact_configuration")
-    family_pro_cnt = sum(1 for p in pro_dtos if p.config_match_level != "exact_configuration")
+    seen_pro_keys: set[str] = set()
+    unique_pro_dtos: list[ProfessionalReviewDTO] = []
+    for pr_dto in pro_dtos:
+        pkey = (pr_dto.review_url or pr_dto.headline or str(pr_dto.id)).strip().lower()
+        if pkey in seen_pro_keys:
+            continue
+        seen_pro_keys.add(pkey)
+        unique_pro_dtos.append(pr_dto)
+    exact_pro_cnt = sum(1 for p in unique_pro_dtos if p.config_match_level == "exact_configuration")
+    family_pro_cnt = sum(1 for p in unique_pro_dtos if p.config_match_level != "exact_configuration")
+    total_collected = len(reviews) + len(pro_dtos)
+    total_deduplicated = len(seen_clusters) + len(unique_pro_dtos)
     cat_counts = {
-        "professional": len(pro_dtos),
+        "professional": len(unique_pro_dtos),
         "retailer": source_cov.get("marketplace", 0),
         "owner_verified": len(experiences),
         "community": source_cov.get("general_customer", 0),
@@ -514,7 +524,7 @@ async def get_variant_reviews_summary(
 
     source_names = sorted(
         {
-            *(p.publication for p in pro_dtos),
+            *(p.publication for p in unique_pro_dtos),
             *(s.replace("_", " ").title() for s in source_cov),
             *(["Verified Student Reports"] if experiences else []),
         }
@@ -539,7 +549,7 @@ async def get_variant_reviews_summary(
                     ),
                 }
             )
-    for pr in pro_dtos[:3]:
+    for pr in unique_pro_dtos[:3]:
         for p in pr.pros[:2]:
             recurring_strengths.append(f"{pr.publication}: {p}")
         for c in pr.cons[:2]:
@@ -550,10 +560,10 @@ async def get_variant_reviews_summary(
         research_status="researched" if has_research else "not_yet_researched",
         coverage_state=coverage_state,  # type: ignore[arg-type]
         review_count=len(reviews),
-        total_reviews_collected=len(reviews),
-        deduplicated_review_count=len(seen_clusters),
-        exact_config_review_count=exact_cfg_cnt,
-        family_level_review_count=family_lvl_cnt,
+        total_reviews_collected=total_collected,
+        deduplicated_review_count=total_deduplicated,
+        exact_config_review_count=match_counts["exact_configuration"],
+        family_level_review_count=match_counts["family_level"],
         category_counts=cat_counts,
         match_level_counts=match_counts,
         source_names=source_names,
