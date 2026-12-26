@@ -4,12 +4,12 @@ import React from "react";
 import { motion } from "framer-motion";
 import { EASE_APPLE } from "@/components/motion/motion-primitives";
 
-export function HeroLaptopStage() {
+export function HeroLaptopStage({ ready = true }: { ready?: boolean }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 16, scale: 0.975 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: 0.65, delay: 0.08, ease: EASE_APPLE }}
+      initial={{ opacity: 0, y: 16, scale: 0.98 }}
+      animate={ready ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: 16, scale: 0.98 }}
+      transition={{ duration: 0.58, delay: ready ? 0.1 : 0, ease: EASE_APPLE }}
       className="relative mx-auto w-full max-w-[660px] select-none overflow-visible"
       aria-hidden="true"
     >

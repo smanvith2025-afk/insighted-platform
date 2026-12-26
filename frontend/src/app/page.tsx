@@ -11,10 +11,12 @@ import {
   QUICK_START_CHIPS,
 } from "@/components/discovery/discovery-controls";
 import { HeroLaptopStage } from "@/components/home/hero-laptop-stage";
+import { useIntro } from "@/components/intro/intro-provider";
 import { ExpandableSection, FadeIn } from "@/components/motion/motion-primitives";
 
 export default function HomePage() {
   const router = useRouter();
+  const { revealReady } = useIntro();
   const [query, setQuery] = useState("");
   const [budgetMax, setBudgetMax] = useState("");
   const [budgetMin, setBudgetMin] = useState("");
@@ -50,7 +52,7 @@ export default function HomePage() {
     <main id="main-content" className="mx-auto max-w-6xl space-y-16 overflow-x-clip px-5 pt-7 pb-20 sm:pt-9">
       {/* Opening Studio Hero */}
       <section className="space-y-6 text-center">
-        <FadeIn y={12} duration={0.48} className="mx-auto max-w-3xl space-y-3">
+        <FadeIn ready={revealReady} delay={0.02} y={12} duration={0.48} className="mx-auto max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium tracking-wide text-[var(--text-secondary)]">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
             Evidence-Backed Product Intelligence
@@ -64,10 +66,10 @@ export default function HomePage() {
         </FadeIn>
 
         {/* Central Laptop Studio Visual */}
-        <HeroLaptopStage />
+        <HeroLaptopStage ready={revealReady} />
 
         {/* Command-Style Natural-Language Search */}
-        <FadeIn delay={0.12} y={12} duration={0.48} className="mx-auto max-w-3xl space-y-3.5">
+        <FadeIn ready={revealReady} delay={0.2} y={12} duration={0.48} className="mx-auto max-w-3xl space-y-3.5">
           <form
             onSubmit={(e) => {
               e.preventDefault();

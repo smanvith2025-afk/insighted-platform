@@ -2,9 +2,12 @@ import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { AppShell } from "@/components/app-shell";
 import { AuthProvider } from "@/components/auth-provider";
+import { IntroProvider } from "@/components/intro/intro-provider";
 import { MotionProvider } from "@/components/motion/motion-primitives";
 import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
+
+const INTRO_PREPAINT_SCRIPT = `(function(){try{if(window.location.pathname==='/'&&!sessionStorage.getItem('insighted_intro_seen')&&!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)){document.documentElement.dataset.intro='pending';}}catch(e){}})();`;
 
 const inter = Inter({
   subsets: ["latin"],
@@ -30,7 +33,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" data-theme="dark" className={`${inter.variable} ${jetbrainsMono.variable}`}>
+    <html
+      lang="en"
+      data-theme="dark"
+      suppressHydrationWarning
+      className={`${inter.variable} ${jetbrainsMono.variable}`}
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: INTRO_PREPAINT_SCRIPT }} />
+      </head>
       <body className="min-h-screen font-sans antialiased">
         <a
           href="#main-content"
@@ -41,8 +52,10 @@ export default function RootLayout({
         <ThemeProvider>
           <MotionProvider>
             <AuthProvider>
-              <AppShell />
-              {children}
+              <IntroProvider>
+                <AppShell />
+                {children}
+              </IntroProvider>
             </AuthProvider>
           </MotionProvider>
         </ThemeProvider>

@@ -4,6 +4,7 @@ import React from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 
 export const EASE_APPLE = [0.22, 1, 0.36, 1] as const;
+export const EASE_CINEMATIC = [0.19, 1, 0.22, 1] as const;
 
 export function MotionProvider({ children }: { children: React.ReactNode }) {
   return (
@@ -18,19 +19,21 @@ export function FadeIn({
   delay = 0,
   y = 10,
   duration = 0.45,
+  ready = true,
   className,
 }: {
   children: React.ReactNode;
   delay?: number;
   y?: number;
   duration?: number;
+  ready?: boolean;
   className?: string;
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration, delay, ease: EASE_APPLE }}
+      initial={ready ? { opacity: 0, y } : { opacity: 0, y }}
+      animate={ready ? { opacity: 1, y: 0 } : { opacity: 0, y }}
+      transition={{ duration, delay: ready ? delay : 0, ease: EASE_APPLE }}
       className={className}
     >
       {children}

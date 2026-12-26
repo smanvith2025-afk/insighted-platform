@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, Menu, Moon, Sun, X } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { BrandLogo } from "@/components/brand-logo";
+import { useIntro } from "@/components/intro/intro-provider";
 import { EASE_APPLE } from "@/components/motion/motion-primitives";
 import { useTheme } from "@/components/theme-provider";
 
@@ -14,6 +16,7 @@ export function AppShell() {
   const router = useRouter();
   const { user, loading, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const { isLogoTraveling, revealReady, registerLogoAnchor } = useIntro();
   const [ecoOpen, setEcoOpen] = useState(false);
   const [savedOpen, setSavedOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -58,7 +61,10 @@ export function AppShell() {
   ];
 
   return (
-    <header
+    <motion.header
+      initial={false}
+      animate={{ opacity: revealReady ? 1 : 0 }}
+      transition={{ duration: 0.42, ease: EASE_APPLE }}
       className="sticky top-0 z-40 border-b border-[var(--border-subtle)] backdrop-blur-xl"
       style={{ backgroundColor: "var(--header-bg)" }}
     >
@@ -70,15 +76,19 @@ export function AppShell() {
         <Link
           href="/"
           onClick={closeMenus}
-          className="flex items-center gap-2.5 text-[14px] font-semibold tracking-tight text-[var(--text-primary)]"
+          aria-label="InsightEd home"
+          className="inline-flex items-center"
         >
           <span
-            aria-hidden="true"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] border border-[var(--border-strong)] bg-[var(--btn-primary-bg)] font-mono text-[10px] font-semibold text-[var(--btn-primary-ink)]"
+            ref={registerLogoAnchor}
+            data-testid="navbar-brand-logo"
+            aria-hidden={isLogoTraveling || undefined}
+            className={`inline-flex items-center ${
+              isLogoTraveling ? "pointer-events-none opacity-0" : "opacity-100"
+            }`}
           >
-            IE
+            <BrandLogo />
           </span>
-          <span>InsightEd</span>
         </Link>
 
         {/* Desktop primary navigation — quiet, Linear-inspired */}
@@ -362,6 +372,6 @@ export function AppShell() {
           </motion.div>
         )}
       </AnimatePresence>
-    </header>
+    </motion.header>
   );
 }
