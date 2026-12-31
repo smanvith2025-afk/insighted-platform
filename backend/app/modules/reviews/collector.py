@@ -32,6 +32,7 @@ from app.core.safe_http import DnsResolver, SafeHttpClient, SafeHttpError
 from app.modules.discovery.identity import sanitize_text
 from app.modules.discovery.models import Product, ProductVariant
 from app.modules.discovery.open_world.live_adapters import NotebookcheckAdapter
+from app.modules.reviews.features import detect_commercialized_review
 from app.modules.reviews.models import (
     ProfessionalReview,
     Review,
@@ -55,6 +56,27 @@ _YOUTUBE_REVIEW_CHANNELS: tuple[tuple[str, str], ...] = (
     ("Matthew Moniz", "UCz5oU0R239i2u4x5f-G3d_w"),
     ("Just Josh", "UCt1H5g2Z0e0Z2w_lL0hQ-3Q"),
     ("Dave2D", "UCVYamHliCI9rw1tHR1xbkfw"),
+)
+
+_TRUSTED_INDEPENDENT_EDITORIAL_DOMAINS: tuple[str, ...] = (
+    "rtings.com",
+    "ultrabookreview.com",
+    "notebookcheck.net",
+    "arstechnica.com",
+    "tomshardware.com",
+    "pcmag.com",
+    "theverge.com",
+    "wired.com",
+    "jarrods.tech",
+    "justjosh.tech",
+    "techradar.com",
+    "laptopmag.com",
+)
+
+_TRUSTED_COMMUNITY_DOMAINS: tuple[str, ...] = (
+    "news.ycombinator.com",
+    "superuser.com",
+    "reddit.com",
 )
 
 
@@ -285,12 +307,219 @@ async def _fetch_youtube_reviews(
     return [item for b in batches for item in b][:6], "ok"
 
 
+async def _fetch_trusted_reviews_via_exa_or_tavily(
+    query: str,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    resolver: DnsResolver | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, int]:
+    """Fetch independent editorial reviews & community owner threads via Exa (preferred) or Tavily.
+
+    Strictly allowlists independent review publications and technical communities.
+    Never scrapes disallowed hosts directly (e.g. Reddit 403 is never bypassed).
+    Returns `(pro_items, community_items, status, commercialized_rejected)`.
+    """
+    from urllib.parse import urlparse
+
+    exa_key = settings.exa_api_key.strip()
+    tavily_key = settings.tavily_api_key.strip()
+    if not exa_key and not tavily_key:
+        return [], [], "skipped_no_api_key", 0
+
+    all_domains = list(_TRUSTED_INDEPENDENT_EDITORIAL_DOMAINS) + list(_TRUSTED_COMMUNITY_DOMAINS)
+    editorial_set = {d.lower() for d in _TRUSTED_INDEPENDENT_EDITORIAL_DOMAINS}
+    community_set = {d.lower() for d in _TRUSTED_COMMUNITY_DOMAINS}
+
+    raw_rows: list[dict[str, Any]] = []
+    provider_label = ""
+    status_str = "no_results"
+
+    if exa_key:
+        client = SafeHttpClient(
+            provider_key="exa_trusted_reviews",
+            allowed_hosts=("api.exa.ai",),
+            read_timeout=12.0,
+            max_bytes=1_572_864,
+            max_retries=0,
+            secrets_to_scrub=[exa_key],
+            transport=transport,
+            resolver=resolver,
+        )
+        try:
+            resp = await client.request(
+                "POST",
+                "https://api.exa.ai/search",
+                json_body={
+                    "query": f"{query} review battery display thermals",
+                    "numResults": 8,
+                    "includeDomains": all_domains,
+                    "contents": {"text": {"maxCharacters": 1200}},
+                },
+                headers={"x-api-key": exa_key, "User-Agent": settings.discovery_bot_user_agent},
+                allowed_content_types=("application/json",),
+                allow_404=True,
+            )
+            if resp.status_code == 200:
+                payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+                for r in payload.get("results") or []:
+                    if isinstance(r, dict):
+                        raw_rows.append(
+                            {
+                                "url": str(r.get("url") or "").strip(),
+                                "title": str(r.get("title") or "").strip(),
+                                "text": str(r.get("text") or "").strip(),
+                                "author": r.get("author"),
+                                "published_at": r.get("publishedDate"),
+                            }
+                        )
+                provider_label = "exa_reviews"
+                status_str = "ok"
+            else:
+                status_str = f"exa_http_{resp.status_code}"
+        except Exception as exc:
+            status_str = f"exa_{type(exc).__name__}"
+
+    if not raw_rows and tavily_key:
+        client = SafeHttpClient(
+            provider_key="tavily_trusted_reviews",
+            allowed_hosts=("api.tavily.com",),
+            read_timeout=10.0,
+            max_bytes=1_048_576,
+            max_retries=0,
+            secrets_to_scrub=[tavily_key],
+            transport=transport,
+            resolver=resolver,
+        )
+        try:
+            resp = await client.request(
+                "POST",
+                "https://api.tavily.com/search",
+                json_body={
+                    "api_key": tavily_key,
+                    "query": f"{query} review battery display pros cons",
+                    "search_depth": "basic",
+                    "max_results": 8,
+                    "include_answer": False,
+                    "include_raw_content": False,
+                    "include_domains": all_domains,
+                },
+                headers={"User-Agent": settings.discovery_bot_user_agent},
+                allowed_content_types=("application/json",),
+                allow_404=True,
+            )
+            if resp.status_code == 200:
+                payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+                for r in payload.get("results") or []:
+                    if isinstance(r, dict):
+                        raw_rows.append(
+                            {
+                                "url": str(r.get("url") or "").strip(),
+                                "title": str(r.get("title") or "").strip(),
+                                "text": str(r.get("content") or "").strip(),
+                                "author": None,
+                                "published_at": r.get("published_date"),
+                            }
+                        )
+                provider_label = "tavily_reviews"
+                status_str = "ok"
+            else:
+                status_str = f"tavily_http_{resp.status_code}"
+        except Exception as exc:
+            status_str = f"tavily_{type(exc).__name__}"
+
+    q_tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9]+", query) if len(t) >= 2]
+    pro_items: list[dict[str, Any]] = []
+    community_items: list[dict[str, Any]] = []
+    comm_rejected = 0
+
+    for row in raw_rows:
+        url = row["url"]
+        if not url.startswith("https://"):
+            continue
+        host = (urlparse(url).hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        matched_ed = next((d for d in editorial_set if host == d or host.endswith(f".{d}")), None)
+        matched_cm = next((d for d in community_set if host == d or host.endswith(f".{d}")), None)
+        if not matched_ed and not matched_cm:
+            continue
+
+        title = sanitize_text(_strip_tags(row["title"]), max_len=360)
+        body = sanitize_text(_strip_tags(row["text"]), max_len=1200)
+        if len(body) < 60:
+            continue
+        low = f"{title} {body}".lower()
+        if q_tokens and sum(1 for t in q_tokens if t in low) < min(2, len(q_tokens)):
+            continue
+
+        # Run commercialized/sponsored review detector strictly BEFORE admitting
+        comm = detect_commercialized_review(title, body, source_url=url)
+        if comm["is_commercialized"]:
+            comm_rejected += 1
+            continue
+
+        uhash = _url_hash(url)
+        if matched_ed:
+            pub_name = matched_ed.split(".")[0].replace("ultrabookreview", "UltrabookReview").replace(
+                "tomshardware", "Tom's Hardware"
+            ).replace("arstechnica", "Ars Technica").replace("laptopmag", "Laptop Mag").replace(
+                "techradar", "TechRadar"
+            ).replace("notebookcheck", "Notebookcheck").replace("pcmag", "PCMag").replace(
+                "theverge", "The Verge"
+            ).replace("rtings", "RTINGS").replace("wired", "Wired").title()
+            if pub_name.upper() == "RTINGS":
+                pub_name = "RTINGS"
+            elif matched_ed == "tomshardware.com":
+                pub_name = "Tom's Hardware"
+            elif matched_ed == "arstechnica.com":
+                pub_name = "Ars Technica"
+            elif matched_ed == "ultrabookreview.com":
+                pub_name = "UltrabookReview"
+            elif matched_ed == "pcmag.com":
+                pub_name = "PCMag"
+            elif matched_ed == "theverge.com":
+                pub_name = "The Verge"
+            elif matched_ed == "notebookcheck.net":
+                pub_name = "Notebookcheck"
+            pro_items.append(
+                {
+                    "publication": pub_name,
+                    "author": sanitize_text(str(row["author"]), max_len=120) if row.get("author") else None,
+                    "headline": title or f"{query} independent review",
+                    "summary": body,
+                    "review_url": url,
+                    "published_at": row.get("published_at"),
+                }
+            )
+        elif matched_cm:
+            community_items.append(
+                {
+                    "external_id": f"{provider_label}:{uhash[:20]}",
+                    "provider_name": f"{provider_label}_{matched_cm.split('.')[0]}",
+                    "source_type": "general_customer",
+                    "author": "Community owner",
+                    "body": body,
+                    "rating": 3,
+                    "verified_purchase": False,
+                    "source_url": url,
+                    "created_at": row.get("published_at"),
+                    "title": title or None,
+                }
+            )
+
+    return pro_items[:5], community_items[:6], status_str, comm_rejected
+
+
 async def recompute_topic_sentiments(db: AsyncSession, variant: ProductVariant) -> int:
-    """Recompute 12-topic sentiment from deduplicated reviews, pro pros/cons, and student reports."""
+    """Recompute 12-topic sentiment from deduplicated genuine reviews, pro pros/cons, and student reports."""
     all_rows = (
         await db.execute(
-            select(Review, ReviewSource)
+            select(Review, ReviewSource, ReviewAuthenticityAssessment)
             .join(ReviewSource, Review.source_id == ReviewSource.id)
+            .outerjoin(
+                ReviewAuthenticityAssessment,
+                ReviewAuthenticityAssessment.review_id == Review.id,
+            )
             .where(Review.variant_id == variant.id)
         )
     ).all()
@@ -309,7 +538,13 @@ async def recompute_topic_sentiments(db: AsyncSession, variant: ProductVariant) 
     seen_clusters: set[str] = set()
     docs: list[dict[str, Any]] = []
     has_exact = False
-    for rev, rsrc in all_rows:
+    for rev, rsrc, assess in all_rows:
+        if assess is not None and assess.label == "suspicious":
+            continue
+        if detect_commercialized_review(rev.title, rev.body, source_url=rev.source_url, rating=rev.rating)[
+            "is_commercialized"
+        ]:
+            continue
         ck = rev.dedup_cluster_hash or rev.content_hash
         if ck in seen_clusters:
             continue
@@ -324,6 +559,10 @@ async def recompute_topic_sentiments(db: AsyncSession, variant: ProductVariant) 
             }
         )
     for pr in pro_rows:
+        if detect_commercialized_review(pr.headline, pr.summary or "", source_url=pr.review_url)[
+            "is_commercialized"
+        ]:
+            continue
         parts = [
             *(f"Good: {x}" for x in (pr.pros_json or [])),
             *(f"Issue: {x}" for x in (pr.cons_json or [])),
@@ -455,8 +694,20 @@ async def collect_reviews_for_variant(
             "reddit_public_json": "access_prohibited_http_403",
         }
 
+        api_pro_reviews: list[dict[str, Any]] = []
+        api_comm_reviews: list[dict[str, Any]] = []
+        commercialized_rejected = 0
+        if transport is None and (settings.exa_api_key.strip() or settings.tavily_api_key.strip()):
+            api_pro_reviews, api_comm_reviews, api_st, comm_rej = (
+                await _fetch_trusted_reviews_via_exa_or_tavily(
+                    search_label, transport=transport, resolver=resolver
+                )
+            )
+            source_statuses["trusted_review_search_api"] = api_st
+            commercialized_rejected += comm_rej
+
         nbc_pro_reviews: list[dict[str, Any]] = []
-        if existing_pro_count == 0 and transport is None:
+        if existing_pro_count == 0 and not api_pro_reviews and transport is None:
             try:
                 adapter = NotebookcheckAdapter(max_pages=2)
                 from app.modules.discovery.open_world.query_understanding import understand_query
@@ -483,7 +734,7 @@ async def collect_reviews_for_variant(
             "unresolved": 0,
         }
 
-        all_community_items = [*hn_items, *se_su_items]
+        all_community_items = [*hn_items, *se_su_items, *api_comm_reviews]
         if all_community_items:
             src_cache: dict[str, ReviewSource] = {}
             clusters = assign_dedup_clusters([h["body"] for h in all_community_items])
@@ -568,15 +819,18 @@ async def collect_reviews_for_variant(
                 db.add(rev)
                 await db.flush()
 
-                # Run existing calibrated LightGBM + exact TreeSHAP authenticity model on EVERY review
+                # Run existing calibrated LightGBM + exact TreeSHAP + commercialized detector on EVERY review
                 audit = audit_review_text_ml_or_fallback(
                     ReviewAuthenticityAuditRequest(
                         title=rev.title,
                         body=rev.body,
                         rating=rev.rating if st_key == "marketplace" else None,
                         verified_purchase=rev.verified_purchase,
+                        source_url=rev.source_url,
                     )
                 )
+                if audit.is_commercialized:
+                    commercialized_rejected += 1
                 db.add(
                     ReviewAuthenticityAssessment(
                         id=new_uuid7(),
@@ -591,7 +845,7 @@ async def collect_reviews_for_variant(
                 )
                 added_reviews += 1
 
-        all_pro = [*nbc_pro_reviews, *yt_items]
+        all_pro = [*api_pro_reviews, *nbc_pro_reviews, *yt_items]
         if all_pro:
             existing_url_hashes = set(
                 (
@@ -606,6 +860,13 @@ async def collect_reviews_for_variant(
             for pr in all_pro:
                 r_url = str(pr.get("review_url") or "").strip()
                 if not r_url.startswith("https://"):
+                    continue
+                if detect_commercialized_review(
+                    str(pr.get("headline") or ""),
+                    str(pr.get("summary") or ""),
+                    source_url=r_url,
+                )["is_commercialized"]:
+                    commercialized_rejected += 1
                     continue
                 uhash = _url_hash(r_url)
                 if uhash in existing_url_hashes:
@@ -676,6 +937,7 @@ async def collect_reviews_for_variant(
             "added_reviews": added_reviews,
             "deduplicated_skipped": dedup_skipped,
             "added_pro_reviews": added_pro,
+            "commercialized_rejected": commercialized_rejected,
             "match_level_counts": match_level_counts,
             "topics_updated": topics_updated,
         }

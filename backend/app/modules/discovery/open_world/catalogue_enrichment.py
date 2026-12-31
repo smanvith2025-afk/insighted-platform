@@ -1595,11 +1595,50 @@ _NEW_INDIA_LAPTOP_QUERIES: tuple[tuple[str, str], ...] = (
 )
 
 
+_DELL_HP_ACER_LAPTOP_QUERIES: tuple[tuple[str, str], ...] = (
+    # Dell (12)
+    ("Dell", "Dell XPS 13 9340 Intel Core Ultra laptop India"),
+    ("Dell", "Dell XPS 13 9345 Snapdragon X Elite laptop India"),
+    ("Dell", "Dell XPS 14 9440 OLED laptop India"),
+    ("Dell", "Dell XPS 16 9640 RTX laptop India"),
+    ("Dell", "Dell Inspiron 14 Plus 7440 Intel Core Ultra laptop India"),
+    ("Dell", "Dell Inspiron 14 5440 Intel Core laptop India"),
+    ("Dell", "Dell Inspiron 15 3530 laptop India"),
+    ("Dell", "Dell Inspiron 16 5640 laptop India"),
+    ("Dell", "Dell Latitude 5450 Intel Core Ultra laptop India"),
+    ("Dell", "Dell Latitude 7450 laptop India"),
+    ("Dell", "Dell Vostro 15 3530 laptop India"),
+    ("Dell", "Dell G15 5530 RTX 4060 gaming laptop India"),
+    # HP (10)
+    ("HP", "HP OmniBook Ultra Flip 14 OLED laptop India"),
+    ("HP", "HP OmniBook X 14 AI laptop India"),
+    ("HP", "HP Spectre x360 14 OLED Intel Core Ultra laptop India"),
+    ("HP", "HP Envy x360 14 OLED laptop India"),
+    ("HP", "HP Pavilion Plus 14 OLED laptop India"),
+    ("HP", "HP Pavilion Aero 13 Ryzen 7 laptop India"),
+    ("HP", "HP EliteBook 840 G11 laptop India"),
+    ("HP", "HP ProBook 450 G10 laptop India"),
+    ("HP", "HP Victus 16 RTX 4060 gaming laptop India"),
+    ("HP", "HP Omen Transcend 14 OLED RTX 4060 laptop India"),
+    # Acer (8)
+    ("Acer", "Acer Swift 14 AI OLED laptop India"),
+    ("Acer", "Acer Swift Go 14 OLED Intel Core Ultra laptop India"),
+    ("Acer", "Acer Swift X 14 OLED RTX 4060 laptop India"),
+    ("Acer", "Acer Aspire 5 15 Intel Core laptop India"),
+    ("Acer", "Acer Aspire Lite 15 Ryzen 5 laptop India"),
+    ("Acer", "Acer TravelMate P4 14 laptop India"),
+    ("Acer", "Acer Nitro V 16 Ryzen 7 RTX 4060 laptop India"),
+    ("Acer", "Acer Predator Helios Neo 16 RTX 4070 laptop India"),
+)
+
+
 async def discover_and_add_new_laptops(
     db: AsyncSession,
     *,
+    queries: tuple[tuple[str, str], ...] | None = None,
     concurrency: int = 4,
     max_per_query: int = 3,
+    min_specs: int = 3,
 ) -> dict[str, Any]:
     """Discover and integrate verified 2024-2026 Indian-market laptops with live trusted INR prices."""
     from app.modules.discovery.open_world.identity_and_evidence import resolve_and_verify_candidate
@@ -1607,6 +1646,7 @@ async def discover_and_add_new_laptops(
     from app.modules.discovery.open_world.models import DiscoveryJob, DiscoverySource
     from app.modules.discovery.open_world.source_registry import seed_discovery_sources
 
+    active_queries = queries or _NEW_INDIA_LAPTOP_QUERIES
     await seed_discovery_sources(db)
     serper_key = settings.serper_api_key.strip()
     exa_key = settings.exa_api_key.strip()
@@ -1649,7 +1689,17 @@ async def discover_and_add_new_laptops(
                             api_key=serper_key,
                         )
                     )
-            if exa_key and len([c for c in out if c.offer and len(c.specifications) >= 3]) < 2:
+                with contextlib.suppress(Exception):
+                    out.extend(
+                        await _call_serper_shopping(
+                            q,
+                            category_slug="laptops-workstations",
+                            fallback_brand=brand,
+                            min_price_inr=Decimal("30000"),
+                            api_key=serper_key,
+                        )
+                    )
+            if exa_key and len([c for c in out if c.offer and len(c.specifications) >= min_specs]) < 2:
                 with contextlib.suppress(Exception):
                     out.extend(
                         await _call_exa_search(
@@ -1660,23 +1710,26 @@ async def discover_and_add_new_laptops(
                             api_key=exa_key,
                         )
                     )
-        # Keep only clean, priced candidates with >=3 verified specs and non-accessory titles
+        # Keep only clean, priced candidates with verified specs, plausible price, and non-accessory titles
         clean = [
             c for c in out
             if c.offer is not None
-            and len(c.specifications) >= 3
+            and len(c.specifications) >= min_specs
             and not _is_accessory_listing(c.title, "laptops-workstations")
+            and not is_non_product_url(c.offer.seller_url)
+            and is_plausible_laptop_price_inr(c.offer.selling_price, title=c.title)
         ]
-        # Prefer Official Brand Store first, then richest spec count
+        # Prefer Official Brand Store first, then image presence, then richest spec count
         clean.sort(
             key=lambda c: (
                 0 if c.evidence_type == "manufacturer_official" else 1,
+                0 if (c.image_url or "").startswith("https://") else 1,
                 -len(c.specifications),
             )
         )
         return clean[:max_per_query]
 
-    batches = await asyncio.gather(*(_fetch(b, q) for b, q in _NEW_INDIA_LAPTOP_QUERIES))
+    batches = await asyncio.gather(*(_fetch(b, q) for b, q in active_queries))
     seen_urls: set[str] = set()
     created_products = 0
     created_variants = 0
@@ -1737,13 +1790,13 @@ async def discover_and_add_new_laptops(
     await db.commit()
 
     return {
-        "queries_run": len(_NEW_INDIA_LAPTOP_QUERIES),
+        "queries_run": len(active_queries),
         "created_products": created_products,
         "created_variants": created_variants,
         "duplicates_matched": duplicates,
         "quarantined": quarantined,
         "offers_enriched": offers_enriched,
-        "added_examples": added_examples[:20],
+        "added_examples": added_examples[:25],
     }
 
 
@@ -2032,11 +2085,523 @@ async def cleanse_and_verify_all_prices(
     }
 
 
+_BLOCKED_IMAGE_HOSTS: tuple[str, ...] = (
+    "shutterstock.com",
+    "istockphoto.com",
+    "alamy.com",
+    "dreamstime.com",
+    "123rf.com",
+    "vecteezy.com",
+    "gettyimages.com",
+    "pinterest.com",
+    "depositphotos.com",
+    "vishalperipherals.com",
+    "primeabgb.com",
+    "mdcomputers.in",
+    "vedantcomputers.com",
+)
+
+_BLOCKED_IMAGE_PATH_TOKENS: tuple[str, ...] = (
+    "logo",
+    "favicon",
+    "sprite",
+    "avatar",
+    "icon",
+    "banner",
+    "placeholder",
+    "watermark",
+)
+
+_PREFERRED_OFFICIAL_IMAGE_HOSTS: tuple[str, ...] = (
+    "i.dell.com",
+    "ssl-product-images.www8-hp.com",
+    "in-media.apjonlinecdn.com",
+    "hp.widen.net",
+    "static-ecpa.acer.com",
+    "p1-ofp.static.pub",
+    "p2-ofp.static.pub",
+    "p3-ofp.static.pub",
+    "p4-ofp.static.pub",
+    "dlcdnwebimgs.asus.com",
+    "store.storeimages.cdn-apple.com",
+    "asset.msi.com",
+    "images.samsung.com",
+    "www.lg.com",
+    "cdn-dynmedia-1.microsoft.com",
+)
+
+_PREFERRED_RETAILER_IMAGE_HOSTS: tuple[str, ...] = (
+    "m.media-amazon.com",
+    "images-na.ssl-images-amazon.com",
+    "rukminim1.flixcart.com",
+    "rukminim2.flixcart.com",
+    "media-ik.croma.com",
+    "www.reliancedigital.in",
+    "cdn.jiostore.online",
+    "images.vijaysales.com",
+)
+
+
+def _is_valid_product_image_url(
+    url: str | None,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+) -> bool:
+    """Validate an HTTPS product image URL, rejecting stock watermarks, SVGs, icons, and banned sellers."""
+    from urllib.parse import urlparse
+
+    if not url:
+        return False
+    clean = url.strip()
+    if not clean.startswith("https://") or len(clean) > 1000:
+        return False
+    lower = clean.lower()
+    if lower.startswith("data:") or any(ext in lower.split("?")[0] for ext in (".svg", ".ico", ".gif")):
+        return False
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if any(host == bh or host.endswith(f".{bh}") for bh in _BLOCKED_IMAGE_HOSTS):
+        return False
+    path_lower = (parsed.path or "").lower()
+    if any(re.search(rf"(?:^|[/_.-]){tok}(?:[/_.-]|$)", path_lower) for tok in _BLOCKED_IMAGE_PATH_TOKENS):
+        return False
+    if width is not None and height is not None and width > 0 and height > 0:
+        if width < 220 or height < 180:
+            return False
+        ratio = max(width / height, height / width)
+        if ratio > 3.5:
+            return False
+    return True
+
+
+def _pick_best_product_image(
+    items: list[dict[str, Any]],
+    *,
+    brand_name: str | None = None,
+) -> str | None:
+    """Choose the cleanest, highest-trust product image URL from shopping/image search results."""
+    from urllib.parse import urlparse
+
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        url = str(it.get("imageUrl") or it.get("image_url") or it.get("thumbnail") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        w = it.get("imageWidth")
+        h = it.get("imageHeight")
+        w_int = int(w) if isinstance(w, (int, float)) else None
+        h_int = int(h) if isinstance(h, (int, float)) else None
+        if not _is_valid_product_image_url(url, width=w_int, height=h_int):
+            continue
+        host = (urlparse(url).hostname or "").lower()
+        score = 10
+        if any(host == ph or host.endswith(f".{ph}") for ph in _PREFERRED_OFFICIAL_IMAGE_HOSTS):
+            score += 50
+        elif any(host == ph or host.endswith(f".{ph}") for ph in _PREFERRED_RETAILER_IMAGE_HOSTS):
+            score += 35
+        if brand_name and brand_name.lower().replace(" ", "") in host.replace(".", "").replace("-", ""):
+            score += 12
+        if w_int and h_int:
+            if 400 <= w_int <= 2200 and 300 <= h_int <= 2200:
+                score += 8
+            if 0.8 <= (w_int / max(1, h_int)) <= 1.8:
+                score += 5
+        title_l = str(it.get("title") or "").lower()
+        if any(bad in title_l for bad in ("keyboard cover", "screen guard", "bag", "sleeve", "skin", "decal")):
+            score -= 25
+        scored.append((score, url))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: t[0], reverse=True)
+    return scored[0][1]
+
+
+async def _call_serper_images(query: str, *, api_key: str) -> list[dict[str, Any]]:
+    client = SafeHttpClient(
+        provider_key="serper_images_in",
+        allowed_hosts=("google.serper.dev",),
+        read_timeout=10.0,
+        max_bytes=1_048_576,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "POST",
+        "https://google.serper.dev/images",
+        json_body={"q": query, "gl": "in", "hl": "en", "num": 8},
+        headers={"X-API-KEY": api_key, "User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    return [r for r in (payload.get("images") or []) if isinstance(r, dict)]
+
+
+async def _call_serper_shopping_raw(query: str, *, api_key: str) -> list[dict[str, Any]]:
+    client = SafeHttpClient(
+        provider_key="serper_shopping_in",
+        allowed_hosts=("google.serper.dev",),
+        read_timeout=10.0,
+        max_bytes=1_048_576,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "POST",
+        "https://google.serper.dev/shopping",
+        json_body={"q": query, "gl": "in", "hl": "en", "num": 10},
+        headers={"X-API-KEY": api_key, "User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    return [r for r in (payload.get("shopping") or []) if isinstance(r, dict)]
+
+
+async def enrich_product_images(
+    db: AsyncSession,
+    *,
+    categories: list[str] | None = None,
+    max_products: int | None = None,
+    concurrency: int = 5,
+) -> dict[str, Any]:
+    """Backfill verified HTTPS product images across all active products missing primary_image_url."""
+    serper_key = settings.serper_api_key.strip()
+    if not serper_key:
+        raise RuntimeError("SERPER_API_KEY required to backfill product images.")
+
+    stmt = (
+        select(Product, ProductCategory.slug, Brand.name)
+        .join(ProductCategory, ProductCategory.id == Product.category_id)
+        .outerjoin(Brand, Brand.id == Product.brand_id)
+        .where(Product.is_active.is_(True), Product.deleted_at.is_(None))
+        .order_by(ProductCategory.slug.asc(), Product.created_at.desc())
+    )
+    if categories:
+        stmt = stmt.where(ProductCategory.slug.in_(categories))
+    prod_rows = (await db.execute(stmt)).all()
+    if max_products:
+        prod_rows = prod_rows[:max_products]
+
+    prod_ids = [p.id for p, _, _ in prod_rows]
+    variants = (
+        await db.execute(select(ProductVariant).where(ProductVariant.product_id.in_(prod_ids)))
+    ).scalars().all() if prod_ids else []
+    vars_by_prod: dict[uuid.UUID, list[ProductVariant]] = {}
+    for v in variants:
+        vars_by_prod.setdefault(v.product_id, []).append(v)
+
+    before_with_img = sum(1 for v in variants if (v.primary_image_url or "").startswith("https://"))
+
+    # Pass 1: Propagate valid image across sibling variants within the same product
+    propagated = 0
+    needs_fetch: list[tuple[Product, str, str | None, list[ProductVariant]]] = []
+    for prod, cat_slug, bname in prod_rows:
+        p_vars = vars_by_prod.get(prod.id) or []
+        if not p_vars:
+            continue
+        existing_good = next(
+            (v.primary_image_url for v in p_vars if _is_valid_product_image_url(v.primary_image_url)),
+            None,
+        )
+        missing = [v for v in p_vars if not (v.primary_image_url or "").startswith("https://")]
+        if existing_good and missing:
+            for mv in missing:
+                mv.primary_image_url = existing_good
+                propagated += 1
+        elif missing:
+            needs_fetch.append((prod, cat_slug, bname, missing))
+    await db.commit()
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+    calls = {"serper_shop": 0, "serper_images": 0}
+    errors: list[str] = []
+
+    async def _fetch_img(
+        prod: Product, cat_slug: str, bname: str | None, missing: list[ProductVariant]
+    ) -> tuple[Product, str, list[ProductVariant], str | None, str]:
+        q = _build_price_query(bname, prod.title, prod.family_name, cat_slug)
+        async with sem:
+            try:
+                calls["serper_shop"] += 1
+                shop_items = await _call_serper_shopping_raw(q, api_key=serper_key)
+                matched = [
+                    it for it in shop_items
+                    if _candidate_matches_product(
+                        product_title=prod.title,
+                        family_name=prod.family_name,
+                        brand_name=bname,
+                        cand_title=str(it.get("title") or ""),
+                        category_slug=cat_slug,
+                    )
+                ]
+                best = _pick_best_product_image(matched or shop_items[:4], brand_name=bname)
+                if best:
+                    return prod, cat_slug, missing, best, "shopping"
+            except Exception as exc:
+                errors.append(f"shop:{type(exc).__name__}")
+            try:
+                calls["serper_images"] += 1
+                img_q = f"{q} official product photo" if cat_slug != "engineering-textbooks" else f"{q} book cover"
+                img_items = await _call_serper_images(img_q, api_key=serper_key)
+                best = _pick_best_product_image(img_items, brand_name=bname)
+                if best:
+                    return prod, cat_slug, missing, best, "images"
+            except Exception as exc:
+                errors.append(f"images:{type(exc).__name__}")
+        return prod, cat_slug, missing, None, "none"
+
+    results = await asyncio.gather(*(_fetch_img(p, cs, bn, ms) for p, cs, bn, ms in needs_fetch))
+    enriched_shopping = 0
+    enriched_images = 0
+    for idx, (prod, _cs, missing, img_url, origin) in enumerate(results, 1):
+        if img_url:
+            for mv in missing:
+                mv.primary_image_url = img_url
+            if origin == "shopping":
+                enriched_shopping += len(missing)
+            elif origin == "images":
+                enriched_images += len(missing)
+        if idx % 20 == 0 or idx == len(results):
+            await db.commit()
+            print(
+                f"[enrich-images] {idx}/{len(results)} products | shop+={enriched_shopping} | "
+                f"img+={enriched_images} | calls={calls}",
+                flush=True,
+            )
+
+    after_with_img = sum(1 for v in variants if (v.primary_image_url or "").startswith("https://"))
+    by_category: dict[str, dict[str, int]] = {}
+    for prod, cat_slug, _bn in prod_rows:
+        p_vars = vars_by_prod.get(prod.id) or []
+        entry = by_category.setdefault(cat_slug, {"total": 0, "with_image": 0})
+        entry["total"] += len(p_vars)
+        entry["with_image"] += sum(1 for v in p_vars if (v.primary_image_url or "").startswith("https://"))
+
+    return {
+        "products_needing_fetch": len(needs_fetch),
+        "variants_total": len(variants),
+        "variants_with_image_before": before_with_img,
+        "variants_with_image_after": after_with_img,
+        "propagated_from_siblings": propagated,
+        "enriched_via_shopping": enriched_shopping,
+        "enriched_via_image_search": enriched_images,
+        "api_calls": calls,
+        "errors_count": len(errors),
+        "by_category": by_category,
+    }
+
+
+async def enrich_and_audit_reviews(
+    db: AsyncSession,
+    *,
+    max_products: int = 120,
+    concurrency: int = 3,
+) -> dict[str, Any]:
+    """Re-audit all existing reviews for commercialized signals and collect trusted genuine reviews."""
+    from app.modules.reviews.collector import collect_reviews_for_variant, recompute_topic_sentiments
+    from app.modules.reviews.models import ProfessionalReview, Review, ReviewAuthenticityAssessment
+    from app.modules.reviews.schemas import ReviewAuthenticityAuditRequest
+    from app.modules.reviews.service import audit_review_text_ml_or_fallback
+
+    # Pass 1: Re-audit ALL existing Review rows with commercialized + LightGBM detector
+    rev_rows = (
+        await db.execute(
+            select(Review, ReviewAuthenticityAssessment).outerjoin(
+                ReviewAuthenticityAssessment,
+                ReviewAuthenticityAssessment.review_id == Review.id,
+            )
+        )
+    ).all()
+    now = datetime.now(UTC)
+    existing_audited = 0
+    existing_comm_flagged = 0
+    existing_susp_total = 0
+    changed_variant_ids: set[uuid.UUID] = set()
+    for rev, assess in rev_rows:
+        audit = audit_review_text_ml_or_fallback(
+            ReviewAuthenticityAuditRequest(
+                title=rev.title,
+                body=rev.body,
+                rating=rev.rating,
+                verified_purchase=rev.verified_purchase,
+                source_url=rev.source_url,
+            )
+        )
+        existing_audited += 1
+        if audit.is_commercialized:
+            existing_comm_flagged += 1
+        if audit.label == "suspicious":
+            existing_susp_total += 1
+        if assess is None:
+            db.add(
+                ReviewAuthenticityAssessment(
+                    id=new_uuid7(),
+                    review_id=rev.id,
+                    label=audit.label,
+                    confidence=audit.confidence,
+                    shap_drivers=[d.model_dump(mode="json") for d in audit.drivers],
+                    model_version=audit.model_version,
+                    disclaimer=audit.disclaimer,
+                    assessed_at=now,
+                )
+            )
+            changed_variant_ids.add(rev.variant_id)
+        else:
+            if assess.label != audit.label or assess.model_version != audit.model_version:
+                changed_variant_ids.add(rev.variant_id)
+            assess.label = audit.label
+            assess.confidence = audit.confidence
+            assess.shap_drivers = [d.model_dump(mode="json") for d in audit.drivers]
+            assess.model_version = audit.model_version
+            assess.disclaimer = audit.disclaimer
+            assess.assessed_at = now
+    await db.commit()
+
+    for cvid in changed_variant_ids:
+        v_obj = await db.get(ProductVariant, cvid)
+        if v_obj is not None:
+            with contextlib.suppress(Exception):
+                await recompute_topic_sentiments(db, v_obj)
+    await db.commit()
+
+    # Pass 2: Select laptop products prioritized by Dell/HP/Acer first, then missing reviews
+    before_vars_with_rev = int(
+        (await db.execute(select(func.count(func.distinct(Review.variant_id))))).scalar_one() or 0
+    )
+    prod_rows = (
+        await db.execute(
+            select(Product, Brand.name)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .outerjoin(Brand, Brand.id == Product.brand_id)
+            .where(
+                ProductCategory.slug == "laptops-workstations",
+                Product.is_active.is_(True),
+                Product.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    prod_ids = [p.id for p, _ in prod_rows]
+    variants = (
+        await db.execute(select(ProductVariant).where(ProductVariant.product_id.in_(prod_ids)))
+    ).scalars().all() if prod_ids else []
+    vars_by_prod: dict[uuid.UUID, list[ProductVariant]] = {}
+    for v in variants:
+        vars_by_prod.setdefault(v.product_id, []).append(v)
+
+    revs_by_var = set(
+        (await db.execute(select(func.distinct(Review.variant_id)))).scalars().all()
+    )
+    pro_by_prod = set(
+        (await db.execute(select(func.distinct(ProfessionalReview.product_id)))).scalars().all()
+    )
+    priced_vids = set(
+        (
+            await db.execute(
+                select(func.distinct(Offer.variant_id)).where(
+                    Offer.is_active.is_(True), Offer.anomaly_flagged.is_(False)
+                )
+            )
+        ).scalars().all()
+    )
+
+    priority_brands = {"dell", "hp", "acer"}
+    targets: list[tuple[int, Product, ProductVariant]] = []
+    for prod, bname in prod_rows:
+        p_vars = vars_by_prod.get(prod.id) or []
+        if not p_vars:
+            continue
+        chosen = next((v for v in p_vars if v.id in priced_vids), p_vars[0])
+        has_owner = any(v.id in revs_by_var for v in p_vars)
+        has_pro = prod.id in pro_by_prod
+        if has_owner and has_pro:
+            continue
+        b_low = (bname or "").strip().lower()
+        prio = 0 if b_low in priority_brands and not has_owner else (
+            1 if not has_owner else (2 if b_low in priority_brands else 3)
+        )
+        targets.append((prio, prod, chosen))
+    targets.sort(key=lambda t: (t[0], t[1].title))
+    targets = targets[:max_products]
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+    new_owner = 0
+    new_pro = 0
+    comm_rejected = 0
+    errors: list[str] = []
+
+    async def _collect_one(variant_id: uuid.UUID) -> dict[str, Any]:
+        async with sem:
+            async with async_session_factory() as task_db:
+                try:
+                    res = await collect_reviews_for_variant(task_db, variant_id, bypass_lock=True)
+                    await task_db.commit()
+                    return res
+                except Exception as exc:
+                    await task_db.rollback()
+                    return {"status": "error", "error": type(exc).__name__}
+
+    for start in range(0, len(targets), max(1, concurrency * 3)):
+        chunk = targets[start : start + max(1, concurrency * 3)]
+        outcomes = await asyncio.gather(*(_collect_one(v.id) for _, _, v in chunk))
+        for out in outcomes:
+            if out.get("status") == "error":
+                errors.append(str(out.get("error") or "unknown"))
+            else:
+                new_owner += int(out.get("added_reviews") or 0)
+                new_pro += int(out.get("added_pro_reviews") or 0)
+                comm_rejected += int(out.get("commercialized_rejected") or 0)
+        done = min(start + len(chunk), len(targets))
+        print(
+            f"[enrich-reviews] {done}/{len(targets)} laptops | owner+={new_owner} | "
+            f"pro+={new_pro} | comm_rejected={comm_rejected}",
+            flush=True,
+        )
+
+    after_vars_with_rev = int(
+        (await db.execute(select(func.count(func.distinct(Review.variant_id))))).scalar_one() or 0
+    )
+    total_pro_after = int((await db.execute(select(func.count(ProfessionalReview.id)))).scalar_one() or 0)
+    return {
+        "existing_reviews_reaudited": existing_audited,
+        "existing_commercialized_flagged": existing_comm_flagged,
+        "existing_suspicious_total": existing_susp_total,
+        "variants_topics_recomputed": len(changed_variant_ids),
+        "products_researched": len(targets),
+        "new_owner_reviews_added": new_owner,
+        "new_pro_reviews_added": new_pro,
+        "commercialized_rejected": comm_rejected,
+        "variants_with_reviews_before": before_vars_with_rev,
+        "variants_with_reviews_after": after_vars_with_rev,
+        "total_pro_reviews_after": total_pro_after,
+        "errors_count": len(errors),
+    }
+
+
 async def _cli_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Bulk enrich catalogue with trusted prices & specs")
     parser.add_argument(
         "--mode",
-        choices=("all", "unpriced-laptops", "add-laptops", "verify-prices"),
+        choices=(
+            "all",
+            "unpriced-laptops",
+            "add-laptops",
+            "add-dell-hp-acer",
+            "verify-prices",
+            "enrich-images",
+            "enrich-reviews",
+        ),
         default="all",
     )
     parser.add_argument("--categories", type=str, default="", help="Comma-separated category slugs")
@@ -2052,9 +2617,30 @@ async def _cli_main(argv: list[str]) -> int:
             )
         elif args.mode == "add-laptops":
             summary = await discover_and_add_new_laptops(db, concurrency=args.concurrency)
+        elif args.mode == "add-dell-hp-acer":
+            summary = await discover_and_add_new_laptops(
+                db,
+                queries=_DELL_HP_ACER_LAPTOP_QUERIES,
+                concurrency=args.concurrency,
+                max_per_query=3,
+                min_specs=2,
+            )
         elif args.mode == "verify-prices":
             summary = await cleanse_and_verify_all_prices(
                 db, serpapi_cap=args.serpapi_cap, concurrency=args.concurrency
+            )
+        elif args.mode == "enrich-images":
+            summary = await enrich_product_images(
+                db,
+                categories=cats,
+                max_products=args.max_products or None,
+                concurrency=args.concurrency,
+            )
+        elif args.mode == "enrich-reviews":
+            summary = await enrich_and_audit_reviews(
+                db,
+                max_products=args.max_products or 140,
+                concurrency=args.concurrency,
             )
         else:
             summary = await enrich_catalogue_prices_and_specs(

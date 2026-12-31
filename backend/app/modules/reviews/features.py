@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from typing import Any
 
 FEATURE_NAMES: tuple[str, ...] = (
     "char_count",
@@ -181,3 +182,172 @@ def extract_review_features(
 def normalize_review_for_dedup(text: str) -> str:
     """Canonical lowercase whitespace-collapsed key for leakage-free deduplication."""
     return " ".join(text.strip().lower().split())
+
+
+# Explicit independence disclaimers stripped before sponsor/affiliate detection
+# so genuine independent reviewers saying "not sponsored" are NEVER flagged.
+_INDEPENDENCE_DISCLAIMER_RE = re.compile(
+    r"\b("
+    r"not\s+(?:a\s+)?sponsored|unpaid|not\s+paid|no\s+affiliate\s+links?|"
+    r"not\s+affiliated|no\s+sponsorship|without\s+sponsorship|"
+    r"bought\s+(?:this\s+|it\s+)?with\s+my\s+own\s+money|"
+    r"purchased\s+(?:this\s+|it\s+)?with\s+my\s+own\s+money|"
+    r"paid\s+for\s+(?:this\s+|it\s+)?myself|"
+    r"independent\s+review|not\s+incentivized|not\s+gifted|not\s+sent\s+for\s+review"
+    r")\b",
+    re.I,
+)
+
+_SPONSORED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("sponsored disclosure", re.compile(r"\bsponsored\s+(?:by|post|video|content|review)\b", re.I)),
+    ("paid partnership", re.compile(r"\bpaid\s+(?:partnership|promotion|review|collaboration)\b", re.I)),
+    ("brand partnership", re.compile(r"\b(?:partnered\s+with|in\s+partnership\s+with|in\s+collaboration\s+with)\b", re.I)),
+    ("brand ambassador", re.compile(r"\bbrand\s+(?:ambassador|partner)\b", re.I)),
+    ("brought to you by", re.compile(r"\bbrought\s+to\s+you\s+by\b", re.I)),
+    ("thanks for sponsoring", re.compile(r"\bthanks\s+to\s+.{1,40}\s+for\s+sponsoring\b", re.I)),
+    ("sponsored hashtag", re.compile(r"(?:^|\s)#(?:ad|sponsored|paid|paidpartnership|brandpartner)\b", re.I)),
+    ("advertorial", re.compile(r"\badvertorial\b", re.I)),
+    ("standalone sponsored marker", re.compile(r"(?:^|[.!?\n]\s*)sponsored[!:]", re.I)),
+)
+
+_INCENTIVIZED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "received free unit",
+        re.compile(r"\breceived\s+(?:this|the)\s+(?:product|laptop|unit|device)\s+(?:for\s+)?free\b|\breceived\s+(?:it\s+)?for\s+free\b", re.I),
+    ),
+    (
+        "sent for review",
+        re.compile(r"\bsent\s+(?:to\s+)?me\s+(?:this|a|the)?\s*(?:unit|laptop|product|device)?\s*for\s+review\b", re.I),
+    ),
+    ("gifted by brand", re.compile(r"\bgifted\s+by\b", re.I)),
+    (
+        "complimentary unit",
+        re.compile(r"\bcomplimentary\s+(?:unit|sample|product|laptop|device)\b", re.I),
+    ),
+    (
+        "in exchange for review",
+        re.compile(r"\bin\s+exchange\s+for\s+(?:an?\s+|my\s+)?(?:honest\s+|unbiased\s+)?review\b", re.I),
+    ),
+    ("review sample provided", re.compile(r"\breview\s+sample\s+provided\b|\bfree\s+sample\b", re.I)),
+    (
+        "provided by brand",
+        re.compile(r"\b(?:provided|supplied)\s+by\s+the\s+(?:brand|manufacturer|company)\b|\bcourtesy\s+of\s+the\s+(?:brand|manufacturer)\b", re.I),
+    ),
+    ("amazon vine / incentivized", re.compile(r"\b(?:amazon\s+vine|vine\s+voice|incentivized\s+review|received\s+compensation)\b", re.I)),
+)
+
+_AFFILIATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("affiliate link", re.compile(r"\baffiliate\s+(?:link|links|commission)\b", re.I)),
+    ("commission disclosure", re.compile(r"\bearn(?:s|ing)?\s+a\s+(?:small\s+)?commission\b", re.I)),
+    (
+        "promo/coupon/referral code",
+        re.compile(
+            r"\buse\s+(?:my\s+|this\s+)?(?:promo\s+|coupon\s+|discount\s+|referral\s+)?code\b|"
+            r"\b(?:promo|coupon|discount)\s+code\b|\breferral\s+link\b",
+            re.I,
+        ),
+    ),
+    ("buy via my link", re.compile(r"\b(?:buy|shop|order)\s+(?:via|using|through)\s+my\s+link\b", re.I)),
+    ("link in bio/description", re.compile(r"\blink\s+in\s+(?:my\s+)?(?:bio|description)\b", re.I)),
+    ("creator storefront", re.compile(r"\bcheck\s+out\s+my\s+(?:store|amazon\s+storefront)\b", re.I)),
+)
+
+_AFFILIATE_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:amzn\.to/|fkrt\.it/|bit\.ly/|tinyurl\.com/)"
+    r"|[?&](?:tag|affid|aff_id|ref_id)="
+    r"|utm_campaign=sponsor",
+    re.I,
+)
+
+_PROMO_CTA_PHRASES: tuple[str, ...] = (
+    "buy now",
+    "order now",
+    "grab yours",
+    "don't miss out",
+    "hurry up",
+    "limited time offer",
+    "best deal ever",
+    "10/10 must buy",
+    "worth every single penny",
+    "hands down the best",
+    "go for it blindly",
+    "blindly buy",
+)
+
+
+def detect_commercialized_review(
+    title: str | None,
+    body: str,
+    *,
+    source_url: str | None = None,
+    rating: int | None = None,
+) -> dict[str, Any]:
+    """Deterministically detect sponsored, incentivized, affiliate, or promotional spam reviews.
+
+    Explicit independence disclaimers (e.g. "not sponsored", "no affiliate links",
+    "bought with my own money") are stripped before matching so genuine reviewers
+    who disclose independence are never falsely flagged.
+    """
+    raw_text = f"{title or ''} {body or ''}".strip()
+    cleaned_text = _INDEPENDENCE_DISCLAIMER_RE.sub(" ", raw_text)
+    lowered = cleaned_text.lower()
+    url_haystack = f"{source_url or ''} {raw_text}"
+
+    sponsored_hits = [label for label, pat in _SPONSORED_PATTERNS if pat.search(cleaned_text)]
+    incentivized_hits = [label for label, pat in _INCENTIVIZED_PATTERNS if pat.search(cleaned_text)]
+    affiliate_hits = [label for label, pat in _AFFILIATE_PATTERNS if pat.search(cleaned_text)]
+    if _AFFILIATE_URL_RE.search(url_haystack):
+        affiliate_hits.append("affiliate/shortened referral URL")
+
+    promo_cta_hits = [p for p in _PROMO_CTA_PHRASES if p in lowered]
+    hype_hits = [p for p in _HYPE_PHRASES if p in lowered]
+    spec_count = sum(1 for t in _SPECIFIC_TERMS if t in lowered)
+    caveat_count = len(_CAVEAT_RE.findall(lowered))
+
+    is_promo_spam = (
+        spec_count == 0
+        and caveat_count == 0
+        and (
+            len(promo_cta_hits) >= 2
+            or (len(promo_cta_hits) >= 1 and len(hype_hits) >= 2)
+            or len(hype_hits) >= 3
+        )
+    )
+
+    signals: list[str] = []
+    category = "genuine"
+    score = 0.0
+
+    if sponsored_hits:
+        category = "sponsored"
+        score = min(0.99, 0.92 + 0.02 * (len(sponsored_hits) - 1))
+        signals.extend(sponsored_hits)
+    if incentivized_hits:
+        if category == "genuine":
+            category = "incentivized"
+            score = min(0.98, 0.88 + 0.02 * (len(incentivized_hits) - 1))
+        signals.extend(incentivized_hits)
+    if affiliate_hits:
+        if category == "genuine":
+            category = "affiliate"
+            score = min(0.97, 0.86 + 0.02 * (len(affiliate_hits) - 1))
+        signals.extend(affiliate_hits)
+    if is_promo_spam:
+        if category == "genuine":
+            category = "promotional_spam"
+            score = min(0.92, 0.68 + 0.05 * (len(promo_cta_hits) + len(hype_hits) - 2))
+        signals.append(
+            f"promotional hype without technical specifics ({', '.join((promo_cta_hits + hype_hits)[:4])})"
+        )
+
+    is_comm = category != "genuine"
+    if not is_comm and (promo_cta_hits or hype_hits) and spec_count == 0:
+        # Mild non-blocking promotional tone noted in score only
+        score = min(0.45, 0.15 * len(promo_cta_hits) + 0.08 * len(hype_hits))
+
+    return {
+        "is_commercialized": is_comm,
+        "commercialized_score": round(score, 4),
+        "commercialized_category": category,
+        "commercialized_signals": list(dict.fromkeys(signals)),
+    }

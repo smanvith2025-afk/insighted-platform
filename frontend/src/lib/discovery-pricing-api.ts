@@ -1029,6 +1029,9 @@ export interface ReviewAuthenticityAudit {
   unavailable_signals?: string[];
   disclaimer: string;
   assessed_at: string;
+  is_commercialized?: boolean;
+  commercialized_category?: string;
+  commercialized_signals?: string[];
 }
 
 export interface StudentExperienceItem {
@@ -1060,6 +1063,9 @@ export interface ReviewItem {
   assessment_confidence: string | null;
   assessment_disclaimer: string | null;
   shap_drivers?: Array<Record<string, unknown>>;
+  is_commercialized?: boolean;
+  commercialized_category?: string;
+  commercialized_signals?: string[];
 }
 
 export interface ProfessionalReviewDTO {
@@ -1131,6 +1137,10 @@ export interface VariantReviewsSummary {
     updated_at: string;
   } | null;
   trust_notice: string;
+  genuine_only_enforced?: boolean;
+  commercialized_filtered_count?: number;
+  suspicious_filtered_count?: number;
+  filtered_review_reasons?: string[];
 }
 
 export async function compareVariantSpecs(

@@ -24,6 +24,7 @@ from app.modules.reviews.features import (
     FEATURE_DESCRIPTIONS,
     FEATURE_NAMES,
     UNAVAILABLE_SINGLE_TEXT_SIGNALS,
+    detect_commercialized_review,
     extract_review_features,
 )
 from app.modules.reviews.models import (
@@ -112,8 +113,57 @@ def clear_model_cache() -> None:
     _load_lgbm_bundle.cache_clear()
 
 
+def _build_commercialized_override(
+    comm: dict[str, Any],
+    *,
+    model_version: str,
+    explanation_method: str,
+    existing_drivers: list[AuthenticityDriverDTO] | None = None,
+) -> ReviewAuthenticityAuditDTO:
+    conf_val = max(0.88, float(comm["commercialized_score"]))
+    signals = list(comm["commercialized_signals"])
+    category = str(comm["commercialized_category"])
+    comm_driver = AuthenticityDriverDTO(
+        feature="commercialized_or_sponsored_signal",
+        impact="negative",
+        detail=f"Commercialized ({category}): {'; '.join(signals[:3])}",
+        shap_value=round(float(comm["commercialized_score"]), 4),
+    )
+    drivers = [comm_driver, *(existing_drivers or [])][:6]
+    return ReviewAuthenticityAuditDTO(
+        label="suspicious",
+        confidence=Decimal(f"{conf_val:.3f}"),
+        suspicious_probability=round(conf_val, 4),
+        model_version=model_version,
+        explanation_method=explanation_method,  # type: ignore[arg-type]
+        drivers=drivers,
+        unavailable_signals=list(UNAVAILABLE_SINGLE_TEXT_SIGNALS),
+        disclaimer=(
+            "Commercialized/sponsored/affiliate/incentivized or promotional hype signals detected "
+            "deterministically. Excluded from genuine independent review views and sentiment aggregates."
+        ),
+        assessed_at=datetime.now(UTC),
+        is_commercialized=True,
+        commercialized_category=category,  # type: ignore[arg-type]
+        commercialized_signals=signals,
+    )
+
+
 def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> ReviewAuthenticityAuditDTO:
     """Deterministic transparent fallback audit of user-pasted review text."""
+    comm = detect_commercialized_review(
+        payload.title,
+        payload.body,
+        source_url=payload.source_url,
+        rating=payload.rating,
+    )
+    if comm["is_commercialized"]:
+        return _build_commercialized_override(
+            comm,
+            model_version="heuristic-v1-transparent",
+            explanation_method="heuristic",
+        )
+
     text = f"{payload.title or ''} {payload.body}".strip()
     lowered = text.lower()
     words = re.findall(r"[a-zA-Z0-9]+", lowered)
@@ -207,7 +257,20 @@ def audit_review_text_heuristic(payload: ReviewAuthenticityAuditRequest) -> Revi
 
 
 def audit_review_text_ml_or_fallback(payload: ReviewAuthenticityAuditRequest) -> ReviewAuthenticityAuditDTO:
-    """Run calibrated LightGBM + exact TreeSHAP attribution, falling back to heuristic if absent."""
+    """Run calibrated LightGBM + exact TreeSHAP attribution + commercialized-review override."""
+    comm = detect_commercialized_review(
+        payload.title,
+        payload.body,
+        source_url=payload.source_url,
+        rating=payload.rating,
+    )
+    if comm["is_commercialized"]:
+        return _build_commercialized_override(
+            comm,
+            model_version="lgbm-salminen-v1-commercialized-filter",
+            explanation_method="heuristic",
+        )
+
     text = f"{payload.title or ''} {payload.body}".strip()
     words = re.findall(r"[a-zA-Z0-9]+", text)
     if len(words) < 8:
@@ -283,8 +346,10 @@ def audit_review_text_ml_or_fallback(payload: ReviewAuthenticityAuditRequest) ->
 async def get_variant_reviews_summary(
     db: AsyncSession,
     variant_id: uuid.UUID,
+    *,
+    include_filtered: bool = False,
 ) -> VariantReviewsSummaryDTO:
-    """Retrieve stored reviews, authenticity distributions, durability patterns & brand reliability."""
+    """Retrieve stored genuine reviews, authenticity distributions, durability patterns & brand reliability."""
     variant = await db.get(ProductVariant, variant_id)
     if variant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product variant not found.")
@@ -300,7 +365,7 @@ async def get_variant_reviews_summary(
             )
             .where(Review.variant_id == variant_id)
             .order_by(Review.reviewed_at.desc())
-            .limit(50)
+            .limit(100)
         )
     ).all()
 
@@ -315,7 +380,41 @@ async def get_variant_reviews_summary(
     seen_clusters: set[str] = set()
     exact_cfg_cnt = 0
     family_lvl_cnt = 0
+    commercialized_filtered_count = 0
+    suspicious_filtered_count = 0
+    filtered_review_reasons: list[str] = []
     for r, src, assess in review_rows:
+        comm = detect_commercialized_review(
+            r.title,
+            r.body,
+            source_url=r.source_url,
+            rating=r.rating,
+        )
+        eff_label: str | None = (
+            "suspicious"
+            if comm["is_commercialized"]
+            else (assess.label if assess is not None else None)
+        )
+        if eff_label is not None:
+            auth_dist[eff_label] = auth_dist.get(eff_label, 0) + 1
+        else:
+            auth_dist["unassessed"] += 1
+
+        is_excluded = comm["is_commercialized"] or eff_label == "suspicious"
+        if not include_filtered and is_excluded:
+            suspicious_filtered_count += 1
+            if comm["is_commercialized"]:
+                commercialized_filtered_count += 1
+                for sig in comm["commercialized_signals"]:
+                    reason_lbl = f"{comm['commercialized_category']}: {sig}"
+                    if reason_lbl not in filtered_review_reasons and len(filtered_review_reasons) < 6:
+                        filtered_review_reasons.append(reason_lbl)
+            else:
+                reason_lbl = "suspicious authenticity assessment"
+                if reason_lbl not in filtered_review_reasons and len(filtered_review_reasons) < 6:
+                    filtered_review_reasons.append(reason_lbl)
+            continue
+
         ck = r.dedup_cluster_hash or r.content_hash
         is_dup = ck in seen_clusters
         seen_clusters.add(ck)
@@ -325,10 +424,6 @@ async def get_variant_reviews_summary(
                 exact_cfg_cnt += 1
             else:
                 family_lvl_cnt += 1
-        if assess is not None:
-            auth_dist[assess.label] = auth_dist.get(assess.label, 0) + 1
-        else:
-            auth_dist["unassessed"] += 1
         reviews.append(
             ReviewItemDTO(
                 id=r.id,
@@ -341,10 +436,17 @@ async def get_variant_reviews_summary(
                 config_match_level=r.config_match_level,
                 source_url=r.source_url,
                 reviewed_at=r.reviewed_at,
-                assessment_label=assess.label if assess is not None else None,  # type: ignore[arg-type]
-                assessment_confidence=assess.confidence if assess is not None else None,
+                assessment_label=eff_label,  # type: ignore[arg-type]
+                assessment_confidence=(
+                    Decimal(f"{max(0.88, float(comm['commercialized_score'])):.3f}")
+                    if comm["is_commercialized"]
+                    else (assess.confidence if assess is not None else None)
+                ),
                 assessment_disclaimer=assess.disclaimer if assess is not None else None,
                 shap_drivers=list(assess.shap_drivers or []) if assess is not None else [],
+                is_commercialized=bool(comm["is_commercialized"]),
+                commercialized_category=str(comm["commercialized_category"]),
+                commercialized_signals=list(comm["commercialized_signals"]),
             )
         )
 
@@ -357,26 +459,40 @@ async def get_variant_reviews_summary(
                 | (ProfessionalReview.product_id == variant.product_id)
             )
             .order_by(ProfessionalReview.published_at.desc().nulls_last(), ProfessionalReview.created_at.desc())
-            .limit(20)
+            .limit(25)
         )
     ).scalars().all()
-    pro_dtos = [
-        ProfessionalReviewDTO(
-            id=pr.id,
-            publication=pr.publication,
-            author=pr.author,
-            headline=pr.headline,
-            summary=pr.summary,
-            review_url=pr.review_url,
-            score_value=pr.score_value,
-            score_scale=pr.score_scale,
-            pros=[str(x) for x in (pr.pros_json or [])],
-            cons=[str(x) for x in (pr.cons_json or [])],
-            config_match_level="exact_configuration" if pr.variant_id == variant_id else "family_level",
-            published_at=pr.published_at,
+    pro_dtos: list[ProfessionalReviewDTO] = []
+    for pr in pro_rows:
+        pr_comm = detect_commercialized_review(
+            pr.headline,
+            pr.summary or "",
+            source_url=pr.review_url,
         )
-        for pr in pro_rows
-    ]
+        if not include_filtered and pr_comm["is_commercialized"]:
+            commercialized_filtered_count += 1
+            suspicious_filtered_count += 1
+            for sig in pr_comm["commercialized_signals"]:
+                reason_lbl = f"editorial {pr_comm['commercialized_category']}: {sig}"
+                if reason_lbl not in filtered_review_reasons and len(filtered_review_reasons) < 6:
+                    filtered_review_reasons.append(reason_lbl)
+            continue
+        pro_dtos.append(
+            ProfessionalReviewDTO(
+                id=pr.id,
+                publication=pr.publication,
+                author=pr.author,
+                headline=pr.headline,
+                summary=pr.summary,
+                review_url=pr.review_url,
+                score_value=pr.score_value,
+                score_scale=pr.score_scale,
+                pros=[str(x) for x in (pr.pros_json or [])],
+                cons=[str(x) for x in (pr.cons_json or [])],
+                config_match_level="exact_configuration" if pr.variant_id == variant_id else "family_level",
+                published_at=pr.published_at,
+            )
+        )
 
     # Load measured benchmarks for this exact variant
     bm_rows = (
@@ -583,10 +699,15 @@ async def get_variant_reviews_summary(
         topic_sentiments=topic_dtos,
         student_experiences=experiences,
         brand_reliability=brand_rel,
+        genuine_only_enforced=not include_filtered,
+        commercialized_filtered_count=commercialized_filtered_count,
+        suspicious_filtered_count=suspicious_filtered_count,
+        filtered_review_reasons=filtered_review_reasons,
         trust_notice=(
-            "InsightEd combines authorized independent reviews, public engineer discussions "
-            "(deduplicated & scored with calibrated LightGBM + TreeSHAP), and verified student reports. "
-            "Family-level evidence is explicitly separated from exact-configuration matches."
+            "Genuine reviews only: InsightEd automatically detects and excludes commercialized, "
+            "sponsored, affiliate, incentivized, and suspicious reviews (calibrated LightGBM + "
+            "TreeSHAP + commercialized-signal filter). Family-level evidence is separated from "
+            "exact-configuration matches."
         ),
     )
 

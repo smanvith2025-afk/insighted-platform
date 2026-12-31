@@ -27,6 +27,7 @@ class ReviewAuthenticityAuditRequest(BaseModel):
     body: str = Field(min_length=1, max_length=5000)
     rating: int | None = Field(default=None, ge=1, le=5)
     verified_purchase: bool = False
+    source_url: str | None = Field(default=None, max_length=2000)
 
 
 class ReviewAuthenticityAuditDTO(BaseModel):
@@ -39,6 +40,11 @@ class ReviewAuthenticityAuditDTO(BaseModel):
     unavailable_signals: list[str] = Field(default_factory=list)
     disclaimer: str
     assessed_at: datetime
+    is_commercialized: bool = False
+    commercialized_category: Literal[
+        "sponsored", "affiliate", "incentivized", "promotional_spam", "genuine"
+    ] = "genuine"
+    commercialized_signals: list[str] = Field(default_factory=list)
 
 
 class StudentExperienceCreateRequest(BaseModel):
@@ -83,6 +89,9 @@ class ReviewItemDTO(BaseModel):
     assessment_confidence: Decimal | None = None
     assessment_disclaimer: str | None = None
     shap_drivers: list[dict[str, Any]] = Field(default_factory=list)
+    is_commercialized: bool = False
+    commercialized_category: str = "genuine"
+    commercialized_signals: list[str] = Field(default_factory=list)
 
 
 class ProfessionalReviewDTO(BaseModel):
@@ -165,3 +174,7 @@ class VariantReviewsSummaryDTO(BaseModel):
     student_experiences: list[StudentExperienceDTO]
     brand_reliability: BrandReliabilityDTO | None = None
     trust_notice: str
+    genuine_only_enforced: bool = True
+    commercialized_filtered_count: int = 0
+    suspicious_filtered_count: int = 0
+    filtered_review_reasons: list[str] = Field(default_factory=list)

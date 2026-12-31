@@ -942,11 +942,22 @@ export default function ProductDetailPage() {
       <section id="owner-reviews" className="ie-surface scroll-mt-28 space-y-4 rounded-xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
-              Owner reviews ({ownerReviews.length}) &amp; student reports ({reviewsSummary?.student_experience_count ?? 0})
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+                Owner reviews ({ownerReviews.length}) &amp; student reports ({reviewsSummary?.student_experience_count ?? 0})
+              </h2>
+              {reviewsSummary?.genuine_only_enforced !== false && (
+                <StatusBadge label="Genuine reviews only" tone="ok" />
+              )}
+              {(reviewsSummary?.commercialized_filtered_count ?? 0) > 0 && (
+                <StatusBadge
+                  label={`${reviewsSummary?.commercialized_filtered_count} commercialized filtered`}
+                  tone="warn"
+                />
+              )}
+            </div>
             <p className="text-xs text-[var(--text-secondary)]">
-              Deduplicated public engineer/owner discussions and verified student durability reports.
+              Deduplicated genuine independent owner discussions and verified student durability reports. Commercialized, sponsored, and affiliate reviews are excluded.
             </p>
           </div>
           {user && (
@@ -1067,6 +1078,21 @@ export default function ProductDetailPage() {
 
         {reviewsSummary && (
           <div className="flex flex-wrap gap-2 text-xs">
+            {reviewsSummary.genuine_only_enforced !== false && (
+              <StatusBadge label="Genuine reviews only" tone="ok" />
+            )}
+            {(reviewsSummary.commercialized_filtered_count ?? 0) > 0 && (
+              <StatusBadge
+                label={`Commercialized filtered: ${reviewsSummary.commercialized_filtered_count}`}
+                tone="warn"
+              />
+            )}
+            {(reviewsSummary.suspicious_filtered_count ?? 0) > 0 && (
+              <StatusBadge
+                label={`Suspicious excluded: ${reviewsSummary.suspicious_filtered_count}`}
+                tone="warn"
+              />
+            )}
             <StatusBadge label={`Collected: ${reviewsSummary.total_reviews_collected ?? reviewsSummary.review_count}`} tone="neutral" />
             <StatusBadge label={`Deduplicated: ${reviewsSummary.deduplicated_review_count ?? reviewsSummary.review_count}`} tone="ok" />
             <StatusBadge label={`Exact config: ${reviewsSummary.exact_config_review_count ?? 0}`} tone="neutral" />
@@ -1126,7 +1152,7 @@ export default function ProductDetailPage() {
             onClick={() => setShowAuditDrawer((v) => !v)}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            Paste-to-audit review checker (LightGBM + TreeSHAP)
+            Paste-to-audit review checker (commercialized / sponsored + LightGBM)
             <ChevronDown
               className={`h-3.5 w-3.5 transition-transform duration-200 ${showAuditDrawer ? "rotate-180" : ""}`}
               aria-hidden="true"
@@ -1139,7 +1165,7 @@ export default function ProductDetailPage() {
                   rows={2}
                   value={auditBody}
                   onChange={(e) => setAuditBody(e.target.value)}
-                  placeholder="Paste any external review text to check authenticity signals…"
+                  placeholder="Paste any review to check sponsored, affiliate, incentivized, or authenticity signals…"
                   className="ie-input flex-1 rounded-lg px-3 py-2 text-xs"
                 />
                 <button
@@ -1165,10 +1191,21 @@ export default function ProductDetailPage() {
                       label={auditResult.label.replace(/_/g, " ")}
                       tone={auditResult.label === "likely_genuine" ? "ok" : auditResult.label === "suspicious" ? "error" : "warn"}
                     />
+                    {auditResult.is_commercialized && (
+                      <StatusBadge
+                        label={`Commercialized · ${(auditResult.commercialized_category ?? "flagged").replace(/_/g, " ")}`}
+                        tone="error"
+                      />
+                    )}
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">
                       Confidence: {auditResult.confidence} · {auditResult.model_version}
                     </span>
                   </div>
+                  {auditResult.is_commercialized && (auditResult.commercialized_signals?.length ?? 0) > 0 && (
+                    <p className="text-[11px] font-medium" style={{ color: "var(--error-text)" }}>
+                      Detected commercial signals: {auditResult.commercialized_signals!.join(", ")}
+                    </p>
+                  )}
                   <ul className="list-disc space-y-0.5 pl-5 text-[11px] text-[var(--text-secondary)]">
                     {auditResult.drivers.map((d, i) => (
                       <li key={i}>
