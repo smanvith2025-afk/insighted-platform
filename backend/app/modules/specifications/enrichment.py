@@ -18,7 +18,10 @@ from app.core.redis import get_redis
 from app.core.safe_http import DnsResolver
 from app.modules.discovery.identity import sanitize_text
 from app.modules.discovery.models import Brand, Product, ProductVariant
-from app.modules.discovery.open_world.live_adapters import NotebookcheckAdapter
+from app.modules.discovery.open_world.live_adapters import (
+    ExaOfficialSearchAdapter,
+    TavilyOfficialSearchAdapter,
+)
 from app.modules.discovery.open_world.query_understanding import understand_query
 from app.modules.discovery.open_world.search_providers import OpenIcecatAdapter
 from app.modules.reviews.models import BenchmarkMeasurement
@@ -247,20 +250,35 @@ async def enrich_variant_specifications(
             except Exception:
                 pass
 
-        # 2. Notebookcheck deep specs & measured benchmarks
+        # 2. Official Brand & Trusted Indian Retailer spec lookup (Exa primary, Tavily fallback)
         query_label = product.family_name or product.title
         if variant.model_number and len(variant.model_number) >= 6:
             query_label = f"{query_label} {variant.model_number}"
-        sources_queried.append("notebookcheck_catalog")
+        enrich_intent = understand_query(query_label)
+        sources_queried.append("exa_search_api")
+        exa_found = 0
         try:
-            nbc = NotebookcheckAdapter(transport=transport, resolver=resolver, max_pages=3)
-            nbc_intent = understand_query(query_label)
-            batch = await nbc.discover(source=None, intent=nbc_intent)  # type: ignore[arg-type]
+            exa = ExaOfficialSearchAdapter(transport=transport, resolver=resolver, max_results=5)
+            batch = await exa.discover(source=None, intent=enrich_intent)  # type: ignore[arg-type]
             if batch.status == "succeeded" and batch.candidates:
-                sources_succeeded.append("notebookcheck_catalog")
+                sources_succeeded.append("exa_search_api")
                 candidates.extend(batch.candidates)
+                exa_found = len(batch.candidates)
         except Exception:
             pass
+
+        if exa_found == 0:
+            sources_queried.append("tavily_search_api")
+            try:
+                tavily = TavilyOfficialSearchAdapter(
+                    transport=transport, resolver=resolver, max_results=5
+                )
+                batch = await tavily.discover(source=None, intent=enrich_intent)  # type: ignore[arg-type]
+                if batch.status == "succeeded" and batch.candidates:
+                    sources_succeeded.append("tavily_search_api")
+                    candidates.extend(batch.candidates)
+            except Exception:
+                pass
 
         existing_by_key: dict[str, ProductSpecification] = {
             s.attr_key.lower(): s for s in existing_rows
@@ -275,14 +293,19 @@ async def enrich_variant_specifications(
             if not cand.specifications:
                 continue
             exact_match = _spec_matches_variant_config(variant, cand.specifications)
+            prov_source_type = (
+                "manufacturer_public"
+                if cand.evidence_type == "manufacturer_official"
+                else ("official_api" if cand.evidence_type == "authorized_retailer" else "open_spec_catalog")
+            )
             prov = SourceProvenance(
                 id=new_uuid7(),
-                source_type="open_spec_catalog",
+                source_type=prov_source_type,
                 provider_name=cand.source_key,
                 external_ref=cand.model_number or cand.sku,
                 source_url=cand.source_url,
                 fetched_at=now,
-                normalization_version="enrich-v1",
+                normalization_version="enrich-v2",
                 confidence=Decimal("0.920") if exact_match else Decimal("0.700"),
                 http_status=200,
             )

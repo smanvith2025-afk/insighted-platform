@@ -9,10 +9,17 @@ from decimal import Decimal
 from app.modules.discovery.open_world.identity_and_evidence import resolve_and_verify_candidate
 from app.modules.discovery.open_world.live_adapters import (
     AppleIndiaStoreAdapter,
+    ExaOfficialSearchAdapter,
     SerpApiIndiaShoppingAdapter,
     SerperIndiaShoppingAdapter,
     TavilyOfficialSearchAdapter,
 )
+from app.modules.discovery.open_world.catalogue_enrichment import (
+    _candidate_matches_product,
+    _is_variant_config_compatible,
+)
+from app.modules.discovery.models import ProductVariant
+from app.modules.discovery.open_world.search_providers import DiscoveredCandidatePayload
 from app.modules.discovery.open_world.notebookcheck_price import (
     NB_NORM_EXACT,
     classify_offer_provenance,
@@ -87,7 +94,7 @@ def test_notebookcheck_is_disabled_and_excluded_from_discovery_sources() -> None
         assert excl.supports_offers is False
         assert excl.supports_prices is False
 
-    for api_key_name in ("tavily_search_api", "serpapi_shopping_in", "serper_shopping_in"):
+    for api_key_name in ("tavily_search_api", "serpapi_shopping_in", "serper_shopping_in", "exa_search_api"):
         assert by_key[api_key_name].activation_status == "enabled"
         assert by_key[api_key_name].supports_prices is True
 
@@ -97,6 +104,7 @@ def test_notebookcheck_is_disabled_and_excluded_from_discovery_sources() -> None
     assert "primeabgb_in" not in adapters
     assert "apple_india" in adapters
     assert "asus_india_catalog" in adapters
+    assert "exa_search_api" in adapters
     assert "tavily_search_api" in adapters
     assert "serpapi_shopping_in" in adapters
     assert "serper_shopping_in" in adapters
@@ -412,6 +420,140 @@ async def test_serpapi_and_serper_adapters_filter_trusted_merchants_only() -> No
     assert [c.seller_name for c in sr_batch.candidates] == ["Apple India Official Store", "Flipkart"]
     assert sr_batch.candidates[1].offer is not None
     assert sr_batch.candidates[1].offer.selling_price == Decimal("99990.00")
+
+
+@pytest.mark.asyncio
+async def test_exa_adapter_filters_domains_and_requires_api_key() -> None:
+    intent = understand_query("lenovo yoga pro 7 laptop under 2 lakh")
+    empty_adapter = ExaOfficialSearchAdapter(api_key="")
+    res_empty = await empty_adapter.discover(None, intent)  # type: ignore[arg-type]
+    assert res_empty.status == "approval_required"
+    assert "EXA_API_KEY" in (res_empty.reason or "")
+
+    captured: dict[str, object] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            json={
+                "results": [
+                    {
+                        "url": "https://store.lenovo.com/in/en/yoga-pro-7-83e2005ein.html",
+                        "title": "Lenovo Yoga Pro 7 14IMH9 OLED Laptop",
+                        "text": "Intel Core Ultra 7 155H, 16GB LPDDR5X, 1TB SSD, 14.5 inch 3K OLED 120Hz. Price ₹1,39,990.",
+                    },
+                    {
+                        "url": "https://www.amazon.in/dp/B0DPX6HWM3",
+                        "title": "Lenovo Yoga Pro 7 AMD Ryzen AI 9 365 32GB/1TB SSD Laptop",
+                        "text": "AMD Ryzen AI 9 365, 32GB LPDDR5X, 1TB SSD, 14.5 inch OLED 400 nits. Price ₹1,54,990.",
+                    },
+                    {
+                        "url": "https://www.vishalperipherals.com/products/yoga-pro-7",
+                        "title": "Lenovo Yoga Pro 7 OLED Laptop",
+                        "text": "Intel Core Ultra 7 155H, 16GB RAM, 1TB SSD, ₹1,29,990.",
+                    },
+                    {
+                        "url": "https://www.primeabgb.com/online-price-reviews-india/yoga-pro-7/",
+                        "title": "Lenovo Yoga Pro 7 OLED Laptop",
+                        "text": "Intel Core Ultra 7 155H, 16GB RAM, 1TB SSD, ₹1,28,990.",
+                    },
+                    {
+                        "url": "https://www.notebookcheck.net/Lenovo-Yoga-Pro-7.999999.0.html",
+                        "title": "Lenovo Yoga Pro 7 Review",
+                        "text": "Intel Core Ultra 7 155H, 16GB RAM, 1TB SSD, ₹1,20,000.",
+                    },
+                ]
+            },
+        )
+
+    adapter = ExaOfficialSearchAdapter(
+        api_key="exa-test-secret",
+        transport=httpx.MockTransport(_handler),
+        resolver=_public_resolver,
+    )
+    batch = await adapter.discover(None, intent)  # type: ignore[arg-type]
+    assert batch.status == "succeeded"
+    assert len(batch.candidates) == 2
+
+    sent_body = captured["body"]
+    assert isinstance(sent_body, dict)
+    assert "store.lenovo.com" in sent_body["includeDomains"]
+    assert "primeabgb.com" not in sent_body["includeDomains"]
+    assert "vishalperipherals.com" not in sent_body["includeDomains"]
+    assert "primeabgb.com" in sent_body["excludeDomains"]
+    assert sent_body["query"].startswith("lenovo yoga pro 7")
+
+    by_seller = {c.seller_name: c for c in batch.candidates}
+    assert "Lenovo India Official Store" in by_seller
+    assert by_seller["Lenovo India Official Store"].evidence_type == "manufacturer_official"
+    assert by_seller["Lenovo India Official Store"].offer is not None
+    assert by_seller["Lenovo India Official Store"].offer.selling_price == Decimal("139990.00")
+    assert "Amazon India" in by_seller
+    assert by_seller["Amazon India"].evidence_type == "authorized_retailer"
+    assert by_seller["Amazon India"].offer is not None
+    assert by_seller["Amazon India"].offer.selling_price == Decimal("154990.00")
+
+
+def test_catalogue_enrichment_matcher_rejects_wrong_model_accessories_and_mismatched_gpu() -> None:
+    assert _candidate_matches_product(
+        product_title="ASUS ROG Zephyrus G14",
+        family_name="ASUS ROG Zephyrus G14",
+        brand_name="ASUS",
+        cand_title="ASUS ROG Zephyrus G14 14-inch OLED RTX 4060 16GB 1TB SSD Laptop",
+        category_slug="laptops-workstations",
+    ) is True
+    # Wrong model number (G16 != G14)
+    assert _candidate_matches_product(
+        product_title="ASUS ROG Zephyrus G14",
+        family_name="ASUS ROG Zephyrus G14",
+        brand_name="ASUS",
+        cand_title="ASUS ROG Zephyrus G16 16-inch OLED RTX 4070 Laptop",
+        category_slug="laptops-workstations",
+    ) is False
+    # Accessory listing rejected
+    assert _candidate_matches_product(
+        product_title="ASUS ROG Zephyrus G14",
+        family_name="ASUS ROG Zephyrus G14",
+        brand_name="ASUS",
+        cand_title="Silicone Keyboard Cover for ASUS ROG Zephyrus G14 Laptop",
+        category_slug="laptops-workstations",
+    ) is False
+    # Wrong brand rejected
+    assert _candidate_matches_product(
+        product_title="Lenovo Yoga Pro 7",
+        family_name="Lenovo Yoga Pro 7",
+        brand_name="Lenovo",
+        cand_title="HP Envy Yoga Pro 7 14-inch Laptop",
+        category_slug="laptops-workstations",
+    ) is False
+
+    # GPU/RAM/CPU config compatibility
+    v_4090 = ProductVariant(
+        product_id=uuid.uuid4(),
+        sku_fingerprint="fp-4090",
+        variant_label="G14 RTX 4090 32GB",
+        differentiators={"gpu": "RTX 4090", "ram_gb": "32", "cpu": "AMD Ryzen 9 8945HS"},
+    )
+    cand_4060 = DiscoveredCandidatePayload(
+        source_key="serper_shopping_in",
+        source_url="https://www.amazon.in/dp/B0TEST",
+        title="ASUS ROG Zephyrus G14 RTX 4060 16GB",
+        specifications={"gpu": "RTX 4060", "ram_gb": "16 GB", "cpu": "AMD Ryzen 9 8945HS"},
+    )
+    cand_4090 = DiscoveredCandidatePayload(
+        source_key="serper_shopping_in",
+        source_url="https://www.amazon.in/dp/B0TEST2",
+        title="ASUS ROG Zephyrus G14 RTX 4090 32GB",
+        specifications={"gpu": "RTX 4090", "ram_gb": "32 GB", "cpu": "AMD Ryzen 9 8945HS"},
+    )
+    assert _is_variant_config_compatible(
+        variant=v_4090, existing_specs={}, cand=cand_4060, category_slug="laptops-workstations"
+    )[0] is False
+    assert _is_variant_config_compatible(
+        variant=v_4090, existing_specs={}, cand=cand_4090, category_slug="laptops-workstations"
+    )[0] is True
 
 
 def test_apple_india_store_adapter_parses_official_macbook_inr_configs() -> None:

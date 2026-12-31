@@ -35,6 +35,7 @@ OFFICIAL_BRAND_DOMAINS: tuple[str, ...] = (
     "rog.asus.com",
     "in.store.asus.com",
     "lenovo.com",
+    "store.lenovo.com",
     "psref.lenovo.com",
     "hp.com",
     "dell.com",
@@ -96,6 +97,7 @@ TRUSTED_SEARCH_API_SOURCE_KEYS: frozenset[str] = frozenset(
         "tavily_search_api",
         "serpapi_shopping_in",
         "serper_shopping_in",
+        "exa_search_api",
     }
 )
 
@@ -105,6 +107,7 @@ TAVILY_TRUSTED_INDIA_DOMAINS: tuple[str, ...] = (
     "in.store.asus.com",
     "rog.asus.com",
     "lenovo.com",
+    "store.lenovo.com",
     "dell.com",
     "hp.com",
     "store.acer.com",

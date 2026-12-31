@@ -1,0 +1,1112 @@
+"""Config-safe bulk catalogue enrichment using Official Brand & Trusted Indian Retailer APIs.
+
+Strictly uses Serper.dev / SerpAPI (Google Shopping India) and Exa / Tavily (domain-restricted)
+with zero untrusted sellers (Vishal Peripherals, PrimeABGB, MD Computers, Vedant Computers,
+Notebookcheck are permanently excluded). Never fabricates prices or specs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import hashlib
+import json
+import re
+import sys
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import async_session_factory
+from app.core.ids import new_uuid7
+from app.core.safe_http import SafeHttpClient, SafeHttpError
+from app.modules.discovery.identity import sanitize_text
+from app.modules.discovery.models import Brand, Product, ProductCategory, ProductVariant, SellerProductMapping
+from app.modules.discovery.open_world.live_adapters import (
+    ExaOfficialSearchAdapter,
+    SerpApiIndiaShoppingAdapter,
+    SerperIndiaShoppingAdapter,
+    TavilyOfficialSearchAdapter,
+    _extract_inr_price_from_text,
+    _parse_india_shopping_items,
+    _strip_html,
+)
+from app.modules.discovery.open_world.notebookcheck_price import is_international_reference_offer
+from app.modules.discovery.open_world.search_providers import DiscoveredCandidatePayload
+from app.modules.discovery.open_world.source_trust import (
+    TAVILY_TRUSTED_INDIA_DOMAINS,
+    classify_source_trust,
+    resolve_trusted_indian_merchant,
+)
+from app.modules.pricing.models import Offer, ProviderConfig, Seller
+from app.modules.pricing.normalizer import NormalizedOfferInput, normalize_and_upsert_offer
+from app.modules.specifications.enrichment import (
+    CRITICAL_SPEC_KEYS,
+    FAMILY_SAFE_ATTRS,
+    _parse_numeric_unit,
+)
+from app.modules.specifications.models import ProductSpecification, SourceProvenance
+
+_EXCLUDED_DOMAINS: list[str] = [
+    "notebookcheck.net",
+    "www.notebookcheck.net",
+    "vishalperipherals.com",
+    "www.vishalperipherals.com",
+    "primeabgb.com",
+    "www.primeabgb.com",
+    "mdcomputers.in",
+    "vedantcomputers.com",
+    "www.vedantcomputers.com",
+]
+
+_ACCESSORY_KEYWORDS: tuple[str, ...] = (
+    "keyboard cover",
+    "screen guard",
+    "screen protector",
+    "tempered glass",
+    "laptop bag",
+    "laptop sleeve",
+    "carry bag",
+    "backpack",
+    "vinyl skin",
+    "decal",
+    "replacement battery",
+    "compatible battery",
+    "replacement charger",
+    "replacement adapter",
+    "compatible adapter",
+    "cooling pad",
+    "laptop stand",
+    "docking station",
+    "hinge cover",
+    "body shell",
+    "lcd bezel",
+    "refurbished",
+    "renewed",
+    "open box",
+    "pre-owned",
+    "used laptop",
+    "second hand",
+    "compatible with",
+    "case for ",
+    "cover for ",
+    "sleeve for ",
+    "skin for ",
+    "cable for ",
+)
+
+_GENERIC_PRODUCT_TOKENS: frozenset[str] = frozenset(
+    {
+        "laptop", "laptops", "notebook", "notebooks", "gaming", "student", "creator",
+        "business", "workstation", "edition", "series", "gen", "generation", "inch",
+        "inches", "with", "and", "for", "the", "new", "latest", "best", "oled", "ips",
+        "intel", "amd", "core", "ryzen", "ultra", "nvidia", "geforce", "rtx", "gtx",
+        "ram", "ssd", "hdd", "ddr4", "ddr5", "lpddr5", "lpddr5x", "windows", "win",
+        "home", "india", "indian", "version", "model", "pack", "kit", "combo", "set",
+        "original", "genuine", "official", "by", "of", "in", "to", "a", "an",
+        "2021", "2022", "2023", "2024", "2025", "2026", "2027",
+    }
+)
+
+_CATEGORY_MIN_PRICE_INR: dict[str, Decimal] = {
+    "laptops-workstations": Decimal("20000"),
+    "monitors-displays": Decimal("5000"),
+    "mini-pcs-desktops": Decimal("10000"),
+    "microcontrollers-dev-boards": Decimal("150"),
+    "sensors-modules": Decimal("50"),
+    "robotics-actuators": Decimal("100"),
+    "soldering-rework": Decimal("250"),
+    "test-measurement": Decimal("250"),
+    "circuit-prototyping": Decimal("100"),
+    "3d-printing-materials": Decimal("400"),
+    "scientific-calculators": Decimal("350"),
+    "mechanical-drafting-tools": Decimal("150"),
+    "lab-safety-ppe": Decimal("100"),
+    "engineering-textbooks": Decimal("150"),
+}
+
+
+def _url_hash(url: str) -> str:
+    return hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
+
+
+def _normalize_match_text(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", (text or "").lower())).strip()
+
+
+def _distinctive_tokens(text: str, brand_name: str | None = None) -> list[str]:
+    clean = re.sub(r"\([^)]*\)", " ", text or "")
+    brand_toks = set(_normalize_match_text(brand_name or "").split())
+    out: list[str] = []
+    seen: set[str] = set()
+    for tok in _normalize_match_text(clean).split():
+        if tok in seen or tok in _GENERIC_PRODUCT_TOKENS or tok in brand_toks:
+            continue
+        if len(tok) < 2 and not tok.isdigit():
+            continue
+        # Preserve important short model tokens like "g14", "x1", "7", "5", "16", "14", "s"
+        if tok.isdigit() and len(tok) > 4:
+            continue
+        seen.add(tok)
+        out.append(tok)
+    return out
+
+
+def _is_accessory_listing(title: str, category_slug: str) -> bool:
+    low = (title or "").lower()
+    if category_slug in {"laptops-workstations", "monitors-displays", "mini-pcs-desktops"}:
+        return any(kw in low for kw in _ACCESSORY_KEYWORDS)
+    # For books/tools/components only exclude refurbished/used listings
+    return any(kw in low for kw in ("refurbished", "renewed", "open box", "pre-owned", "second hand"))
+
+
+def _candidate_matches_product(
+    *,
+    product_title: str,
+    family_name: str | None,
+    brand_name: str | None,
+    cand_title: str,
+    category_slug: str,
+) -> bool:
+    """Strict product-to-listing relevance gate preventing cross-model or accessory contamination."""
+    if not cand_title or _is_accessory_listing(cand_title, category_slug):
+        return False
+
+    c_norm = f" {_normalize_match_text(cand_title)} "
+    c_tokens = set(c_norm.split())
+
+    # Brand match check when known (skip for textbooks where brand may be publisher/author)
+    if brand_name and category_slug != "engineering-textbooks":
+        b_toks = _normalize_match_text(brand_name).split()
+        if b_toks and not all(f" {bt} " in c_norm or bt in c_tokens for bt in b_toks[:1]):
+            return False
+
+    # Use family_name if cleaner and populated, otherwise product_title
+    target_name = (family_name or "").strip() or product_title
+    target_tokens = _distinctive_tokens(target_name, brand_name)
+    if not target_tokens:
+        target_tokens = _distinctive_tokens(product_title, brand_name)
+    if not target_tokens:
+        return False
+
+    # Alphanumeric model/series identifiers (e.g. g14, x1, t14, loq, fx991ex, esp32, 83d2001gin)
+    has_match = [t for t in target_tokens if (t in c_tokens or (len(t) >= 4 and t in c_norm.replace(" ", "")))]
+
+    if category_slug == "laptops-workstations":
+        # Require at least all primary alpha-numeric tokens (e.g. g14/g16/14/16/air/pro/xps/zenbook)
+        key_id_tokens = [
+            t for t in target_tokens if (any(ch.isdigit() for ch in t) and len(t) >= 2) or len(t) >= 4
+        ]
+        if key_id_tokens:
+            req_hits = len(key_id_tokens) if len(key_id_tokens) <= 2 else max(2, len(key_id_tokens) - 1)
+            key_hits = sum(
+                1 for t in key_id_tokens if (t in c_tokens or (len(t) >= 4 and t in c_norm.replace(" ", "")))
+            )
+            if key_hits < req_hits:
+                return False
+        # Require >=60% overall token match and at least 2 tokens (or all if only 1)
+        needed = 1 if len(target_tokens) == 1 else max(2, int((len(target_tokens) * 0.6) + 0.99))
+        return len(has_match) >= needed
+
+    # Non-laptops: require >=50% of distinctive tokens (minimum 1 for short names, 2 otherwise)
+    needed = 1 if len(target_tokens) <= 1 else max(2, int((len(target_tokens) * 0.5) + 0.99))
+    return len(has_match) >= needed
+
+
+def _cpu_vendor(text: str) -> str | None:
+    low = (text or "").lower()
+    if any(k in low for k in ("apple m1", "apple m2", "apple m3", "apple m4", "apple m5", "m1 ", "m2 ", "m3 ", "m4 ", "m5 ")):
+        return "apple"
+    if "snapdragon" in low:
+        return "qualcomm"
+    if any(k in low for k in ("ryzen", "amd ")):
+        return "amd"
+    if any(k in low for k in ("intel", "core ultra", "i3-", "i5-", "i7-", "i9-", " i3 ", " i5 ", " i7 ", " i9 ")):
+        return "intel"
+    return None
+
+
+def _extract_gpu_num(text: str) -> str | None:
+    m = re.search(r"(rtx|gtx|rx)\s*(\d{4})\s*(ti|super)?", (text or "").lower())
+    if not m:
+        return None
+    return f"{m.group(1)}{m.group(2)}{m.group(3) or ''}"
+
+
+def _extract_ram_num(text: str) -> int | None:
+    m = re.search(r"\b(8|12|16|24|32|36|48|64|96|128)\b", str(text or ""))
+    return int(m.group(1)) if m else None
+
+
+def _extract_screen_family(text: str) -> int | None:
+    m = re.search(r"\b(13|14|15|16|17|18)(?:\.\d)?\s*(?:in|inch|\")?", str(text or "").lower())
+    return int(m.group(1)) if m else None
+
+
+def _is_variant_config_compatible(
+    *,
+    variant: ProductVariant,
+    existing_specs: dict[str, str],
+    cand: DiscoveredCandidatePayload,
+    category_slug: str,
+) -> tuple[bool, int]:
+    """Check whether `cand` matches `variant` configuration and return `(compatible, match_score)`."""
+    score = 1
+    cand_sku = (cand.model_number or cand.sku or "").strip().upper()
+    v_model = (variant.model_number or "").strip().upper()
+    v_mpn = (variant.mpn_or_isbn or "").strip().upper()
+
+    if cand_sku and ((v_model and cand_sku == v_model) or (v_mpn and cand_sku == v_mpn)):
+        return True, 100
+
+    if category_slug != "laptops-workstations":
+        return True, 10
+
+    v_diff = variant.differentiators or {}
+    v_gpu_txt = str(v_diff.get("gpu") or existing_specs.get("gpu") or "")
+    v_ram_txt = str(v_diff.get("ram_gb") or existing_specs.get("ram_gb") or "")
+    v_cpu_txt = str(v_diff.get("cpu") or existing_specs.get("cpu") or "")
+    v_disp_txt = str(v_diff.get("display_inches") or existing_specs.get("display_inches") or "")
+
+    c_gpu_txt = str(cand.specifications.get("gpu") or cand.title or "")
+    c_ram_txt = str(cand.specifications.get("ram_gb") or "")
+    c_cpu_txt = str(cand.specifications.get("cpu") or cand.title or "")
+    c_disp_txt = str(cand.specifications.get("display_inches") or "")
+
+    # GPU mismatch check (strict)
+    vg = _extract_gpu_num(v_gpu_txt)
+    cg = _extract_gpu_num(c_gpu_txt)
+    if vg and cg:
+        if vg != cg:
+            return False, 0
+        score += 20
+
+    # RAM mismatch check (strict)
+    vr = _extract_ram_num(v_ram_txt)
+    cr = _extract_ram_num(c_ram_txt)
+    if vr and cr:
+        if vr != cr:
+            return False, 0
+        score += 15
+
+    # CPU vendor mismatch check (never mix Intel & AMD & Apple)
+    vv = _cpu_vendor(v_cpu_txt)
+    cv = _cpu_vendor(c_cpu_txt)
+    if vv and cv:
+        if vv != cv:
+            return False, 0
+        score += 10
+
+    # Screen size mismatch check (13/14 vs 15/16)
+    vs = _extract_screen_family(v_disp_txt)
+    cs = _extract_screen_family(c_disp_txt)
+    if vs and cs:
+        if vs != cs:
+            return False, 0
+        score += 8
+
+    # Apple silicon generation match (M3 vs M4 vs M5)
+    vm = re.search(r"\b(m[1-9](?:\s*(?:pro|max|ultra))?)\b", v_cpu_txt.lower())
+    cm = re.search(r"\b(m[1-9](?:\s*(?:pro|max|ultra))?)\b", c_cpu_txt.lower())
+    if vm and cm:
+        if vm.group(1).replace(" ", "") != cm.group(1).replace(" ", ""):
+            return False, 0
+        score += 20
+
+    return True, score
+
+
+def _build_price_query(brand_name: str | None, product_title: str, family_name: str | None, category_slug: str) -> str:
+    base = (family_name or product_title).strip()
+    if brand_name and brand_name.lower() not in base.lower() and category_slug != "engineering-textbooks":
+        base = f"{brand_name} {base}"
+    # Strip trailing punctuation/semicolons from catalog titles
+    base = re.sub(r"[;|]+", " ", base).strip()
+    if category_slug == "laptops-workstations" and "laptop" not in base.lower() and "macbook" not in base.lower():
+        base = f"{base} laptop"
+    return re.sub(r"\s+", " ", base)[:110]
+
+
+def _extract_general_specs(text: str, category_slug: str) -> dict[str, str]:
+    """Extract factual general specs for non-laptop engineering/academic products."""
+    if category_slug == "laptops-workstations":
+        return {}
+    specs: dict[str, str] = {}
+    clean = _strip_html(text)
+    if m := re.search(r"\b(\d+(?:\.\d+)?)\s*(V|VDC|VAC)\b", clean):
+        specs.setdefault("voltage", f"{m.group(1)} {m.group(2)}")
+    if m := re.search(r"\b(\d+(?:\.\d+)?)\s*(W|Watt|Watts)\b", clean, re.I):
+        specs.setdefault("power_rating", f"{m.group(1)} W")
+    if m := re.search(r"\b(\d+(?:\.\d+)?)\s*(mm|cm)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(mm|cm)\b", clean, re.I):
+        specs.setdefault("dimensions", f"{m.group(1)} {m.group(2)} x {m.group(3)} {m.group(4)}")
+    if m := re.search(r"\b(\d+(?:\.\d+)?)\s*(kg|g|grams?)\b", clean, re.I):
+        u = "kg" if m.group(2).lower() == "kg" else "g"
+        val = float(m.group(1))
+        if (u == "kg" and 0.05 <= val <= 50) or (u == "g" and 1 <= val <= 15000):
+            specs.setdefault("weight", f"{m.group(1)} {u}")
+    if m := re.search(r"\b(USB[-\s]?C|USB\s*3\.[0-2]|Micro[-\s]?USB|HDMI(?:\s*2\.[01])?|DisplayPort(?:\s*1\.[24])?|Wi[-\s]?Fi\s*[4567E]?|Bluetooth\s*5?\.\d)\b", clean, re.I):
+        specs.setdefault("connectivity", re.sub(r"\s+", " ", m.group(1)).strip())
+    if m := re.search(r"\b(\d{2,3})\s*Hz\b", clean, re.I):
+        specs.setdefault("refresh_hz", f"{m.group(1)} Hz")
+    if m := re.search(r"\b(\d{3,4}\s*[x×]\s*\d{3,4}|4K|UHD|QHD|FHD|1080p|1440p)\b", clean, re.I):
+        specs.setdefault("resolution", re.sub(r"\s+", " ", m.group(1)).upper())
+    if m := re.search(r"\b(\d\s*YEARS?\s*WARRANTY)\b", clean, re.I):
+        specs.setdefault("warranty", m.group(1).title())
+    if category_slug == "engineering-textbooks":
+        if m := re.search(r"\b(97[89][-\s]?\d{10}|\d{9}[\dXx])\b", clean):
+            specs.setdefault("isbn", m.group(1).replace(" ", "").replace("-", ""))
+        if m := re.search(r"\b(\d{1,2}(?:st|nd|rd|th)\s+Edition)\b", clean, re.I):
+            specs.setdefault("edition", m.group(1).title())
+        if m := re.search(r"\b(\d{2,4})\s*pages?\b", clean, re.I):
+            specs.setdefault("pages", f"{m.group(1)} pages")
+        if m := re.search(r"\b(Paperback|Hardcover|Kindle Edition)\b", clean, re.I):
+            specs.setdefault("binding", m.group(1).title())
+    return specs
+
+
+async def _persist_trusted_offer(
+    db: AsyncSession,
+    *,
+    variant: ProductVariant,
+    pc: ProviderConfig,
+    cand: DiscoveredCandidatePayload,
+    now: datetime,
+) -> bool:
+    if cand.offer is None or cand.offer.selling_price is None or not cand.offer.currency:
+        return False
+    if cand.offer.currency.upper() != "INR":
+        return False
+    merchant = resolve_trusted_indian_merchant(seller_name=cand.seller_name, url=cand.offer.seller_url)
+    if merchant is None:
+        return False
+
+    seller_name = merchant["seller_name"]
+    seller_domain = merchant["seller_domain"]
+    seller = (
+        await db.execute(
+            select(Seller).where(
+                func.lower(Seller.name) == seller_name.lower(),
+                func.coalesce(func.lower(Seller.domain), "") == seller_domain.lower(),
+            )
+        )
+    ).scalar_one_or_none()
+    if seller is None:
+        seller = Seller(
+            id=new_uuid7(),
+            name=seller_name,
+            seller_type=merchant["seller_type"],
+            domain=seller_domain,
+        )
+        db.add(seller)
+        await db.flush()
+
+    prov = SourceProvenance(
+        id=new_uuid7(),
+        source_type=(
+            "manufacturer_public"
+            if merchant["source_trust_tier"] == "official_brand_store"
+            else "official_api"
+        ),
+        provider_name=cand.source_key,
+        external_ref=cand.model_number or cand.sku,
+        source_url=cand.offer.seller_url,
+        fetched_at=now,
+        normalization_version="bulk-enrich-v1",
+        confidence=cand.extraction_confidence,
+        http_status=200,
+    )
+    db.add(prov)
+    await db.flush()
+
+    url_h = _url_hash(cand.offer.seller_url)
+    ext_id = f"enrich:{cand.source_key}:{variant.sku_fingerprint[:24]}:{url_h[:10]}"
+    mapping = (
+        await db.execute(
+            select(SellerProductMapping).where(
+                SellerProductMapping.provider_config_id == pc.id,
+                SellerProductMapping.seller_id == seller.id,
+                SellerProductMapping.external_item_id == ext_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if mapping is None:
+        mapping = SellerProductMapping(
+            id=new_uuid7(),
+            provider_config_id=pc.id,
+            seller_id=seller.id,
+            external_item_id=ext_id,
+            external_url=cand.offer.seller_url,
+            external_url_hash=url_h,
+            canonical_variant_id=variant.id,
+            match_status="exact_match",
+            match_confidence=Decimal("0.920") if cand.model_number else Decimal("0.850"),
+            match_signals={"origin": cand.source_key, "trust_tier": merchant["source_trust_tier"]},
+            raw_title=cand.title[:480],
+            raw_identifiers={"model_number": cand.model_number},
+            raw_payload_hash=hashlib.sha256(
+                f"{cand.offer.seller_url}|{cand.offer.selling_price}".encode()
+            ).hexdigest(),
+            last_seen_at=now,
+        )
+        db.add(mapping)
+        await db.flush()
+    else:
+        mapping.canonical_variant_id = variant.id
+        mapping.match_status = "exact_match"
+        mapping.last_seen_at = now
+        await db.flush()
+
+    inp = NormalizedOfferInput(
+        seller_id=seller.id,
+        provenance_id=prov.id,
+        source_type="official_api",
+        seller_url=cand.offer.seller_url,
+        current_price=cand.offer.selling_price,
+        currency="INR",
+        mrp=getattr(cand.offer, "mrp", None),
+        shipping_charge=None,
+        tax_status="unknown",
+        availability=(cand.offer.availability or "in_stock"),  # type: ignore[arg-type]
+        item_condition="new",
+        mapping_id=mapping.id,
+        observed_at=now,
+        delivery_note=f"Live verified via {cand.source_key} ({merchant['source_trust_tier']})",
+        provider_offer_ref=ext_id,
+        provider_config_id=pc.id,
+    )
+    res = await normalize_and_upsert_offer(db, inp, now=now)
+    if isinstance(res.offer, Offer):
+        res.offer.price_state = "live"
+        res.offer.freshness_tier = "live_lt_15m"
+        res.offer.normalization_version = "bulk-enrich-v1"
+        await db.flush()
+    return bool(res.created or res.history_recorded or res.offer is not None)
+
+
+@dataclass
+class EnrichmentStats:
+    products_scanned: int = 0
+    variants_total: int = 0
+    variants_priced_before: int = 0
+    variants_priced_after: int = 0
+    offers_written: int = 0
+    specs_added: int = 0
+    api_calls: dict[str, int] = field(default_factory=lambda: {"serper": 0, "serpapi": 0, "exa": 0, "tavily": 0})
+    offers_by_tier: dict[str, int] = field(default_factory=dict)
+    offers_by_seller: dict[str, int] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+async def _call_serper_shopping(
+    query: str,
+    *,
+    category_slug: str,
+    fallback_brand: str | None,
+    min_price_inr: Decimal,
+    api_key: str,
+) -> list[DiscoveredCandidatePayload]:
+    client = SafeHttpClient(
+        provider_key="serper_shopping_in",
+        allowed_hosts=("google.serper.dev",),
+        read_timeout=10.0,
+        max_bytes=1_048_576,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "POST",
+        "https://google.serper.dev/shopping",
+        json_body={"q": query, "gl": "in", "hl": "en", "num": 15},
+        headers={"X-API-KEY": api_key, "User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    return _parse_india_shopping_items(
+        payload.get("shopping") or [],
+        source_key="serper_shopping_in",
+        fallback_brand=fallback_brand,
+        require_laptop=(category_slug == "laptops-workstations"),
+        min_price_inr=min_price_inr,
+        category_slug=category_slug,
+    )
+
+
+async def _call_serpapi_shopping(
+    query: str,
+    *,
+    category_slug: str,
+    fallback_brand: str | None,
+    min_price_inr: Decimal,
+    api_key: str,
+) -> list[DiscoveredCandidatePayload]:
+    client = SafeHttpClient(
+        provider_key="serpapi_shopping_in",
+        allowed_hosts=("serpapi.com",),
+        read_timeout=12.0,
+        max_bytes=1_572_864,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "GET",
+        "https://serpapi.com/search.json",
+        params={
+            "engine": "google_shopping",
+            "q": query,
+            "gl": "in",
+            "hl": "en",
+            "google_domain": "google.co.in",
+            "num": "15",
+            "api_key": api_key,
+        },
+        headers={"User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    return _parse_india_shopping_items(
+        payload.get("shopping_results") or [],
+        source_key="serpapi_shopping_in",
+        fallback_brand=fallback_brand,
+        require_laptop=(category_slug == "laptops-workstations"),
+        min_price_inr=min_price_inr,
+        category_slug=category_slug,
+    )
+
+
+async def _call_exa_search(
+    query: str,
+    *,
+    category_slug: str,
+    fallback_brand: str | None,
+    min_price_inr: Decimal,
+    api_key: str,
+) -> list[DiscoveredCandidatePayload]:
+    client = SafeHttpClient(
+        provider_key="exa_search_api",
+        allowed_hosts=("api.exa.ai",),
+        read_timeout=12.0,
+        max_bytes=1_572_864,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "POST",
+        "https://api.exa.ai/search",
+        json_body={
+            "query": f"{query} specifications price India",
+            "numResults": 5,
+            "includeDomains": list(TAVILY_TRUSTED_INDIA_DOMAINS),
+            "excludeDomains": _EXCLUDED_DOMAINS,
+            "contents": {"text": {"maxCharacters": 2000}},
+        },
+        headers={"x-api-key": api_key, "User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    cands = ExaOfficialSearchAdapter.parse_exa_results(
+        payload,
+        fallback_brand=fallback_brand,
+        require_laptop=(category_slug == "laptops-workstations"),
+        min_price_inr=min_price_inr,
+        category_slug=category_slug,
+    )
+    # Enrich non-laptop general specs from returned text excerpt
+    if category_slug != "laptops-workstations":
+        enriched: list[DiscoveredCandidatePayload] = []
+        raw_rows = {str(r.get("url") or ""): str(r.get("text") or "") for r in (payload.get("results") or []) if isinstance(r, dict)}
+        for c in cands:
+            extra = _extract_general_specs(f"{c.title} {raw_rows.get(c.source_url, '')}", category_slug)
+            if extra:
+                merged_specs = {**extra, **c.specifications}
+                c = DiscoveredCandidatePayload(
+                    **{**c.__dict__, "specifications": merged_specs}  # type: ignore[arg-type]
+                )
+            enriched.append(c)
+        return enriched
+    return cands
+
+
+async def _call_tavily_search(
+    query: str,
+    *,
+    category_slug: str,
+    fallback_brand: str | None,
+    min_price_inr: Decimal,
+    api_key: str,
+) -> list[DiscoveredCandidatePayload]:
+    client = SafeHttpClient(
+        provider_key="tavily_search_api",
+        allowed_hosts=("api.tavily.com",),
+        read_timeout=10.0,
+        max_bytes=1_048_576,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "POST",
+        "https://api.tavily.com/search",
+        json_body={
+            "api_key": api_key,
+            "query": f"{query} specifications price India INR",
+            "search_depth": "basic",
+            "max_results": 5,
+            "include_answer": False,
+            "include_raw_content": False,
+            "include_domains": list(TAVILY_TRUSTED_INDIA_DOMAINS),
+            "exclude_domains": _EXCLUDED_DOMAINS,
+        },
+        headers={"User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    if category_slug == "laptops-workstations":
+        return TavilyOfficialSearchAdapter.parse_tavily_results(payload, fallback_brand=fallback_brand)
+    # Non-laptop Tavily parser restricted to trusted merchants
+    out: list[DiscoveredCandidatePayload] = []
+    for row in payload.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        if not url.startswith("https://"):
+            continue
+        merchant = resolve_trusted_indian_merchant(url=url)
+        if merchant is None:
+            continue
+        title = _strip_html(str(row.get("title") or ""))[:280]
+        content = _strip_html(str(row.get("content") or ""))
+        if not title:
+            continue
+        combined = f"{title} {content}"
+        specs = _extract_general_specs(combined, category_slug)
+        price = _extract_inr_price_from_text(combined, min_price=min_price_inr)
+        if not specs and price is None:
+            continue
+        from app.modules.discovery.open_world.extractors import ExtractedOffer
+
+        offer = (
+            ExtractedOffer(
+                seller_url=url,
+                selling_price=price,
+                currency="INR",
+                availability="in_stock",
+                is_family_level_price=False,
+            )
+            if price is not None
+            else None
+        )
+        out.append(
+            DiscoveredCandidatePayload(
+                source_key="tavily_search_api",
+                source_url=url,
+                title=title,
+                brand=fallback_brand,
+                category_slug=category_slug,
+                region_code="IN",
+                specifications=specs,
+                evidence_type=merchant["evidence_type"],
+                extractor_used="json_api",
+                source_type="manufacturer_public" if merchant["source_trust_tier"] == "official_brand_store" else "official_api",
+                extraction_confidence=Decimal("0.840"),
+                offer=offer,
+                seller_name=merchant["seller_name"] if offer else None,
+                seller_domain=merchant["seller_domain"] if offer else None,
+            )
+        )
+    return out
+
+
+async def enrich_catalogue_prices_and_specs(
+    db: AsyncSession,
+    *,
+    categories: list[str] | None = None,
+    max_products: int | None = None,
+    serpapi_fallback_cap: int = 40,
+    include_specs: bool = True,
+    include_prices: bool = True,
+    concurrency: int = 4,
+) -> dict[str, Any]:
+    """Enrich active products across PostgreSQL with trusted official/retail INR prices and specs."""
+    serper_key = settings.serper_api_key.strip()
+    serpapi_key = settings.serpapi_api_key.strip()
+    exa_key = settings.exa_api_key.strip()
+    tavily_key = settings.tavily_api_key.strip()
+
+    pc = (await db.execute(select(ProviderConfig).limit(1))).scalar_one_or_none()
+    if pc is None:
+        raise RuntimeError("No ProviderConfig row exists to anchor SellerProductMapping.")
+
+    stmt = (
+        select(Product, ProductCategory.slug, Brand.name)
+        .join(ProductCategory, ProductCategory.id == Product.category_id)
+        .outerjoin(Brand, Brand.id == Product.brand_id)
+        .where(Product.is_active.is_(True), Product.deleted_at.is_(None))
+        .order_by(ProductCategory.slug.asc(), Product.created_at.desc())
+    )
+    if categories:
+        stmt = stmt.where(ProductCategory.slug.in_(categories))
+    prod_rows = (await db.execute(stmt)).all()
+    if max_products:
+        prod_rows = prod_rows[:max_products]
+
+    prod_ids = [p.id for p, _, _ in prod_rows]
+    variants = (
+        await db.execute(select(ProductVariant).where(ProductVariant.product_id.in_(prod_ids)))
+    ).scalars().all() if prod_ids else []
+    vars_by_prod: dict[uuid.UUID, list[ProductVariant]] = {}
+    for v in variants:
+        vars_by_prod.setdefault(v.product_id, []).append(v)
+
+    var_ids = [v.id for v in variants]
+    existing_offers = (
+        await db.execute(
+            select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+            .join(Seller, Seller.id == Offer.seller_id)
+            .where(Offer.variant_id.in_(var_ids), Offer.is_active.is_(True), Offer.anomaly_flagged.is_(False))
+        )
+    ).all() if var_ids else []
+    trusted_priced_vids: set[uuid.UUID] = set()
+    for off, sname, stype, sdom in existing_offers:
+        if is_international_reference_offer(off, sname):
+            continue
+        t = classify_source_trust(
+            url=off.seller_url, seller_name=sname, seller_type=stype, seller_domain=sdom, price_state=off.price_state
+        )
+        if t["source_trust_tier"] in {"official_brand_store", "trusted_indian_retailer", "community_verified"}:
+            trusted_priced_vids.add(off.variant_id)
+
+    spec_rows = (
+        await db.execute(select(ProductSpecification).where(ProductSpecification.variant_id.in_(var_ids)))
+    ).scalars().all() if var_ids else []
+    specs_by_var: dict[uuid.UUID, dict[str, str]] = {}
+    for sp in spec_rows:
+        specs_by_var.setdefault(sp.variant_id, {})[sp.attr_key.lower()] = (
+            sp.value_text or (f"{sp.value_numeric} {sp.unit or ''}".strip())
+        )
+
+    stats = EnrichmentStats(
+        variants_total=len(variants),
+        variants_priced_before=len(trusted_priced_vids),
+    )
+    sem = asyncio.Semaphore(max(1, concurrency))
+    serpapi_used = 0
+    serpapi_lock = asyncio.Lock()
+
+    # Phase A: Fetch external API results concurrently (read-only HTTP, no DB writes in tasks!)
+    async def _fetch_for_product(
+        prod: Product, cat_slug: str, brand_name: str | None
+    ) -> tuple[Product, str, str | None, list[DiscoveredCandidatePayload], list[DiscoveredCandidatePayload]]:
+        nonlocal serpapi_used
+        p_vars = vars_by_prod.get(prod.id) or []
+        if not p_vars:
+            return prod, cat_slug, brand_name, [], []
+        needs_price = include_prices and any(v.id not in trusted_priced_vids for v in p_vars)
+        needs_specs = include_specs and any(
+            len(specs_by_var.get(v.id, {})) < (10 if cat_slug == "laptops-workstations" else 4)
+            or any(k not in specs_by_var.get(v.id, {}) for k in (CRITICAL_SPEC_KEYS if cat_slug == "laptops-workstations" else ()))
+            for v in p_vars
+        )
+        if not needs_price and not needs_specs:
+            return prod, cat_slug, brand_name, [], []
+
+        query = _build_price_query(brand_name, prod.title, prod.family_name, cat_slug)
+        min_p = _CATEGORY_MIN_PRICE_INR.get(cat_slug, Decimal("100"))
+        price_cands: list[DiscoveredCandidatePayload] = []
+        spec_cands: list[DiscoveredCandidatePayload] = []
+
+        async with sem:
+            if needs_price and serper_key:
+                try:
+                    stats.api_calls["serper"] += 1
+                    raw_s = await _call_serper_shopping(
+                        query,
+                        category_slug=cat_slug,
+                        fallback_brand=brand_name,
+                        min_price_inr=min_p,
+                        api_key=serper_key,
+                    )
+                    price_cands.extend(
+                        c for c in raw_s
+                        if _candidate_matches_product(
+                            product_title=prod.title,
+                            family_name=prod.family_name,
+                            brand_name=brand_name,
+                            cand_title=c.title,
+                            category_slug=cat_slug,
+                        )
+                    )
+                except SafeHttpError as exc:
+                    stats.errors.append(f"serper:{prod.title[:30]}:{exc.code}")
+                except Exception as exc:
+                    stats.errors.append(f"serper:{prod.title[:30]}:{type(exc).__name__}")
+
+            if (
+                needs_price
+                and not price_cands
+                and serpapi_key
+                and cat_slug in {"laptops-workstations", "monitors-displays", "mini-pcs-desktops"}
+            ):
+                use_serpapi = False
+                async with serpapi_lock:
+                    if serpapi_used < serpapi_fallback_cap:
+                        serpapi_used += 1
+                        use_serpapi = True
+                if use_serpapi:
+                    try:
+                        stats.api_calls["serpapi"] += 1
+                        raw_sp = await _call_serpapi_shopping(
+                            query,
+                            category_slug=cat_slug,
+                            fallback_brand=brand_name,
+                            min_price_inr=min_p,
+                            api_key=serpapi_key,
+                        )
+                        price_cands.extend(
+                            c for c in raw_sp
+                            if _candidate_matches_product(
+                                product_title=prod.title,
+                                family_name=prod.family_name,
+                                brand_name=brand_name,
+                                cand_title=c.title,
+                                category_slug=cat_slug,
+                            )
+                        )
+                    except SafeHttpError as exc:
+                        stats.errors.append(f"serpapi:{prod.title[:30]}:{exc.code}")
+                    except Exception as exc:
+                        stats.errors.append(f"serpapi:{prod.title[:30]}:{type(exc).__name__}")
+
+            if (needs_specs or (needs_price and not price_cands)) and exa_key:
+                try:
+                    stats.api_calls["exa"] += 1
+                    raw_ex = await _call_exa_search(
+                        query,
+                        category_slug=cat_slug,
+                        fallback_brand=brand_name,
+                        min_price_inr=min_p,
+                        api_key=exa_key,
+                    )
+                    spec_cands.extend(
+                        c for c in raw_ex
+                        if _candidate_matches_product(
+                            product_title=prod.title,
+                            family_name=prod.family_name,
+                            brand_name=brand_name,
+                            cand_title=c.title,
+                            category_slug=cat_slug,
+                        )
+                    )
+                except SafeHttpError as exc:
+                    stats.errors.append(f"exa:{prod.title[:30]}:{exc.code}")
+                except Exception as exc:
+                    stats.errors.append(f"exa:{prod.title[:30]}:{type(exc).__name__}")
+
+            if (
+                (needs_specs and sum(len(c.specifications) for c in spec_cands) < 2)
+                or (needs_price and not price_cands and not any(c.offer for c in spec_cands))
+            ) and tavily_key:
+                try:
+                    stats.api_calls["tavily"] += 1
+                    raw_tv = await _call_tavily_search(
+                        query,
+                        category_slug=cat_slug,
+                        fallback_brand=brand_name,
+                        min_price_inr=min_p,
+                        api_key=tavily_key,
+                    )
+                    spec_cands.extend(
+                        c for c in raw_tv
+                        if _candidate_matches_product(
+                            product_title=prod.title,
+                            family_name=prod.family_name,
+                            brand_name=brand_name,
+                            cand_title=c.title,
+                            category_slug=cat_slug,
+                        )
+                    )
+                except SafeHttpError as exc:
+                    stats.errors.append(f"tavily:{prod.title[:30]}:{exc.code}")
+                except Exception as exc:
+                    stats.errors.append(f"tavily:{prod.title[:30]}:{type(exc).__name__}")
+
+        return prod, cat_slug, brand_name, price_cands, spec_cands
+
+    fetched_batches = await asyncio.gather(
+        *(_fetch_for_product(p, cs, bn) for p, cs, bn in prod_rows),
+        return_exceptions=False,
+    )
+
+    # Phase B: Persist sequentially into AsyncSession (strictly config-safe!)
+    now = datetime.now(UTC)
+    for idx, (prod, cat_slug, _brand_name, price_cands, spec_cands) in enumerate(fetched_batches, 1):
+        stats.products_scanned += 1
+        p_vars = vars_by_prod.get(prod.id) or []
+        if not p_vars:
+            continue
+
+        # Attach trusted INR offers to compatible variants
+        all_offer_cands = [c for c in (*price_cands, *spec_cands) if c.offer is not None]
+        for cand in all_offer_cands:
+            best_var: ProductVariant | None = None
+            best_score = 0
+            for v in p_vars:
+                ok, sc = _is_variant_config_compatible(
+                    variant=v,
+                    existing_specs=specs_by_var.get(v.id, {}),
+                    cand=cand,
+                    category_slug=cat_slug,
+                )
+                if not ok:
+                    continue
+                # Prefer unpriced variants on ties so coverage spreads cleanly across configs
+                tie_boost = 2 if v.id not in trusted_priced_vids else 0
+                if sc + tie_boost > best_score:
+                    best_score = sc + tie_boost
+                    best_var = v
+            if best_var is None:
+                continue
+            try:
+                async with db.begin_nested():
+                    wrote = await _persist_trusted_offer(db, variant=best_var, pc=pc, cand=cand, now=now)
+                if wrote:
+                    stats.offers_written += 1
+                    trusted_priced_vids.add(best_var.id)
+                    m_info = resolve_trusted_indian_merchant(
+                        seller_name=cand.seller_name,
+                        url=cand.offer.seller_url if cand.offer else cand.source_url,
+                    )
+                    if m_info:
+                        tier = m_info["source_trust_tier"]
+                        sn = m_info["seller_name"]
+                        stats.offers_by_tier[tier] = stats.offers_by_tier.get(tier, 0) + 1
+                        stats.offers_by_seller[sn] = stats.offers_by_seller.get(sn, 0) + 1
+            except Exception as exc:
+                stats.errors.append(f"persist_offer:{prod.id}:{type(exc).__name__}")
+
+        # Attach verified specifications config-safely (never overwrite existing!)
+        for cand in (*spec_cands, *price_cands):
+            if not cand.specifications:
+                continue
+            prov_obj: SourceProvenance | None = None
+            for v in p_vars:
+                ok, sc = _is_variant_config_compatible(
+                    variant=v,
+                    existing_specs=specs_by_var.get(v.id, {}),
+                    cand=cand,
+                    category_slug=cat_slug,
+                )
+                v_specs = specs_by_var.setdefault(v.id, {})
+                is_exact = ok and sc >= 10
+                for raw_k, raw_v in cand.specifications.items():
+                    k = str(raw_k).lower().strip()[:64]
+                    val = sanitize_text(str(raw_v), max_len=240)
+                    if not k or not val or k in v_specs:
+                        continue
+                    if not is_exact and k not in FAMILY_SAFE_ATTRS:
+                        continue
+                    if prov_obj is None:
+                        prov_obj = SourceProvenance(
+                            id=new_uuid7(),
+                            source_type=(
+                                "manufacturer_public"
+                                if cand.evidence_type == "manufacturer_official"
+                                else "official_api"
+                            ),
+                            provider_name=cand.source_key,
+                            external_ref=cand.model_number or cand.sku,
+                            source_url=cand.source_url,
+                            fetched_at=now,
+                            normalization_version="bulk-enrich-v1",
+                            confidence=Decimal("0.900") if is_exact else Decimal("0.720"),
+                            http_status=200,
+                        )
+                        db.add(prov_obj)
+                        await db.flush()
+                    num_val, unit_val = _parse_numeric_unit(val)
+                    stmt_ins = (
+                        pg_insert(ProductSpecification)
+                        .values(
+                            id=new_uuid7(),
+                            variant_id=v.id,
+                            attr_key=k,
+                            value_numeric=num_val,
+                            unit=unit_val,
+                            value_text=None if num_val is not None and unit_val else val,
+                            is_verified=bool(is_exact),
+                            has_spec_conflict=False,
+                            provenance_id=prov_obj.id,
+                        )
+                        .on_conflict_do_nothing(constraint="uq_product_specs_variant_key")
+                    )
+                    ins_res = await db.execute(stmt_ins)
+                    v_specs[k] = val
+                    if (ins_res.rowcount or 0) > 0:
+                        stats.specs_added += 1
+
+        if idx % 20 == 0 or idx == len(fetched_batches):
+            await db.commit()
+            print(
+                f"[enrich] {idx}/{len(fetched_batches)} products | "
+                f"priced={len(trusted_priced_vids)}/{stats.variants_total} | "
+                f"offers={stats.offers_written} | specs+={stats.specs_added} | "
+                f"calls={stats.api_calls}",
+                flush=True,
+            )
+
+    stats.variants_priced_after = len(trusted_priced_vids)
+    return {
+        "products_scanned": stats.products_scanned,
+        "variants_total": stats.variants_total,
+        "variants_priced_before": stats.variants_priced_before,
+        "variants_priced_after": stats.variants_priced_after,
+        "offers_written": stats.offers_written,
+        "specs_added": stats.specs_added,
+        "api_calls": stats.api_calls,
+        "offers_by_tier": stats.offers_by_tier,
+        "offers_by_seller": stats.offers_by_seller,
+        "errors_count": len(stats.errors),
+        "sample_errors": stats.errors[:10],
+    }
+
+
+async def _cli_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Bulk enrich catalogue with trusted prices & specs")
+    parser.add_argument("--categories", type=str, default="", help="Comma-separated category slugs")
+    parser.add_argument("--max-products", type=int, default=0)
+    parser.add_argument("--serpapi-cap", type=int, default=40)
+    parser.add_argument("--concurrency", type=int, default=4)
+    args = parser.parse_args(argv)
+    cats = [c.strip() for c in args.categories.split(",") if c.strip()] or None
+    async with async_session_factory() as db:
+        summary = await enrich_catalogue_prices_and_specs(
+            db,
+            categories=cats,
+            max_products=args.max_products or None,
+            serpapi_fallback_cap=args.serpapi_cap,
+            concurrency=args.concurrency,
+        )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(_cli_main(sys.argv[1:])))

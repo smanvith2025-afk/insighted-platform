@@ -200,6 +200,34 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         ),
     ),
     SourceProfileSpec(
+        source_key="exa_search_api",
+        display_name="Exa Search API (Official Brands & Trusted Indian Retailers)",
+        domain="api.exa.ai",
+        allowed_hosts=("api.exa.ai",),
+        source_category="search_index",
+        discovery_method="search_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=True,
+        supports_offers=True,
+        supports_prices=True,
+        rpm_limit=30,
+        daily_limit=500,
+        freshness_ttl_minutes=15,
+        activation_status="enabled",
+        attribution_requirement="Link directly to original official brand or trusted Indian retailer page.",
+        notes=(
+            "Requires EXA_API_KEY in .env. Restricts includeDomains strictly to official "
+            "brand India sites and trusted Indian retailers (Amazon.in, Flipkart, Croma, "
+            "Reliance Digital, Vijay Sales); excludes Notebookcheck, Vishal Peripherals, "
+            "PrimeABGB, MD Computers, and Vedant Computers."
+        ),
+    ),
+    SourceProfileSpec(
         source_key="hn_owner_reviews",
         display_name="Hacker News Algolia API (Engineer Discussions)",
         domain="hn.algolia.com",
@@ -881,6 +909,7 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
                 "tavily_search_api",
                 "serpapi_shopping_in",
                 "serper_shopping_in",
+                "exa_search_api",
             }
             if spec.source_key in _sync_keys and (
                 row.activation_status != spec.activation_status

@@ -285,6 +285,7 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
             assert by_key["tavily_search_api"]["activation_status"] == "enabled"
             assert by_key["serpapi_shopping_in"]["activation_status"] == "enabled"
             assert by_key["serper_shopping_in"]["activation_status"] == "enabled"
+            assert by_key["exa_search_api"]["activation_status"] == "enabled"
             assert by_key["open_icecat"]["activation_status"] == "enabled"
 
             job_r = await client.get(f"/api/v1/discovery/jobs/{created_jobs[0]}")

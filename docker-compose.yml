@@ -57,6 +57,7 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+      - ./backend/.env
     volumes:
       - ephemeral_uploads:/var/insighted/ephemeral_uploads
     ports:
@@ -84,6 +85,7 @@ services:
     command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2", "-Q", "celery,pricing_sync,open_world_discovery"]
     env_file:
       - .env
+      - ./backend/.env
     volumes:
       - ephemeral_uploads:/var/insighted/ephemeral_uploads
     depends_on:
@@ -109,6 +111,7 @@ services:
     command: ["celery", "-A", "app.core.celery_app:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
     env_file:
       - .env
+      - ./backend/.env
     depends_on:
       redis:
         condition: service_healthy

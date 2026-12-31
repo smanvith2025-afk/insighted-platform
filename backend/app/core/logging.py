@@ -50,6 +50,7 @@ REDACTED_KEYS = frozenset(
         "serpapi_api_key",
         "tavily_api_key",
         "serper_api_key",
+        "exa_api_key",
         "keepa_api_key",
     }
 )

@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
     serpapi_api_key: str = ""
     serper_api_key: str = ""
+    exa_api_key: str = ""
     searxng_base_url: str = ""
     discovery_bot_user_agent: str = "InsightEdBot/0.1 (+https://insighted.local/bot)"
 

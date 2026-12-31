@@ -85,10 +85,14 @@ _MODEL_CODE_RE = re.compile(
     re.IGNORECASE,
 )
 _YEAR_RE = re.compile(r"\b(202[0-9])\b")
-_RAM_SPEC_RE = re.compile(r"\b(8|12|16|24|32|36|48|64|96|128)\s*GB\s*(LPDDR5X?|DDR5|DDR4)?\b", re.I)
+_RAM_SPEC_RE = re.compile(
+    r"\b(8|12|16|24|32|36|48|64|96|128)\s*GB\s*(LPDDR5X?|DDR5|DDR4)?(?=\s|/|,|$|\)|\b)",
+    re.I,
+)
 _SSD_SPEC_RE = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*TB\s*(?:M\.2|NVMe|PCIe|SSD)?\b|"
-    r"\b(256|512|1000|1024|2048)\s*GB\s*(?:M\.2|NVMe|PCIe|SSD)\b",
+    r"\b(256|512|1000|1024|2048)\s*GB\s*(?:M\.2|NVMe|PCIe|SSD)\b|"
+    r"\b(?:8|12|16|24|32|36|48|64)\s*GB\s*/\s*(256|512|1024|2048)\s*GB\b",
     re.I,
 )
 _GPU_SPEC_RE = re.compile(
@@ -97,14 +101,16 @@ _GPU_SPEC_RE = re.compile(
     r"RTX\s*\d{4}(?:\s*Ti|\s*Super)?|"
     r"Radeon\s*RX\s*\d{4}[SMX]?|"
     r"Intel\s*Arc(?:\s*\w+)?|"
-    r"Apple\s*M\d(?:\s*Pro|\s*Max)?)",
+    r"Apple\s*M[1-9](?:\s*Pro|\s*Max|\s*Ultra)?)",
     re.I,
 )
 _CPU_SPEC_RE = re.compile(
-    r"(Intel[®™]?\s*Core[®™]?\s*(?:Ultra\s*[579]|i[3579])[-\s]*(?:Processor\s*)?\d{3,5}[A-Z]{0,2}|"
+    r"(Intel[®™]?\s*Core[®™]?\s*(?:Ultra\s*[579]|i[3579])[-\s]*(?:Processor\s*)?(?:\d{3,5}[A-Z]{0,2}|\d{1,2}(?:th|nd|rd|st)\s*Gen)|"
     r"AMD\s*Ryzen[®™]?\s*(?:AI\s*)?[3579]\s*(?:PRO\s*)?(?:HX\s*)?(?:\d{3,4}[A-Z]{0,2}|Max\+?\s*\d{3})|"
-    r"Ryzen\s*(?:AI\s*)?[3579]\s*\d{3,4}[A-Z]{0,2}|"
-    r"Apple\s*M[1-4](?:\s*(?:Pro|Max|Ultra))?)",
+    r"Ryzen\s*(?:AI\s*)?[3579]\s*(?:PRO\s*)?(?:HX\s*)?\d{3,4}[A-Z]{0,2}|"
+    r"Snapdragon\s*X\s*(?:Elite|Plus)(?:\s*[A-Z0-9-]+)?|"
+    r"Intel[®™]?\s*(?:Celeron|Pentium)\s*[A-Z]?\d{4}[A-Z]?|"
+    r"Apple\s*M[1-9](?:\s*(?:Pro|Max|Ultra))?)",
     re.I,
 )
 _DISPLAY_INCH_RE = re.compile(
@@ -312,6 +318,8 @@ def _extract_specs_from_text(text: str) -> dict[str, str]:
             specs["storage_gb"] = f"{m.group(1)} TB"
         elif m.group(2):
             specs["storage_gb"] = f"{m.group(2)} GB"
+        elif m.group(3):
+            specs["storage_gb"] = f"{m.group(3)} GB"
     if m := _DISPLAY_INCH_RE.search(clean):
         inch = m.group(1) or m.group(2)
         if inch:
@@ -338,7 +346,33 @@ def _extract_specs_from_text(text: str) -> dict[str, str]:
             specs["brightness_nits"] = f"{int(nits_clean)} nits"
     if m := _OS_SPEC_RE.search(clean):
         specs["os"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if m := re.search(r"\b(100%\s*(?:sRGB|DCI-P3|Adobe\s*RGB)|99%\s*DCI-P3|72%\s*NTSC)\b", clean, re.I):
+        specs["color_gamut"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if m := re.search(r"\b(Thunderbolt\s*[45]|USB4)\b", clean, re.I):
+        specs["thunderbolt_usb4"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if m := re.search(r"\b(HDMI\s*2\.[01])\b", clean, re.I):
+        specs["hdmi"] = re.sub(r"\s+", " ", m.group(1)).upper().strip()
+    if m := re.search(r"\b(Wi[-\s]?Fi\s*(?:7|6E|6))\b", clean, re.I):
+        specs["wireless"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if m := re.search(r"\b(Bluetooth\s*5\.[0-4])\b", clean, re.I):
+        specs["bluetooth"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if m := re.search(r"\b(12MP\s*Center\s*Stage|1080p\s*FHD(?:\s*IR)?|5MP(?:\s*IR)?|IR\s*webcam)\b", clean, re.I):
+        specs["webcam"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    if m := re.search(r"\b(\d\s*YEARS?\s*WARRANTY)\b", clean, re.I):
+        specs["warranty"] = re.sub(r"\s+", " ", m.group(1)).title().strip()
     return specs
+
+
+_TERM_FILLER_WORDS: frozenset[str] = frozenset(
+    {
+        "laptop", "laptops", "notebook", "notebooks", "under", "below", "above", "over",
+        "lakh", "lakhs", "lac", "lacs", "budget", "good", "best", "great", "nice",
+        "india", "indian", "price", "prices", "inr", "rs", "with", "and", "or", "for",
+        "the", "in", "student", "students", "display", "screen", "battery", "life",
+        "long", "lightweight", "light", "weight", "portable", "thin", "slim", "buy",
+        "show", "me", "find", "give", "need", "want", "gaming", "programming", "coding",
+    }
+)
 
 
 def _select_search_terms(intent: DiscoveryIntent, *, max_terms: int = 5) -> list[str]:
@@ -349,6 +383,21 @@ def _select_search_terms(intent: DiscoveryIntent, *, max_terms: int = 5) -> list
         prefix = f"{intent.brand} " if intent.brand else ""
         return [f"{prefix}{intent.model_number or intent.sku}".strip()]
     if intent.brand:
+        specific_tokens = [
+            tok.strip(".,!?()[]{}")
+            for tok in intent.normalized_query.split()
+            if tok.strip(".,!?()[]{}").lower() not in _TERM_FILLER_WORDS
+            and not tok.strip(".,!?()[]{}").isdigit()
+        ]
+        # Keep brand + any specific model/series tokens (e.g. "Lenovo Yoga Pro 7")
+        raw_kept = [
+            tok.strip(".,!?()[]{}")
+            for tok in intent.normalized_query.split()
+            if tok.strip(".,!?()[]{}").lower() not in _TERM_FILLER_WORDS
+        ]
+        non_brand = [t for t in specific_tokens if t.lower() != intent.brand.lower()]
+        if non_brand:
+            return [" ".join(raw_kept[:5])]
         return [intent.brand]
 
     uses = set(intent.use_cases)
@@ -1160,8 +1209,13 @@ _PRICE_DISCOUNT_PREFIX_RE = re.compile(
 _PRICE_EMI_SUFFIX_RE = re.compile(r"^\s*(?:/\s*mo(?:nth)?|per\s+month|p\.?m\.?|emi)\b", re.I)
 
 
-def _extract_inr_price_from_text(text: str) -> Decimal | None:
-    """Extract a realistic laptop INR selling price, skipping EMI/discount/cashback tokens."""
+def _extract_inr_price_from_text(
+    text: str,
+    *,
+    min_price: Decimal = Decimal("15000"),
+    max_price: Decimal = Decimal("1000000"),
+) -> Decimal | None:
+    """Extract a realistic INR selling price, skipping EMI/discount/cashback tokens."""
     if not text:
         return None
     clean = _strip_html(text)
@@ -1175,7 +1229,7 @@ def _extract_inr_price_from_text(text: str) -> Decimal | None:
             val = Decimal(raw_num).quantize(Decimal("0.01"))
         except InvalidOperation:
             continue
-        if Decimal("15000") <= val <= Decimal("1000000"):
+        if min_price <= val <= max_price:
             return val
     return None
 
@@ -1185,6 +1239,9 @@ def _parse_india_shopping_items(
     *,
     source_key: str,
     fallback_brand: str | None = None,
+    require_laptop: bool = True,
+    min_price_inr: Decimal = Decimal("15000"),
+    category_slug: str = "laptops-workstations",
 ) -> list[DiscoveredCandidatePayload]:
     """Parse Google Shopping India items strictly allowing only Official Brands & Trusted Indian Retailers."""
     cands: list[DiscoveredCandidatePayload] = []
@@ -1193,7 +1250,9 @@ def _parse_india_shopping_items(
         if not isinstance(item, dict):
             continue
         raw_title = _strip_html(str(item.get("title") or ""))
-        if not raw_title or not _is_laptop_title(raw_title):
+        if not raw_title:
+            continue
+        if require_laptop and not _is_laptop_title(raw_title):
             continue
         source_url = str(item.get("link") or item.get("product_link") or "").strip()
         if not source_url.startswith("https://"):
@@ -1214,18 +1273,23 @@ def _parse_india_shopping_items(
         if ext_price is not None:
             try:
                 cand_p = Decimal(str(ext_price)).quantize(Decimal("0.01"))
-                if Decimal("15000") <= cand_p <= Decimal("1000000"):
+                if min_price_inr <= cand_p <= Decimal("1000000"):
                     price_dec = cand_p
             except InvalidOperation:
                 price_dec = None
         if price_dec is None:
-            price_dec = _extract_inr_price_from_text(str(item.get("price") or ""))
+            price_dec = _extract_inr_price_from_text(
+                str(item.get("price") or ""),
+                min_price=min_price_inr,
+            )
         if price_dec is None:
             continue
 
         title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
         brand = _detect_brand(title, fallback_brand)
-        fam_slug, fam_name, gen_year = extract_family_identity(title, brand)
+        fam_slug, fam_name, gen_year = (
+            extract_family_identity(title, brand) if require_laptop else (None, None, None)
+        )
 
         extensions = item.get("extensions") or []
         ext_text = " ".join(str(x) for x in extensions if x) if isinstance(extensions, list) else ""
@@ -1246,7 +1310,7 @@ def _parse_india_shopping_items(
                 source_url=source_url,
                 title=title,
                 brand=brand,
-                category_slug="laptops-workstations",
+                category_slug=category_slug,
                 model_number=model_number,
                 sku=model_number,
                 region_code="IN",
@@ -1278,6 +1342,194 @@ def _parse_india_shopping_items(
             )
         )
     return cands
+
+
+class ExaOfficialSearchAdapter:
+    """Live Exa Search API adapter restricted strictly to Official Brands & Trusted Indian Retailers."""
+
+    source_key = "exa_search_api"
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: DnsResolver | None = None,
+        api_key: str | None = None,
+        max_results: int = 6,
+    ) -> None:
+        self._transport = transport
+        self._resolver = resolver
+        self._api_key = api_key
+        self._max_results = max_results
+
+    def _effective_api_key(self) -> str:
+        return (self._api_key if self._api_key is not None else settings.exa_api_key).strip()
+
+    @staticmethod
+    def parse_exa_results(
+        payload: dict[str, Any],
+        *,
+        fallback_brand: str | None = None,
+        require_laptop: bool = True,
+        min_price_inr: Decimal = Decimal("15000"),
+        category_slug: str = "laptops-workstations",
+    ) -> list[DiscoveredCandidatePayload]:
+        results = payload.get("results") or []
+        cands: list[DiscoveredCandidatePayload] = []
+        seen_urls: set[str] = set()
+        for row in results:
+            if not isinstance(row, dict):
+                continue
+            source_url = str(row.get("url") or "").strip()
+            if not source_url.startswith("https://") or source_url in seen_urls:
+                continue
+            merchant = resolve_trusted_indian_merchant(url=source_url)
+            if merchant is None:
+                continue
+            raw_title = _strip_html(str(row.get("title") or ""))
+            text_body = _strip_html(str(row.get("text") or row.get("snippet") or ""))
+            if not raw_title:
+                continue
+            if require_laptop and not _is_laptop_title(f"{raw_title} {text_body}"):
+                continue
+            title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
+            brand = _detect_brand(title, fallback_brand)
+            fam_slug, fam_name, gen_year = (
+                extract_family_identity(title, brand) if require_laptop else (None, None, None)
+            )
+            combined = f"{title} {text_body}"
+            specs = _extract_specs_from_text(combined)
+            m_code = _MODEL_CODE_RE.search(combined)
+            model_number = m_code.group(1).upper() if m_code else None
+            if require_laptop and len(specs) < 2 and not (model_number and specs):
+                continue
+            price_dec = _extract_inr_price_from_text(combined, min_price=min_price_inr)
+            offer = (
+                ExtractedOffer(
+                    seller_url=source_url,
+                    selling_price=price_dec,
+                    currency="INR",
+                    availability="in_stock",
+                    is_family_level_price=False,
+                    raw_price_text=f"₹{price_dec}",
+                )
+                if price_dec is not None
+                else None
+            )
+            is_official = merchant["source_trust_tier"] == "official_brand_store"
+            seen_urls.add(source_url)
+            cands.append(
+                DiscoveredCandidatePayload(
+                    source_key="exa_search_api",
+                    source_url=source_url,
+                    title=title,
+                    brand=brand,
+                    category_slug=category_slug,
+                    model_number=model_number,
+                    sku=model_number,
+                    region_code="IN",
+                    specifications=specs,
+                    raw_evidence={
+                        "merchant": merchant["seller_name"],
+                        "family_name": fam_name,
+                        "source_trust_tier": merchant["source_trust_tier"],
+                        "text_excerpt": text_body[:600],
+                    },
+                    evidence_type=merchant["evidence_type"],
+                    extractor_used="json_api",
+                    source_type="manufacturer_public" if is_official else "official_api",
+                    extraction_confidence=Decimal("0.890") if is_official else Decimal("0.830"),
+                    offer=offer,
+                    seller_name=merchant["seller_name"] if offer else None,
+                    seller_domain=merchant["seller_domain"] if offer else None,
+                    family_slug=fam_slug,
+                    family_name=fam_name,
+                    generation_year=gen_year,
+                    identity_status="verified" if model_number else "uncertain",
+                )
+            )
+        return cands
+
+    async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
+        _ = source
+        api_key = self._effective_api_key()
+        if not api_key:
+            return SourceDiscoveryBatch(
+                source_key=self.source_key,
+                status="approval_required",
+                failure_classification="approval_required",
+                reason=(
+                    "Set EXA_API_KEY in .env to enable live official brand & "
+                    "Indian retailer search via Exa API."
+                ),
+            )
+        start = time.monotonic()
+        client = SafeHttpClient(
+            provider_key=self.source_key,
+            allowed_hosts=("api.exa.ai",),
+            read_timeout=10.0,
+            max_bytes=1_572_864,
+            max_retries=0,
+            secrets_to_scrub=[api_key],
+            transport=self._transport,
+            resolver=self._resolver,
+        )
+        search_terms = _select_search_terms(intent, max_terms=2)
+        cands: list[DiscoveredCandidatePayload] = []
+        seen_urls: set[str] = set()
+        last_err: str | None = None
+        for term in search_terms:
+            try:
+                resp = await client.request(
+                    "POST",
+                    "https://api.exa.ai/search",
+                    json_body={
+                        "query": f"{term} laptop specifications price India",
+                        "numResults": self._max_results,
+                        "includeDomains": list(TAVILY_TRUSTED_INDIA_DOMAINS),
+                        "excludeDomains": [
+                            "notebookcheck.net",
+                            "www.notebookcheck.net",
+                            "vishalperipherals.com",
+                            "www.vishalperipherals.com",
+                            "primeabgb.com",
+                            "www.primeabgb.com",
+                            "mdcomputers.in",
+                            "vedantcomputers.com",
+                            "www.vedantcomputers.com",
+                        ],
+                        "contents": {"text": {"maxCharacters": 2000}},
+                    },
+                    headers={
+                        "x-api-key": api_key,
+                        "User-Agent": settings.discovery_bot_user_agent,
+                    },
+                    allowed_content_types=("application/json",),
+                    allow_404=True,
+                )
+                if resp.status_code != 200:
+                    last_err = f"Exa API returned HTTP {resp.status_code}."
+                    continue
+                payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+                for c in self.parse_exa_results(payload, fallback_brand=intent.brand):
+                    if c.source_url not in seen_urls:
+                        seen_urls.add(c.source_url)
+                        cands.append(c)
+            except SafeHttpError as exc:
+                last_err = str(exc)
+            except Exception as exc:
+                last_err = type(exc).__name__
+
+        elapsed = int((time.monotonic() - start) * 1000)
+        return SourceDiscoveryBatch(
+            source_key=self.source_key,
+            status="succeeded" if cands else ("source_unavailable" if last_err else "no_product_exists"),
+            candidates=cands,
+            discovered_urls=list(seen_urls),
+            failure_classification="source_unavailable" if (last_err and not cands) else None,
+            reason=None if cands else (last_err or "No matching trusted Exa results found."),
+            latency_ms=elapsed,
+        )
 
 
 class TavilyOfficialSearchAdapter:
