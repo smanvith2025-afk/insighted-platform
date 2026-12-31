@@ -530,7 +530,7 @@ async def _hydrate_variant_cards(
             var_offers,
             exclude_international_references=True,
             exclude_untrusted_sellers=True,
-            require_multi_source=(cat_slug == "laptops-workstations"),
+            require_multi_source=False,
             min_sources=2,
             max_spread_ratio=Decimal("1.35"),
             product_context=product_ctx,

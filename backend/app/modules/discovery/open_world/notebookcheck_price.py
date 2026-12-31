@@ -624,6 +624,11 @@ def select_best_offer_with_provenance(
         best_prov["price_verification_status"] = (
             "multi_source_verified" if has_consensus else "single_source"
         )
+        if has_consensus:
+            best_prov["note"] = (
+                f"Cross-verified across {len(distinct_trusted_sellers)} trusted sources: "
+                + ", ".join(distinct_trusted_sellers)
+            )
 
     secondary_ref: dict[str, Any] | None = None
     if not best_prov["is_international_reference"]:
