@@ -14,7 +14,7 @@ from app.modules.discovery.open_world.integrator import _offer_matches_variant_c
 from app.modules.discovery.open_world.live_adapters import (
     AsusIndiaCatalogAdapter,
     NotebookcheckAdapter,
-    PrimeABGBIndiaAdapter,
+    SerpApiIndiaShoppingAdapter,
     extract_family_identity,
 )
 from app.modules.discovery.open_world.orchestrator import run_discovery_search
@@ -162,29 +162,36 @@ def test_2_3_family_generation_sku_resolution_and_parsers() -> None:
     assert parsed_asus.image_url == "https://dlcdnwebimgs.asus.com/gain/sample.png"
 
 
-def test_4_config_safe_offer_matching_and_primeabgb_filter() -> None:
-    # Reject PSU/RAM kit from PrimeABGB laptop search
-    assert PrimeABGBIndiaAdapter.parse_wc_product(
+def test_4_config_safe_offer_matching_and_trusted_merchant_filter() -> None:
+    # Reject RAM kit and untrusted PrimeABGB listing from Shopping India parser
+    filtered = SerpApiIndiaShoppingAdapter.parse_shopping_results(
         {
-            "name": "G.Skill Ripjaws 8GB DDR4 Laptop RAM Memory",
-            "permalink": "https://www.primeabgb.com/ram",
-            "prices": {"price": "2500", "currency_code": "INR", "currency_minor_unit": 0},
-        },
-        require_laptop=True,
-    ) is None
-
-    # Accept real laptop with exact INR offer
-    real = PrimeABGBIndiaAdapter.parse_wc_product(
-        {
-            "id": 1,
-            "name": "Lenovo LOQ 15 15.6 Inch Intel i7-14700HX 16GB RAM 1TB SSD RTX 5060",
-            "permalink": "https://www.primeabgb.com/online-price-reviews-india/lenovo-loq-15/",
-            "is_in_stock": True,
-            "prices": {"price": "153920", "currency_code": "INR", "currency_minor_unit": 0},
-        },
-        require_laptop=True,
+            "shopping_results": [
+                {
+                    "title": "G.Skill Ripjaws 8GB DDR4 Laptop RAM Memory",
+                    "source": "Croma",
+                    "link": "https://www.croma.com/ram",
+                    "price": "₹2,500",
+                },
+                {
+                    "title": "Lenovo LOQ 15 15.6 Inch Intel i7-14700HX 16GB RAM 1TB SSD RTX 5060",
+                    "source": "PrimeABGB",
+                    "link": "https://www.primeabgb.com/online-price-reviews-india/lenovo-loq-15/",
+                    "price": "₹1,53,920",
+                },
+                {
+                    "title": "Lenovo LOQ 15 15.6 Inch Intel i7-14700HX 16GB RAM 1TB SSD RTX 5060",
+                    "source": "Croma",
+                    "link": "https://www.croma.com/lenovo-loq-15/p/123456",
+                    "price": "₹1,53,920",
+                },
+            ]
+        }
     )
-    assert real is not None and real.offer is not None
+    assert len(filtered) == 1
+    real = filtered[0]
+    assert real.seller_name == "Croma"
+    assert real.offer is not None
     assert real.offer.selling_price == Decimal("153920.00")
     assert real.offer.availability == "in_stock"
 
@@ -196,16 +203,16 @@ def test_4_config_safe_offer_matching_and_primeabgb_filter() -> None:
         differentiators={"gpu": "RTX 5070", "ram_gb": "32"},
     )
     bad_offer = DiscoveredCandidatePayload(
-        source_key="primeabgb_in",
-        source_url="https://www.primeabgb.com/x",
+        source_key="croma_india",
+        source_url="https://www.croma.com/x",
         title="ASUS ROG Zephyrus G14 RTX 4060 32GB",
         specifications={"gpu": "RTX 4060", "ram_gb": "32 GB"},
     )
     assert _offer_matches_variant_config(v_5070, bad_offer) is False
 
     good_offer = DiscoveredCandidatePayload(
-        source_key="primeabgb_in",
-        source_url="https://www.primeabgb.com/y",
+        source_key="croma_india",
+        source_url="https://www.croma.com/y",
         title="ASUS ROG Zephyrus G14 RTX 5070 32GB",
         specifications={"gpu": "RTX 5070", "ram_gb": "32 GB"},
     )
@@ -260,7 +267,7 @@ def test_5_review_dedup_config_match_and_topic_sentiment() -> None:
 @pytest.mark.asyncio
 async def test_6_7_source_independence_and_always_on_external_discovery() -> None:
     class _FailingAdapter:
-        source_key = "notebookcheck_catalog"
+        source_key = "apple_india"
 
         async def discover(self, source: object, intent: object) -> SourceDiscoveryBatch:
             raise RuntimeError("Upstream 503 timeout")
@@ -279,14 +286,14 @@ async def test_6_7_source_independence_and_always_on_external_discovery() -> Non
             trigger_external=True,
             bypass_cache=True,
             adapters_override={
-                "notebookcheck_catalog": _FailingAdapter(),  # type: ignore[dict-item]
+                "apple_india": _FailingAdapter(),  # type: ignore[dict-item]
                 "asus_india_catalog": _EmptyAdapter(),  # type: ignore[dict-item]
             },
         )
         assert res_a["catalogue_status"] == "succeeded"
         assert len(res_a["unified_results"]) >= 10
         assert any(
-            s["source_key"] == "notebookcheck_catalog" and s["status"] == "extraction_failed"
+            s["source_key"] == "apple_india" and s["status"] == "extraction_failed"
             for s in res_a["source_status_summary"]
         )
         # Evidence confidence is honestly low when specs/prices/reviews are missing
@@ -296,7 +303,7 @@ async def test_6_7_source_independence_and_always_on_external_discovery() -> Non
 
         # Case B: catalogue fails, external discovery still runs cleanly
         with patch(
-            "app.modules.discovery.open_world.orchestrator.find_local_matches",
+            "app.modules.discovery.open_world.orchestrator.retrieve_local_candidates",
             new=AsyncMock(side_effect=RuntimeError("DB read timeout")),
         ):
             res_b = await run_discovery_search(

@@ -783,7 +783,6 @@ def build_default_open_world_adapters() -> dict[str, OpenWorldSourceAdapter]:
     from app.modules.discovery.open_world.live_adapters import (
         AppleIndiaStoreAdapter,
         AsusIndiaCatalogAdapter,
-        PrimeABGBIndiaAdapter,
         SerpApiIndiaShoppingAdapter,
         SerperIndiaShoppingAdapter,
         TavilyOfficialSearchAdapter,
@@ -792,7 +791,6 @@ def build_default_open_world_adapters() -> dict[str, OpenWorldSourceAdapter]:
     return {
         "apple_india": AppleIndiaStoreAdapter(),
         "asus_india_catalog": AsusIndiaCatalogAdapter(),
-        "primeabgb_in": PrimeABGBIndiaAdapter(),
         "tavily_search_api": TavilyOfficialSearchAdapter(),
         "serpapi_shopping_in": SerpApiIndiaShoppingAdapter(),
         "serper_shopping_in": SerperIndiaShoppingAdapter(),

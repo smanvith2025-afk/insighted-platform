@@ -79,12 +79,13 @@ def test_notebookcheck_is_disabled_and_excluded_from_discovery_sources() -> None
     assert apple.supports_product_info is True
     assert apple.supports_prices is True
 
-    vishal = by_key["vishal_peripherals_in"]
-    assert vishal.activation_status == "disabled"
-    assert vishal.permission_status == "restricted"
-    assert vishal.supports_product_info is False
-    assert vishal.supports_offers is False
-    assert vishal.supports_prices is False
+    for excluded_key in ("vishal_peripherals_in", "primeabgb_in", "mdcomputers_in", "vedantcomputers_in"):
+        excl = by_key[excluded_key]
+        assert excl.activation_status == "disabled"
+        assert excl.permission_status == "restricted"
+        assert excl.supports_product_info is False
+        assert excl.supports_offers is False
+        assert excl.supports_prices is False
 
     for api_key_name in ("tavily_search_api", "serpapi_shopping_in", "serper_shopping_in"):
         assert by_key[api_key_name].activation_status == "enabled"
@@ -93,9 +94,9 @@ def test_notebookcheck_is_disabled_and_excluded_from_discovery_sources() -> None
     adapters = build_default_open_world_adapters()
     assert "notebookcheck_catalog" not in adapters
     assert "vishal_peripherals_in" not in adapters
+    assert "primeabgb_in" not in adapters
     assert "apple_india" in adapters
     assert "asus_india_catalog" in adapters
-    assert "primeabgb_in" in adapters
     assert "tavily_search_api" in adapters
     assert "serpapi_shopping_in" in adapters
     assert "serper_shopping_in" in adapters
@@ -116,7 +117,7 @@ def test_discovery_pricing_excludes_notebookcheck_international_references() -> 
     )
     retailer_offer = _mock_offer(
         price="145000.00",
-        seller_url="https://www.primeabgb.com/product/macbook-air",
+        seller_url="https://www.croma.com/product/macbook-air",
         price_state="live",
     )
     user_ref = _mock_offer(
@@ -139,7 +140,7 @@ def test_discovery_pricing_excludes_notebookcheck_international_references() -> 
         [
             (nb_offer, "Notebookcheck International Reference", "distributor"),
             (user_ref, "Amazon India (User-Confirmed Reference)", "retailer"),
-            (retailer_offer, "PrimeABGB India", "retailer"),
+            (retailer_offer, "Croma", "retailer"),
             (official_offer, "Apple India Official Store", "manufacturer"),
         ],
         exclude_international_references=True,
@@ -211,6 +212,37 @@ def test_vishal_peripherals_is_untrusted_quarantined_and_excluded_from_pricing()
     assert best_prov["seller_name"] == "Croma"
 
 
+def test_primeabgb_md_vedant_are_untrusted_and_excluded_from_pricing() -> None:
+    for skey, url, sname, sdom in (
+        ("primeabgb_in", "https://www.primeabgb.com/online-price-reviews-india/lenovo-loq/", "PrimeABGB India", "www.primeabgb.com"),
+        ("mdcomputers_in", "https://mdcomputers.in/lenovo-laptop", "MD Computers India", "mdcomputers.in"),
+        ("vedantcomputers_in", "https://www.vedantcomputers.com/lenovo-laptop", "Vedant Computers India", "www.vedantcomputers.com"),
+    ):
+        trust = classify_source_trust(
+            source_key=skey,
+            url=url,
+            seller_name=sname,
+            seller_type="retailer",
+            seller_domain=sdom,
+            price_state="live",
+        )
+        assert trust["source_trust_tier"] == "untrusted"
+        assert trust["is_trusted_source"] is False
+
+        allowed, info = is_candidate_from_trusted_source(skey, url, "authorized_retailer")
+        assert allowed is False
+        assert info["source_trust_tier"] == "untrusted"
+
+        off = _mock_offer(price="115000.00", seller_url=url, price_state="live")
+        best_only, prov_only, _ = select_best_offer_with_provenance(
+            [(off, sname, "retailer", sdom)],
+            exclude_international_references=True,
+            exclude_untrusted_sellers=True,
+        )
+        assert best_only is None
+        assert prov_only["price_source_kind"] == "unavailable"
+
+
 async def _public_resolver(_host: str, _port: int) -> list[str]:
     return ["93.184.216.34"]
 
@@ -249,6 +281,11 @@ async def test_tavily_adapter_filters_domains_and_requires_api_key() -> None:
                         "content": "Intel Core i7 13650HX, 16GB DDR5, 1TB SSD, ₹1,20,000.",
                     },
                     {
+                        "url": "https://www.primeabgb.com/online-price-reviews-india/lenovo-legion-5/",
+                        "title": "Lenovo Legion 5 Laptop RTX 4060",
+                        "content": "Intel Core i7 13650HX, 16GB DDR5, 1TB SSD, ₹1,18,000.",
+                    },
+                    {
                         "url": "https://www.notebookcheck.net/Lenovo-IdeaPad-Pro-5.997910.0.html",
                         "title": "Lenovo IdeaPad Pro 5 Review",
                         "content": "Intel Core Ultra 9 185H, 32GB RAM, 1TB SSD, 14 inch OLED, ₹1,40,000.",
@@ -279,8 +316,10 @@ async def test_tavily_adapter_filters_domains_and_requires_api_key() -> None:
     assert "amazon.in" in inc
     assert "croma.com" in inc
     assert "vishalperipherals.com" not in inc
+    assert "primeabgb.com" not in inc
     assert "notebookcheck.net" not in inc
     assert "vishalperipherals.com" in sent_body["exclude_domains"]
+    assert "primeabgb.com" in sent_body["exclude_domains"]
 
     by_seller = {c.seller_name: c for c in batch.candidates}
     assert "Lenovo India Official Store" in by_seller
@@ -323,6 +362,13 @@ async def test_serpapi_and_serper_adapters_filter_trusted_merchants_only() -> No
             "link": "https://www.vishalperipherals.com/products/g14",
             "price": "₹1,59,990",
             "extracted_price": 159990,
+        },
+        {
+            "title": "ASUS ROG Zephyrus G14 OLED RTX 4060 Laptop",
+            "source": "PrimeABGB",
+            "link": "https://www.primeabgb.com/online-price-reviews-india/g14/",
+            "price": "₹1,58,990",
+            "extracted_price": 158990,
         },
         {
             "title": "Dell XPS 14 OLED 32GB 1TB SSD Laptop",

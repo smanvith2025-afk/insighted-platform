@@ -3,7 +3,7 @@
 Source categories collected:
 1. Professional reviews: Notebookcheck (JSON-LD + pros/cons/score) & YouTube independent reviewers (Atom feeds).
 2. Community discussions: Hacker News Algolia API & StackExchange API (SuperUser/AskUbuntu).
-3. Retailer customer reviews: PrimeABGB public WooCommerce Store API.
+3. Community Q&A: StackExchange SuperUser API (filtered to laptop models).
 4. Blocked/restricted sources recorded honestly: Reddit public JSON (HTTP 403 — not bypassed).
 """
 
@@ -215,71 +215,6 @@ async def _fetch_stackexchange_reports(
                 "source_url": link,
                 "created_at": created_iso,
                 "title": title or None,
-            }
-        )
-    return out, "ok"
-
-
-async def _fetch_primeabgb_customer_reviews(
-    product_title: str,
-    *,
-    transport: httpx.AsyncBaseTransport | None = None,
-    resolver: DnsResolver | None = None,
-) -> tuple[list[dict[str, Any]], str]:
-    """Fetch public WooCommerce customer reviews from PrimeABGB (empty list if none posted)."""
-    client = SafeHttpClient(
-        provider_key="primeabgb_reviews",
-        allowed_hosts=("www.primeabgb.com",),
-        read_timeout=6.0,
-        max_bytes=524_288,
-        max_retries=0,
-        transport=transport,
-        resolver=resolver,
-    )
-    try:
-        resp = await client.request(
-            "GET",
-            "https://www.primeabgb.com/wp-json/wc/store/v1/products/reviews",
-            params={"per_page": "20"},
-            headers={"User-Agent": settings.discovery_bot_user_agent},
-            allowed_content_types=("application/json",),
-            allow_404=True,
-        )
-        if resp.status_code != 200:
-            return [], f"http_{resp.status_code}"
-        rows = json.loads(resp.body.decode("utf-8", errors="replace"))
-        if not isinstance(rows, list):
-            return [], "invalid_shape"
-    except (SafeHttpError, Exception) as exc:
-        return [], type(exc).__name__
-
-    p_tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9]+", product_title) if len(t) >= 3]
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        pname = _strip_tags(str(row.get("product_name") or ""))
-        body = sanitize_text(_strip_tags(str(row.get("review") or "")), max_len=1400)
-        if len(body) < 20:
-            continue
-        if p_tokens and sum(1 for t in p_tokens if t in pname.lower()) < min(2, len(p_tokens)):
-            continue
-        rid = str(row.get("id") or "").strip()
-        permalink = str(row.get("product_permalink") or "https://www.primeabgb.com/").strip()
-        rating_raw = row.get("rating")
-        rating = int(rating_raw) if isinstance(rating_raw, (int, float)) and 1 <= int(rating_raw) <= 5 else 3
-        out.append(
-            {
-                "external_id": f"primeabgb_rev:{rid}",
-                "provider_name": "primeabgb_reviews",
-                "source_type": "marketplace",
-                "author": sanitize_text(str(row.get("reviewer") or "Customer"), max_len=80),
-                "body": body,
-                "rating": rating,
-                "verified_purchase": bool(row.get("verified", False)),
-                "source_url": permalink if permalink.startswith("https://") else "https://www.primeabgb.com/",
-                "created_at": row.get("date_created_gmt") or row.get("date_created"),
-                "title": sanitize_text(pname, max_len=240) or None,
             }
         )
     return out, "ok"
@@ -507,18 +442,16 @@ async def collect_reviews_for_variant(
         )
 
         # Query all permitted free review categories concurrently
-        (hn_items, hn_st), (se_su_items, se_su_st), (yt_items, yt_st), (pa_items, pa_st) = await asyncio.gather(
+        (hn_items, hn_st), (se_su_items, se_su_st), (yt_items, yt_st) = await asyncio.gather(
             _fetch_hn_comments(search_label, transport=transport, resolver=resolver),
             _fetch_stackexchange_reports(search_label, site="superuser", transport=transport, resolver=resolver),
             _fetch_youtube_reviews(search_label, transport=transport, resolver=resolver),
-            _fetch_primeabgb_customer_reviews(search_label, transport=transport, resolver=resolver),
         )
 
         source_statuses: dict[str, str] = {
             "hn_owner_reviews": hn_st,
             "stackexchange_superuser": se_su_st,
             "youtube_reviewer_feeds": yt_st,
-            "primeabgb_reviews": pa_st,
             "reddit_public_json": "access_prohibited_http_403",
         }
 
@@ -550,7 +483,7 @@ async def collect_reviews_for_variant(
             "unresolved": 0,
         }
 
-        all_community_items = [*hn_items, *se_su_items, *pa_items]
+        all_community_items = [*hn_items, *se_su_items]
         if all_community_items:
             src_cache: dict[str, ReviewSource] = {}
             clusters = assign_dedup_clusters([h["body"] for h in all_community_items])

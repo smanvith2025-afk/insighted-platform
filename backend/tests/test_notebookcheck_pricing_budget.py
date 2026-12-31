@@ -275,7 +275,7 @@ def test_select_best_offer_preserves_indian_over_international_and_keeps_seconda
         seller_id=new_uuid7(),
         provenance_id=new_uuid7(),
         offer_url_hash="a" * 64,
-        seller_url="https://www.primeabgb.com/sample",
+        seller_url="https://www.croma.com/sample",
         current_price=Decimal("82999.00"),
         currency="INR",
         price_state="cached",
@@ -303,7 +303,7 @@ def test_select_best_offer_preserves_indian_over_international_and_keeps_seconda
         normalization_version=NB_NORM_EXACT,
     )
     best, prov, sec = select_best_offer_with_provenance(
-        [(intl_off, "Notebookcheck International Reference"), (indian_off, "PrimeABGB India")]
+        [(intl_off, "Notebookcheck International Reference"), (indian_off, "Croma")]
     )
     assert best is indian_off
     assert prov["price_source_kind"] == "cached_indian_retailer"

@@ -1,4 +1,4 @@
-"""Live permitted Open-World Product Intelligence adapters: Notebookcheck, ASUS India API & PrimeABGB.
+"""Live permitted Open-World Product Intelligence adapters: Official Brand Stores & Trusted Search/Shopping APIs.
 
 All external HTTP calls go through `SafeHttpClient` (DNS pinning, SSRF protection, timeouts,
 response-size caps) and respect robots.txt / public API terms. Zero CAPTCHA or WAF bypasses.
@@ -1149,152 +1149,6 @@ class AsusIndiaCatalogAdapter:
             )
 
 
-class PrimeABGBIndiaAdapter:
-    """Live Indian INR laptop pricing via PrimeABGB public WooCommerce Store API."""
-
-    source_key = "primeabgb_in"
-
-    def __init__(
-        self,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-        resolver: DnsResolver | None = None,
-    ) -> None:
-        self._transport = transport
-        self._resolver = resolver
-
-    def _client(self) -> SafeHttpClient:
-        return SafeHttpClient(
-            provider_key=self.source_key,
-            allowed_hosts=("www.primeabgb.com",),
-            read_timeout=8.0,
-            max_bytes=2_097_152,
-            max_retries=1,
-            transport=self._transport,
-            resolver=self._resolver,
-        )
-
-    @staticmethod
-    def parse_wc_product(
-        item: dict[str, Any],
-        *,
-        require_laptop: bool = True,
-    ) -> DiscoveredCandidatePayload | None:
-        raw_name = _strip_html(str(item.get("name") or ""))
-        permalink = str(item.get("permalink") or "").strip()
-        if not raw_name or not permalink.startswith("https://"):
-            return None
-        if require_laptop and not _is_laptop_title(raw_name):
-            return None
-
-        title, _ = sanitize_untrusted_web_text(raw_name, max_len=300)
-        brand = _detect_brand(title)
-        fam_slug, fam_name, gen_year = extract_family_identity(title, brand)
-        specs = _extract_specs_from_text(f"{title} {_strip_html(str(item.get('short_description') or ''))}")
-
-        sku_raw = sanitize_text(str(item.get("sku") or ""), max_len=120) or None
-        m_code = _MODEL_CODE_RE.search(title)
-        model_number = m_code.group(1).upper() if m_code else sku_raw
-
-        prices = item.get("prices") or {}
-        minor = int(prices.get("currency_minor_unit") or 0)
-        currency = str(prices.get("currency_code") or "INR").upper()
-        offer: ExtractedOffer | None = None
-        raw_p = str(prices.get("price") or "").strip()
-        if raw_p and currency == "INR":
-            try:
-                val = Decimal(raw_p) / (Decimal(10) ** minor)
-                if val > 0:
-                    offer = ExtractedOffer(
-                        seller_url=permalink,
-                        selling_price=val.quantize(Decimal("0.01")),
-                        currency="INR",
-                        availability="in_stock" if item.get("is_in_stock") else "out_of_stock",
-                        is_family_level_price=False,
-                    )
-            except InvalidOperation:
-                pass
-
-        images = item.get("images") or []
-        img_url = (
-            str(images[0]["src"])
-            if images and isinstance(images[0], dict) and str(images[0].get("src") or "").startswith("https://")
-            else None
-        )
-
-        return DiscoveredCandidatePayload(
-            source_key="primeabgb_in",
-            source_url=permalink,
-            title=title,
-            brand=brand,
-            category_slug="laptops-workstations",
-            model_number=model_number,
-            sku=sku_raw or model_number,
-            region_code="IN",
-            specifications=specs,
-            raw_evidence={"wc_product_id": item.get("id"), "family_name": fam_name},
-            evidence_type="authorized_retailer",
-            extractor_used="json_api",
-            source_type="official_api",
-            extraction_confidence=Decimal("0.880"),
-            offer=offer,
-            seller_name="PrimeABGB India",
-            seller_domain="www.primeabgb.com",
-            family_slug=fam_slug,
-            family_name=fam_name,
-            generation_year=gen_year,
-            image_url=img_url,
-            identity_status="verified" if model_number else "uncertain",
-        )
-
-    async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
-        _ = source
-        start = time.monotonic()
-        terms = _select_search_terms(intent, max_terms=2)
-        if not intent.product_family and not intent.brand:
-            # Brand-balanced INR price discovery across major OEMs carried by PrimeABGB
-            terms = ["Lenovo", "HP", "Dell", "Acer", "ASUS", "MSI", "Apple"]
-        client = self._client()
-        cands: list[DiscoveredCandidatePayload] = []
-        seen_urls: set[str] = set()
-        last_err: str | None = None
-
-        for term in terms[:7]:
-            try:
-                resp = await client.request(
-                    "GET",
-                    "https://www.primeabgb.com/wp-json/wc/store/v1/products",
-                    params={"search": term, "per_page": "6"},
-                    headers={"User-Agent": settings.discovery_bot_user_agent},
-                    allowed_content_types=("application/json",),
-                    allow_404=True,
-                )
-                if resp.status_code != 200:
-                    continue
-                rows = json.loads(resp.body.decode("utf-8", errors="replace"))
-                if not isinstance(rows, list):
-                    continue
-                for row in rows:
-                    if isinstance(row, dict):
-                        c = self.parse_wc_product(row, require_laptop=True)
-                        if c is not None and c.source_url not in seen_urls:
-                            seen_urls.add(c.source_url)
-                            cands.append(c)
-            except SafeHttpError as exc:
-                last_err = str(exc)
-
-        elapsed = int((time.monotonic() - start) * 1000)
-        return SourceDiscoveryBatch(
-            source_key=self.source_key,
-            status="succeeded" if cands else ("source_unavailable" if last_err else "no_product_exists"),
-            candidates=cands,
-            discovered_urls=list(seen_urls),
-            failure_classification="source_unavailable" if (last_err and not cands) else None,
-            reason=None if cands else (last_err or "No matching PrimeABGB INR laptop offers found."),
-            latency_ms=elapsed,
-        )
-
-
 _INR_PRICE_RE = re.compile(
     r"(?:₹|Rs\.?|INR)\s*(\d{1,2}(?:,\d{2}){0,2},\d{3}|\d{1,3}(?:,\d{3})+|\d{5,7})(?:\.\d{1,2})?",
     re.I,
@@ -1570,6 +1424,11 @@ class TavilyOfficialSearchAdapter:
                             "www.notebookcheck.net",
                             "vishalperipherals.com",
                             "www.vishalperipherals.com",
+                            "primeabgb.com",
+                            "www.primeabgb.com",
+                            "mdcomputers.in",
+                            "vedantcomputers.com",
+                            "www.vedantcomputers.com",
                         ],
                     },
                     headers={"User-Agent": settings.discovery_bot_user_agent},

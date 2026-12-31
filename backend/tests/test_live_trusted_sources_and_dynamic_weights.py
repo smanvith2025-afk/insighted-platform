@@ -82,8 +82,8 @@ def test_trusted_source_gate_allows_official_and_quarantines_untrusted() -> None
         evidence_type="manufacturer_official",
     )
     retail_cand = DiscoveredCandidatePayload(
-        source_key="primeabgb_in",
-        source_url="https://www.primeabgb.com/online-price-reviews-india/lenovo-loq/",
+        source_key="amazon_india",
+        source_url="https://www.amazon.in/dp/B0TESTLOQ15",
         title="Lenovo LOQ 15IRX9",
         brand="Lenovo",
         model_number="83DV007GIN",
@@ -133,7 +133,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
     )
     retail_live = _mock_offer(
         price="145990.00",
-        seller_url="https://www.primeabgb.com/product/g14",
+        seller_url="https://www.amazon.in/dp/B0TESTG14",
         price_state="live",
     )
     retail_cached = _mock_offer(
@@ -168,7 +168,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
     assert p_off["is_official_brand"] is True
     assert p_off["is_trusted_source"] is True
 
-    p_ret = classify_offer_provenance(retail_live, "PrimeABGB India", "retailer")
+    p_ret = classify_offer_provenance(retail_live, "Amazon India", "retailer")
     assert p_ret["price_source_kind"] == "verified_indian_live"
     assert p_ret["source_trust_tier"] == "trusted_indian_retailer"
     assert p_ret["is_official_brand"] is False
@@ -194,7 +194,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
             (nb_family, "Notebookcheck International Reference", "distributor"),
             (nb_exact, "Notebookcheck International Reference", "distributor"),
             (retail_cached, "Croma", "retailer"),
-            (retail_live, "PrimeABGB India", "retailer"),
+            (retail_live, "Amazon India", "retailer"),
             (official_offer, "ASUS India Official Store", "manufacturer"),
         ]
     )
@@ -209,7 +209,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
             (user_confirmed_amz, "Amazon India (User-Confirmed Reference)", "retailer"),
             (nb_exact, "Notebookcheck International Reference", "distributor"),
             (retail_cached, "Croma", "retailer"),
-            (retail_live, "PrimeABGB India", "retailer"),
+            (retail_live, "Amazon India", "retailer"),
         ]
     )
     assert best2 is retail_live

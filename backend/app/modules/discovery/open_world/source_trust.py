@@ -51,31 +51,45 @@ OFFICIAL_BRAND_DOMAINS: tuple[str, ...] = (
 
 TRUSTED_INDIAN_RETAILER_SOURCE_KEYS: frozenset[str] = frozenset(
     {
-        "primeabgb_in",
         "amazon_india",
         "flipkart_india",
         "croma_india",
         "reliance_digital_in",
         "vijay_sales_in",
-        "mdcomputers_in",
-        "vedantcomputers_in",
     }
 )
 
 TRUSTED_INDIAN_RETAILER_DOMAINS: tuple[str, ...] = (
-    "primeabgb.com",
     "amazon.in",
     "flipkart.com",
     "croma.com",
     "reliancedigital.in",
     "vijaysales.com",
+)
+
+EXCLUDED_UNTRUSTED_SOURCE_KEYS: frozenset[str] = frozenset(
+    {
+        "vishal_peripherals_in",
+        "primeabgb_in",
+        "mdcomputers_in",
+        "vedantcomputers_in",
+    }
+)
+EXCLUDED_UNTRUSTED_DOMAINS: tuple[str, ...] = (
+    "vishalperipherals.com",
+    "primeabgb.com",
     "mdcomputers.in",
     "vedantcomputers.com",
 )
-
-EXCLUDED_UNTRUSTED_SOURCE_KEYS: frozenset[str] = frozenset({"vishal_peripherals_in"})
-EXCLUDED_UNTRUSTED_DOMAINS: tuple[str, ...] = ("vishalperipherals.com",)
-EXCLUDED_UNTRUSTED_NAME_TOKENS: tuple[str, ...] = ("vishal peripheral", "vishalperipherals")
+EXCLUDED_UNTRUSTED_NAME_TOKENS: tuple[str, ...] = (
+    "vishal peripheral",
+    "vishalperipherals",
+    "primeabgb",
+    "mdcomputers",
+    "md computers",
+    "vedantcomputers",
+    "vedant computers",
+)
 
 TRUSTED_SEARCH_API_SOURCE_KEYS: frozenset[str] = frozenset(
     {
@@ -104,7 +118,6 @@ TAVILY_TRUSTED_INDIA_DOMAINS: tuple[str, ...] = (
     "croma.com",
     "reliancedigital.in",
     "vijaysales.com",
-    "primeabgb.com",
 )
 
 _CANONICAL_DOMAIN_MERCHANTS: tuple[tuple[str, str, str, str, str, str], ...] = (
@@ -126,9 +139,6 @@ _CANONICAL_DOMAIN_MERCHANTS: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("croma.com", "Croma", "www.croma.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     ("reliancedigital.in", "Reliance Digital", "www.reliancedigital.in", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     ("vijaysales.com", "Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    ("primeabgb.com", "PrimeABGB India", "www.primeabgb.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    ("mdcomputers.in", "MD Computers India", "mdcomputers.in", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    ("vedantcomputers.com", "Vedant Computers India", "www.vedantcomputers.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
 )
 
 _CANONICAL_NAME_MERCHANTS: dict[str, tuple[str, str, str, str, str]] = {
@@ -181,9 +191,6 @@ _CANONICAL_NAME_MERCHANTS: dict[str, tuple[str, str, str, str, str]] = {
     "vijay sales": ("Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     "vijaysales": ("Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     "vijaysales.com": ("Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    "primeabgb": ("PrimeABGB India", "www.primeabgb.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    "primeabgb india": ("PrimeABGB India", "www.primeabgb.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    "primeabgb.com": ("PrimeABGB India", "www.primeabgb.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
 }
 
 TRUSTED_SPEC_LAB_SOURCE_KEYS: frozenset[str] = frozenset(
@@ -221,6 +228,7 @@ _TIER_LABELS: dict[str, str] = {
     "official_brand_store": "Official Brand Store",
     "trusted_indian_retailer": "Trusted Indian Retailer",
     "trusted_spec_lab": "Trusted Lab / Spec DB",
+    "trusted_search_api": "Trusted Search API (Filtered)",
     "community_verified": "User / Community Reference",
     "untrusted": "Unverified / Untrusted Source",
 }
@@ -318,13 +326,10 @@ def resolve_trusted_indian_merchant(
         for alias in (
             "reliance digital",
             "vijay sales",
-            "primeabgb",
             "amazon.in",
             "amazon india",
             "flipkart",
             "croma",
-            "mdcomputers",
-            "vedantcomputers",
         ):
             if alias in s_name:
                 c_name, c_domain, c_tier, c_ev, c_stype = _CANONICAL_NAME_MERCHANTS[alias]
@@ -382,6 +387,8 @@ def classify_source_trust(
         tier = "trusted_indian_retailer"
     elif key in TRUSTED_SPEC_LAB_SOURCE_KEYS or _domain_matches(domain, TRUSTED_SPEC_LAB_DOMAINS):
         tier = "trusted_spec_lab"
+    elif key in TRUSTED_SEARCH_API_SOURCE_KEYS:
+        tier = "trusted_search_api"
     else:
         tier = "untrusted"
 
@@ -393,6 +400,7 @@ def classify_source_trust(
             "official_brand_store",
             "trusted_indian_retailer",
             "trusted_spec_lab",
+            "trusted_search_api",
         },
         "domain": domain or s_dom,
     }
