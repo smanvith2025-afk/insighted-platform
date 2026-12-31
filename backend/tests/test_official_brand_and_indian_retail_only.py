@@ -13,6 +13,8 @@ from app.modules.discovery.open_world.live_adapters import (
     SerpApiIndiaShoppingAdapter,
     SerperIndiaShoppingAdapter,
     TavilyOfficialSearchAdapter,
+    _extract_inr_price_from_text,
+    is_non_product_url,
 )
 from app.modules.discovery.open_world.catalogue_enrichment import (
     _candidate_matches_product,
@@ -23,6 +25,7 @@ from app.modules.discovery.open_world.search_providers import DiscoveredCandidat
 from app.modules.discovery.open_world.notebookcheck_price import (
     NB_NORM_EXACT,
     classify_offer_provenance,
+    is_plausible_laptop_price_inr,
     select_best_offer_with_provenance,
 )
 from app.modules.discovery.open_world.query_understanding import understand_query
@@ -603,6 +606,101 @@ def test_landing_page_rejection_and_subbrand_matching() -> None:
         cand_title="Dell G15 5530 Gaming Laptop Intel i5 13450HX RTX 3050 16GB 512GB",
         category_slug="laptops-workstations",
     ) is True
+
+
+def test_emi_url_refurbished_and_multi_source_consensus_guards() -> None:
+    # 1. EMI text skipped -> extracts full outright INR price
+    p_full = _extract_inr_price_from_text(
+        "From ₹37,483.00/mo. with instant cashback and No Cost EMI or ₹2,39,900.00"
+    )
+    assert p_full == Decimal("239900.00")
+    assert _extract_inr_price_from_text("No Cost EMI ₹12,490 per month") is None
+
+    # 2. Non-product URLs rejected
+    assert is_non_product_url("https://www.amazon.in/razer-blade-18/s?k=razer+blade+18") is True
+    assert is_non_product_url("https://www.reliancedigital.in/c/resource-center/bg/dell-xps-13-vs-dell-xps-14") is True
+    assert is_non_product_url("https://www.amazon.in/dp/B0DPX6HWM3") is False
+    assert is_non_product_url("https://www.google.com/search?ibp=oshop&q=lenovo") is False
+
+    # 3. Refurbished / renewed / second-hand rejected by shopping parser
+    parsed_shop = SerpApiIndiaShoppingAdapter.parse_shopping_results(
+        {
+            "shopping_results": [
+                {
+                    "title": "Lenovo ThinkPad E14 Core i5 16GB 512GB SSD Laptop",
+                    "source": "Amazon India",
+                    "link": "https://www.amazon.in/dp/B0REFURB1",
+                    "price": "₹21,699",
+                    "second_hand_condition": "Refurbished",
+                },
+                {
+                    "title": "Renewed HP ProBook 440 G8 16GB 512GB Laptop",
+                    "source": "Amazon India",
+                    "link": "https://www.amazon.in/dp/B0REFURB2",
+                    "price": "₹24,990",
+                },
+                {
+                    "title": "Lenovo ThinkPad E14 Gen 6 Core Ultra 5 16GB 512GB SSD Laptop",
+                    "source": "Lenovo India",
+                    "link": "https://www.lenovo.com/in/en/p/thinkpad-e14",
+                    "price": "₹85,159",
+                },
+            ]
+        }
+    )
+    assert len(parsed_shop) == 1
+    assert parsed_shop[0].offer is not None
+    assert parsed_shop[0].offer.selling_price == Decimal("85159.00")
+
+    # 4. Hardware sanity floors block impossible EMI/refurbished/accessory prices
+    assert is_plausible_laptop_price_inr(Decimal("37483"), title="Apple MacBook Pro 14 M5 Pro") is False
+    assert is_plausible_laptop_price_inr(Decimal("103990"), title="Apple MacBook Pro M4 Pro 24GB 1TB") is False
+    assert is_plausible_laptop_price_inr(Decimal("98000"), title="Razer Blade 18 RTX 5090") is False
+    assert is_plausible_laptop_price_inr(Decimal("239900"), title="Apple MacBook Pro 14 M5 Pro") is True
+
+    # 5. Strict 2-source consensus: reject single source, reject conflicts, reject outliers
+    o_single = _mock_offer(price="85159.00", seller_url="https://www.lenovo.com/in/en/p/e14", price_state="live")
+    best_s, prov_s, _ = select_best_offer_with_provenance(
+        [(o_single, "Lenovo India Official Store", "manufacturer", "www.lenovo.com")],
+        exclude_international_references=True,
+        exclude_untrusted_sellers=True,
+        require_multi_source=True,
+    )
+    assert best_s is None
+    assert prov_s["price_verification_status"] == "single_source_unverified"
+
+    o_conf_low = _mock_offer(price="76312.00", seller_url="https://www.lenovo.com/in/en/p/ip5", price_state="live")
+    o_conf_hi = _mock_offer(price="172890.00", seller_url="https://www.amazon.in/dp/B0IP5", price_state="live")
+    best_c, prov_c, _ = select_best_offer_with_provenance(
+        [
+            (o_conf_low, "Lenovo India Official Store", "manufacturer", "www.lenovo.com"),
+            (o_conf_hi, "Amazon India", "retailer", "www.amazon.in"),
+        ],
+        exclude_international_references=True,
+        exclude_untrusted_sellers=True,
+        require_multi_source=True,
+    )
+    assert best_c is None
+    assert prov_c["price_verification_status"] == "price_conflict"
+
+    o_outlier = _mock_offer(price="21699.00", seller_url="https://www.amazon.in/dp/B0LOW", price_state="live")
+    o_lenovo = _mock_offer(price="85159.00", seller_url="https://www.lenovo.com/in/en/p/e14", price_state="live")
+    o_amz = _mock_offer(price="89350.00", seller_url="https://www.amazon.in/dp/B0REAL", price_state="live")
+    best_ok, prov_ok, _ = select_best_offer_with_provenance(
+        [
+            (o_outlier, "Amazon India", "retailer", "www.amazon.in"),
+            (o_lenovo, "Lenovo India Official Store", "manufacturer", "www.lenovo.com"),
+            (o_amz, "Amazon India", "retailer", "www.amazon.in"),
+        ],
+        exclude_international_references=True,
+        exclude_untrusted_sellers=True,
+        require_multi_source=True,
+        product_context="Lenovo ThinkPad E14 Gen 6",
+    )
+    assert best_ok is o_lenovo
+    assert prov_ok["is_multi_source_verified"] is True
+    assert prov_ok["verified_source_count"] == 2
+    assert prov_ok["price_verification_status"] == "multi_source_verified"
 
 
 def test_apple_india_store_adapter_parses_official_macbook_inr_configs() -> None:

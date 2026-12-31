@@ -1202,11 +1202,38 @@ _INR_PRICE_RE = re.compile(
     r"(?:₹|Rs\.?|INR)\s*(\d{1,2}(?:,\d{2}){0,2},\d{3}|\d{1,3}(?:,\d{3})+|\d{5,7})(?:\.\d{1,2})?",
     re.I,
 )
-_PRICE_DISCOUNT_PREFIX_RE = re.compile(
-    r"(?:save|off|discount|cashback|exchange|up\s*to|flat|bonus|worth)\s*$",
+_PRICE_EMI_OR_DISCOUNT_RE = re.compile(
+    r"(?:\bemi\b|/\s*mo(?:nth)?\b|/\s*m\b|\bper\s+mo(?:nth)?\b|\bmonthly\b|"
+    r"\binstall?ment\b|\bcashback\b|\bdiscount\b|\bexchange\b|\bsave\b|\boff\b|"
+    r"\bworth\b|\bup\s*to\b|\bbank\s+offer\b|\bcoupon\b|\btrade[-\s]?in\b|"
+    r"\bbonus\b|\bflat\b|\bno\s+cost\b|\bx\s*(?:3|6|9|12|18|24)\b|"
+    r"\bfor\s+(?:3|6|9|12|18|24)\s*(?:mo|month))",
     re.I,
 )
-_PRICE_EMI_SUFFIX_RE = re.compile(r"^\s*(?:/\s*mo(?:nth)?|per\s+month|p\.?m\.?|emi)\b", re.I)
+_REFURBISHED_OR_EMI_RE = re.compile(
+    r"(?:\brefurbished\b|\brenewed\b|\bused\b|\bpre[-\s]?owned\b|\bsecond\s+hand\b|"
+    r"\bopen\s+box\b|\bdemo\s+unit\b|\bunboxed\b|\bgrade\s+[abc]\b|\bcertified\s+pre\b|"
+    r"\bemi\b|\bexchange\b|/\s*mo(?:nth)?\b|\bkeyboard\s+cover\b|\bscreen\s+guard\b|"
+    r"\bsleeve\b|\bvinyl\s+skin\b|\blaptop\s+bag\b|\bbackpack\b|"
+    r"\breplacement\s+battery\b|\breplacement\s+charger\b|\breplacement\s+adapter\b)",
+    re.I,
+)
+_NON_PRODUCT_URL_RE = re.compile(
+    r"(?:/s\?|/resource-center/|/bg/|/blog/|/news/|/deals/|/offers/|"
+    r"/compare/|/buying-guide/|/reviews/|/c/[^/]+$)",
+    re.I,
+)
+
+
+def is_non_product_url(url: str | None) -> bool:
+    """Return True if URL points to a search page, blog, editorial guide, or deals hub."""
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    low = raw.lower()
+    if "/search?" in low and "ibp=oshop" not in low:
+        return True
+    return bool(_NON_PRODUCT_URL_RE.search(low))
 
 
 def _extract_inr_price_from_text(
@@ -1215,14 +1242,21 @@ def _extract_inr_price_from_text(
     min_price: Decimal = Decimal("15000"),
     max_price: Decimal = Decimal("1000000"),
 ) -> Decimal | None:
-    """Extract a realistic INR selling price, skipping EMI/discount/cashback tokens."""
+    """Extract a realistic INR selling price, strictly skipping EMI/exchange/discount/cashback tokens."""
     if not text:
         return None
     clean = _strip_html(text)
     for m in _INR_PRICE_RE.finditer(clean):
-        prefix = clean[max(0, m.start() - 24) : m.start()]
-        suffix = clean[m.end() : m.end() + 18]
-        if _PRICE_DISCOUNT_PREFIX_RE.search(prefix) or _PRICE_EMI_SUFFIX_RE.search(suffix):
+        prefix = clean[max(0, m.start() - 45) : m.start()]
+        suffix = clean[m.end() : m.end() + 45]
+        # Allow "or ₹2,39,900" right after "No Cost EMI" by trimming prefix after last "or "
+        if " or " in prefix.lower():
+            prefix_check = prefix.lower().rsplit(" or ", 1)[-1]
+        else:
+            prefix_check = prefix
+        # Trim suffix before " or " / " | " / ";" / " / " so next price isn't tainted by earlier text
+        suffix_check = re.split(r"(?:\bor\b|\||;|\.)", suffix, maxsplit=1)[0]
+        if _PRICE_EMI_OR_DISCOUNT_RE.search(prefix_check) or _PRICE_EMI_OR_DISCOUNT_RE.search(suffix_check):
             continue
         raw_num = m.group(1).replace(",", "").strip()
         try:
@@ -1252,10 +1286,21 @@ def _parse_india_shopping_items(
         raw_title = _strip_html(str(item.get("title") or ""))
         if not raw_title:
             continue
+        if item.get("second_hand_condition"):
+            continue
+        extensions = item.get("extensions") or []
+        ext_text = " ".join(str(x) for x in extensions if x) if isinstance(extensions, list) else ""
+        snippet = _strip_html(str(item.get("snippet") or ""))
+        tag_text = _strip_html(str(item.get("tag") or ""))
+        deliv_text = _strip_html(str(item.get("delivery") or ""))
+        if require_laptop and _REFURBISHED_OR_EMI_RE.search(
+            f"{raw_title} {ext_text} {snippet} {tag_text} {deliv_text}"
+        ):
+            continue
         if require_laptop and not _is_laptop_title(raw_title):
             continue
         source_url = str(item.get("link") or item.get("product_link") or "").strip()
-        if not source_url.startswith("https://"):
+        if not source_url.startswith("https://") or is_non_product_url(source_url):
             continue
         merchant = resolve_trusted_indian_merchant(
             seller_name=str(item.get("source") or "").strip() or None,
@@ -1291,11 +1336,15 @@ def _parse_india_shopping_items(
             extract_family_identity(title, brand) if require_laptop else (None, None, None)
         )
 
-        extensions = item.get("extensions") or []
-        ext_text = " ".join(str(x) for x in extensions if x) if isinstance(extensions, list) else ""
-        snippet = _strip_html(str(item.get("snippet") or ""))
         combined_text = f"{title} {ext_text} {snippet}"
         specs = _extract_specs_from_text(combined_text)
+        if require_laptop:
+            from app.modules.discovery.open_world.notebookcheck_price import (
+                is_plausible_laptop_price_inr,
+            )
+
+            if not is_plausible_laptop_price_inr(price_dec, title=title, specs_text=combined_text):
+                continue
 
         m_code = _MODEL_CODE_RE.search(title)
         model_number = m_code.group(1).upper() if m_code else None
@@ -1400,7 +1449,7 @@ class ExaOfficialSearchAdapter:
             if not isinstance(row, dict):
                 continue
             source_url = str(row.get("url") or "").strip()
-            if not source_url.startswith("https://") or source_url in seen_urls:
+            if not source_url.startswith("https://") or source_url in seen_urls or is_non_product_url(source_url):
                 continue
             merchant = resolve_trusted_indian_merchant(url=source_url)
             if merchant is None:
@@ -1423,6 +1472,13 @@ class ExaOfficialSearchAdapter:
             if require_laptop and len(specs) < 2 and not (model_number and specs):
                 continue
             price_dec = _extract_inr_price_from_text(combined, min_price=min_price_inr)
+            if price_dec is not None and require_laptop:
+                from app.modules.discovery.open_world.notebookcheck_price import (
+                    is_plausible_laptop_price_inr,
+                )
+
+                if not is_plausible_laptop_price_inr(price_dec, title=title, specs_text=combined):
+                    price_dec = None
             offer = (
                 ExtractedOffer(
                     seller_url=source_url,
@@ -1585,7 +1641,7 @@ class TavilyOfficialSearchAdapter:
             if not isinstance(row, dict):
                 continue
             source_url = str(row.get("url") or "").strip()
-            if not source_url.startswith("https://") or source_url in seen_urls:
+            if not source_url.startswith("https://") or source_url in seen_urls or is_non_product_url(source_url):
                 continue
             merchant = resolve_trusted_indian_merchant(url=source_url)
             if merchant is None:
@@ -1608,6 +1664,13 @@ class TavilyOfficialSearchAdapter:
             if len(specs) < 2 and not (model_number and specs):
                 continue
             price_dec = _extract_inr_price_from_text(combined)
+            if price_dec is not None:
+                from app.modules.discovery.open_world.notebookcheck_price import (
+                    is_plausible_laptop_price_inr,
+                )
+
+                if not is_plausible_laptop_price_inr(price_dec, title=title, specs_text=combined):
+                    price_dec = None
             offer = (
                 ExtractedOffer(
                     seller_url=source_url,

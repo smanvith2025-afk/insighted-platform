@@ -38,8 +38,13 @@ from app.modules.discovery.open_world.live_adapters import (
     _extract_inr_price_from_text,
     _parse_india_shopping_items,
     _strip_html,
+    is_non_product_url,
 )
-from app.modules.discovery.open_world.notebookcheck_price import is_international_reference_offer
+from app.modules.discovery.open_world.notebookcheck_price import (
+    find_verified_price_consensus,
+    is_international_reference_offer,
+    is_plausible_laptop_price_inr,
+)
 from app.modules.discovery.open_world.search_providers import DiscoveredCandidatePayload
 from app.modules.discovery.open_world.source_trust import (
     TAVILY_TRUSTED_INDIA_DOMAINS,
@@ -1209,7 +1214,7 @@ async def _call_serper_web_search(
         if not isinstance(row, dict):
             continue
         url = str(row.get("link") or "").strip()
-        if not url.startswith("https://") or url in seen_urls:
+        if not url.startswith("https://") or url in seen_urls or is_non_product_url(url):
             continue
         merchant = resolve_trusted_indian_merchant(url=url)
         if merchant is None:
@@ -1228,6 +1233,9 @@ async def _call_serper_web_search(
             price_dec = _extract_inr_price_from_text(str(row["priceRange"]), min_price=min_price_inr)
         if price_dec is None:
             price_dec = _extract_inr_price_from_text(combined, min_price=min_price_inr)
+        if price_dec is not None and category_slug == "laptops-workstations":
+            if not is_plausible_laptop_price_inr(price_dec, title=title, specs_text=combined):
+                price_dec = None
         specs = _extract_specs_from_text(combined)
         if price_dec is None and len(specs) < 2:
             continue
@@ -1739,11 +1747,296 @@ async def discover_and_add_new_laptops(
     }
 
 
+async def cleanse_and_verify_all_prices(
+    db: AsyncSession,
+    *,
+    serpapi_cap: int = 45,
+    concurrency: int = 5,
+    max_spread_ratio: Decimal = Decimal("1.35"),
+) -> dict[str, Any]:
+    """Cleanse bad/EMI/refurbished/non-product offers and enforce 2+ source price consensus."""
+    serper_key = settings.serper_api_key.strip()
+    serpapi_key = settings.serpapi_api_key.strip()
+    pc = (await db.execute(select(ProviderConfig).limit(1))).scalar_one_or_none()
+    if pc is None:
+        raise RuntimeError("No ProviderConfig row exists.")
+
+    prod_rows = (
+        await db.execute(
+            select(Product, Brand.name)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .outerjoin(Brand, Brand.id == Product.brand_id)
+            .where(
+                ProductCategory.slug == "laptops-workstations",
+                Product.is_active.is_(True),
+                Product.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    prod_map = {p.id: (p, bn) for p, bn in prod_rows}
+    prod_ids = list(prod_map.keys())
+    variants = (
+        await db.execute(select(ProductVariant).where(ProductVariant.product_id.in_(prod_ids)))
+    ).scalars().all()
+    var_map = {v.id: v for v in variants}
+    vars_by_prod: dict[uuid.UUID, list[ProductVariant]] = {}
+    for v in variants:
+        vars_by_prod.setdefault(v.product_id, []).append(v)
+
+    var_ids = list(var_map.keys())
+    spec_rows = (
+        await db.execute(select(ProductSpecification).where(ProductSpecification.variant_id.in_(var_ids)))
+    ).scalars().all()
+    specs_by_var: dict[uuid.UUID, dict[str, str]] = {}
+    for sp in spec_rows:
+        specs_by_var.setdefault(sp.variant_id, {})[sp.attr_key.lower()] = (
+            sp.value_text or f"{sp.value_numeric} {sp.unit or ''}".strip()
+        )
+
+    # Pass 1: Non-destructively quarantine bad/EMI/non-product/untrusted offers
+    active_offers = (
+        await db.execute(
+            select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+            .join(Seller, Seller.id == Offer.seller_id)
+            .where(Offer.variant_id.in_(var_ids), Offer.is_active.is_(True))
+        )
+    ).all()
+    cleansed_reasons: dict[str, int] = {}
+    valid_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None, str | None]]] = {}
+
+    def _quarantine(off: Offer, reason: str) -> None:
+        off.is_active = False
+        off.anomaly_flagged = True
+        cleansed_reasons[reason] = cleansed_reasons.get(reason, 0) + 1
+
+    for off, sname, stype, sdom in active_offers:
+        if off.price_state == "community_verified":
+            continue
+        if is_international_reference_offer(off, sname):
+            continue
+        trust = classify_source_trust(
+            url=off.seller_url, seller_name=sname, seller_type=stype, seller_domain=sdom, price_state=off.price_state
+        )
+        if trust["source_trust_tier"] == "untrusted":
+            _quarantine(off, "untrusted_seller")
+            continue
+        if is_non_product_url(off.seller_url):
+            _quarantine(off, "non_product_url")
+            continue
+        var = var_map[off.variant_id]
+        prod, _ = prod_map[var.product_id]
+        ctx = f"{prod.title} {var.variant_label} " + " ".join(specs_by_var.get(var.id, {}).values())
+        if not is_plausible_laptop_price_inr(off.current_price, title=ctx):
+            _quarantine(off, "implausible_hardware_floor")
+            continue
+        valid_by_var.setdefault(off.variant_id, []).append((off, sname, stype, sdom))
+
+    # Quarantine clear existing outliers immediately on variants that already have >=2 agreeing offers
+    for vid, olist in list(valid_by_var.items()):
+        if len(olist) >= 2:
+            cons, outliers, has_c = find_verified_price_consensus(
+                olist, max_spread_ratio=max_spread_ratio, min_sources=2
+            )
+            if has_c and outliers:
+                for out_off, _, _, _ in outliers:
+                    _quarantine(out_off, "consensus_outlier_pass1")
+                valid_by_var[vid] = cons
+    await db.commit()
+
+    # Pass 2: Structured Shopping India verification sweep for variants missing 2+ agreeing sellers
+    needs_verify_jobs: list[tuple[Product, str | None, str, list[ProductVariant]]] = []
+    for prod, bname in prod_rows:
+        p_vars = vars_by_prod.get(prod.id) or []
+        unverified_vars = []
+        for v in p_vars:
+            olist = valid_by_var.get(v.id, [])
+            distinct_s = {(it[1] or it[3] or "").lower() for it in olist}
+            if len(distinct_s) < 2:
+                unverified_vars.append(v)
+        if not unverified_vars:
+            continue
+        q_main = _build_price_query(bname, prod.title, prod.family_name, "laptops-workstations")
+        needs_verify_jobs.append((prod, bname, q_main, unverified_vars))
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+    calls = {"serper_shop": 0, "serpapi": 0}
+    serpapi_used = 0
+    serpapi_lock = asyncio.Lock()
+    offers_added = 0
+    errors: list[str] = []
+
+    async def _fetch_verify(
+        prod: Product, bname: str | None, q: str, target_vars: list[ProductVariant]
+    ) -> tuple[Product, list[ProductVariant], list[DiscoveredCandidatePayload]]:
+        nonlocal serpapi_used
+        found: list[DiscoveredCandidatePayload] = []
+        async with sem:
+            if serper_key:
+                try:
+                    calls["serper_shop"] += 1
+                    raw_s = await _call_serper_shopping(
+                        q, category_slug="laptops-workstations", fallback_brand=bname,
+                        min_price_inr=Decimal("22000"), api_key=serper_key,
+                    )
+                    found.extend(
+                        c for c in raw_s
+                        if _candidate_matches_product(
+                            product_title=prod.title, family_name=prod.family_name,
+                            brand_name=bname, cand_title=c.title, category_slug="laptops-workstations",
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(f"serper:{type(exc).__name__}")
+            distinct_found = {(c.seller_name or "").lower() for c in found if c.offer is not None}
+            if len(distinct_found) < 2 and serpapi_key:
+                use_sp = False
+                async with serpapi_lock:
+                    if serpapi_used < serpapi_cap:
+                        serpapi_used += 1
+                        use_sp = True
+                if use_sp:
+                    try:
+                        calls["serpapi"] += 1
+                        raw_sp = await _call_serpapi_shopping(
+                            q, category_slug="laptops-workstations", fallback_brand=bname,
+                            min_price_inr=Decimal("22000"), api_key=serpapi_key,
+                        )
+                        found.extend(
+                            c for c in raw_sp
+                            if _candidate_matches_product(
+                                product_title=prod.title, family_name=prod.family_name,
+                                brand_name=bname, cand_title=c.title, category_slug="laptops-workstations",
+                            )
+                        )
+                    except Exception as exc:
+                        errors.append(f"serpapi:{type(exc).__name__}")
+        return prod, target_vars, found
+
+    batches = await asyncio.gather(*(_fetch_verify(p, bn, q, tvs) for p, bn, q, tvs in needs_verify_jobs))
+    now = datetime.now(UTC)
+    for idx, (prod, target_vars, cands) in enumerate(batches, 1):
+        # Group candidate offers by distinct seller so one offer per seller can reinforce a variant
+        for cand in cands:
+            if cand.offer is None:
+                continue
+            for v in target_vars:
+                existing_for_v = valid_by_var.get(v.id, [])
+                existing_sellers = {(it[1] or "").lower() for it in existing_for_v}
+                if len(existing_sellers) >= 4:
+                    continue
+                if (cand.seller_name or "").lower() in existing_sellers:
+                    continue
+                ok, _sc = _is_variant_config_compatible(
+                    variant=v, existing_specs=specs_by_var.get(v.id, {}),
+                    cand=cand, category_slug="laptops-workstations",
+                )
+                if not ok:
+                    continue
+                ctx = f"{prod.title} {v.variant_label} " + " ".join(specs_by_var.get(v.id, {}).values())
+                if not is_plausible_laptop_price_inr(cand.offer.selling_price, title=ctx):
+                    continue
+                try:
+                    async with db.begin_nested():
+                        if await _persist_trusted_offer(db, variant=v, pc=pc, cand=cand, now=now):
+                            offers_added += 1
+                            new_off = (
+                                await db.execute(
+                                    select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+                                    .join(Seller, Seller.id == Offer.seller_id)
+                                    .where(Offer.variant_id == v.id, Offer.is_active.is_(True))
+                                    .order_by(Offer.last_verified_at.desc())
+                                    .limit(1)
+                                )
+                            ).first()
+                            if new_off is not None:
+                                valid_by_var.setdefault(v.id, []).append(tuple(new_off))  # type: ignore[arg-type]
+                except Exception as exc:
+                    errors.append(f"persist:{prod.id}:{type(exc).__name__}")
+                # Attach each candidate offer to at most 2 compatible variants to preserve precision
+                break
+        if idx % 20 == 0 or idx == len(batches):
+            await db.commit()
+            print(
+                f"[verify-prices] {idx}/{len(batches)} products | added={offers_added} | calls={calls}",
+                flush=True,
+            )
+
+    # Pass 3: Re-run consensus across ALL active trusted laptop offers & quarantine outliers
+    all_final = (
+        await db.execute(
+            select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+            .join(Seller, Seller.id == Offer.seller_id)
+            .where(Offer.variant_id.in_(var_ids), Offer.is_active.is_(True), Offer.anomaly_flagged.is_(False))
+        )
+    ).all()
+    final_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None, str | None]]] = {}
+    for off, sname, stype, sdom in all_final:
+        if off.price_state == "community_verified" or is_international_reference_offer(off, sname):
+            continue
+        t = classify_source_trust(
+            url=off.seller_url, seller_name=sname, seller_type=stype, seller_domain=sdom, price_state=off.price_state
+        )
+        if t["source_trust_tier"] in {"official_brand_store", "trusted_indian_retailer"}:
+            final_by_var.setdefault(off.variant_id, []).append((off, sname, stype, sdom))
+
+    verified_2plus = 0
+    single_source = 0
+    conflicts = 0
+    max_spread = Decimal("1.00")
+    sample_verified: list[dict[str, Any]] = []
+
+    for vid, olist in final_by_var.items():
+        cons, outliers, has_c = find_verified_price_consensus(
+            olist, max_spread_ratio=max_spread_ratio, min_sources=2
+        )
+        distinct_all = sorted({(it[1] or it[3] or "").strip() for it in olist})
+        if has_c:
+            for out_off, _, _, _ in outliers:
+                _quarantine(out_off, "consensus_outlier_pass3")
+            verified_2plus += 1
+            prices = [it[0].current_price for it in cons]
+            spread = (max(prices) / min(prices)).quantize(Decimal("0.01")) if min(prices) > 0 else Decimal("1.00")
+            if spread > max_spread:
+                max_spread = spread
+            if len(sample_verified) < 20:
+                v = var_map[vid]
+                p, _ = prod_map[v.product_id]
+                sample_verified.append(
+                    {
+                        "title": p.title[:50],
+                        "variant": v.variant_label[:40],
+                        "min_inr": str(min(prices)),
+                        "max_inr": str(max(prices)),
+                        "spread": str(spread),
+                        "sellers": sorted({(it[1] or "").strip() for it in cons}),
+                    }
+                )
+        elif len(distinct_all) >= 2:
+            conflicts += 1
+        else:
+            single_source += 1
+
+    await db.commit()
+    return {
+        "cleansed_offers_total": sum(cleansed_reasons.values()),
+        "cleansed_by_reason": cleansed_reasons,
+        "offers_added_pass2": offers_added,
+        "api_calls": calls,
+        "variants_total_laptops": len(var_ids),
+        "variants_with_2plus_verified_sources": verified_2plus,
+        "variants_unverified_single_source": single_source,
+        "variants_with_conflicts": conflicts,
+        "max_remaining_spread_ratio": str(max_spread),
+        "errors_count": len(errors),
+        "sample_verified_2plus": sample_verified,
+    }
+
+
 async def _cli_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Bulk enrich catalogue with trusted prices & specs")
     parser.add_argument(
         "--mode",
-        choices=("all", "unpriced-laptops", "add-laptops"),
+        choices=("all", "unpriced-laptops", "add-laptops", "verify-prices"),
         default="all",
     )
     parser.add_argument("--categories", type=str, default="", help="Comma-separated category slugs")
@@ -1759,6 +2052,10 @@ async def _cli_main(argv: list[str]) -> int:
             )
         elif args.mode == "add-laptops":
             summary = await discover_and_add_new_laptops(db, concurrency=args.concurrency)
+        elif args.mode == "verify-prices":
+            summary = await cleanse_and_verify_all_prices(
+                db, serpapi_cap=args.serpapi_cap, concurrency=args.concurrency
+            )
         else:
             summary = await enrich_catalogue_prices_and_specs(
                 db,

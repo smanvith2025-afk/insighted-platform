@@ -132,6 +132,32 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
                 seller_name="OWD Test Retailer",
                 seller_domain="www.croma.com",
             )
+            priced_cand_2 = DiscoveredCandidatePayload(
+                source_key="permitted_structured_web",
+                source_url=f"https://www.amazon.in/dp/B0{sku_priced[-8:]}",
+                title=f"ASUS ROG Zephyrus G16 OLED {sku_priced}",
+                brand="ASUS",
+                model_number=sku_priced,
+                sku=sku_priced,
+                specifications={
+                    "cpu": "Intel Core Ultra 9 185H",
+                    "gpu": "RTX 4070",
+                    "ram_gb": "32 GB",
+                    "storage_gb": "1 TB",
+                    "display_inches": "16",
+                    "panel_type": "OLED",
+                },
+                evidence_type="authorized_retailer",
+                source_type="structured_web",
+                offer=ExtractedOffer(
+                    selling_price=Decimal("254990.00"),
+                    currency="INR",
+                    availability="in_stock",
+                    seller_url=f"https://www.amazon.in/dp/B0{sku_priced[-8:]}",
+                ),
+                seller_name="OWD Test Amazon India",
+                seller_domain="www.amazon.in",
+            )
             res1 = await run_discovery_search(
                 db,
                 raw_query=f"ASUS ROG Zephyrus G16 {sku_priced} above 2 lakh",
@@ -144,6 +170,15 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
                             status="succeeded",
                             candidates=[priced_cand],
                             discovered_urls=[priced_cand.source_url],
+                        ),
+                    ),
+                    "permitted_structured_web": _StaticAdapter(
+                        "permitted_structured_web",
+                        SourceDiscoveryBatch(
+                            source_key="permitted_structured_web",
+                            status="succeeded",
+                            candidates=[priced_cand_2],
+                            discovered_urls=[priced_cand_2.source_url],
                         ),
                     ),
                     "wikidata_catalog": _ExplodingAdapter(),

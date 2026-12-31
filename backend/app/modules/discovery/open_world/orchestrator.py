@@ -27,7 +27,9 @@ from app.modules.discovery.open_world.integrator import format_canonical_card, i
 from app.modules.discovery.open_world.models import DiscoveryCandidate, DiscoveryJob, DiscoverySource
 from app.modules.discovery.open_world.notebookcheck_price import (
     classify_offer_provenance,
+    find_verified_price_consensus,
     is_international_reference_offer,
+    is_plausible_laptop_price_inr,
     select_best_offer_with_provenance,
 )
 from app.modules.discovery.open_world.query_understanding import DiscoveryIntent, understand_query
@@ -496,17 +498,42 @@ async def _hydrate_variant_cards(
             ):
                 priced_by_prod.setdefault(var_obj.product_id, []).append(off.current_price)
 
+    prod_cat_ids = list({p.category_id for p in prods.values() if p.category_id is not None})
+    cats_by_id = (
+        {
+            c.id: c.slug
+            for c in (
+                await db.execute(select(ProductCategory).where(ProductCategory.id.in_(prod_cat_ids)))
+            ).scalars().all()
+        }
+        if prod_cat_ids
+        else {}
+    )
     cards: list[dict[str, Any]] = []
     for var in variants:
         prod = prods.get(var.product_id)
         if prod is None:
             continue
         brand = brands.get(prod.brand_id) if prod.brand_id else None
+        cat_slug = cats_by_id.get(prod.category_id, "")
         var_offers = offers_by_var.get(var.id, [])
+        product_ctx = (
+            f"{prod.title} {var.variant_label} "
+            + " ".join(
+                (sp.value_text or f"{sp.value_numeric} {sp.unit or ''}".strip())
+                for sp in specs_by_var.get(var.id, [])
+            )
+            if cat_slug == "laptops-workstations"
+            else ""
+        )
         best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
             var_offers,
             exclude_international_references=True,
             exclude_untrusted_sellers=True,
+            require_multi_source=(cat_slug == "laptops-workstations"),
+            min_sources=2,
+            max_spread_ratio=Decimal("1.35"),
+            product_context=product_ctx,
         )
         card = format_canonical_card(
             prod,
@@ -535,12 +562,8 @@ async def _hydrate_variant_cards(
                     "is_trusted_source": t_info["is_trusted_source"],
                 }
         card["source_attribution"] = list(spec_sources_seen.values())
-        card["all_price_sources"] = [
-            {
-                "price_inr": str(off.current_price),
-                "price_state": off.price_state,
-                **classify_offer_provenance(off, sname, stype, sdom),
-            }
+        valid_alt_offers = [
+            (off, sname, stype, sdom)
             for off, sname, stype, sdom in var_offers
             if not is_international_reference_offer(off, sname)
             and classify_source_trust(
@@ -551,6 +574,26 @@ async def _hydrate_variant_cards(
                 price_state=off.price_state,
             )["source_trust_tier"]
             != "untrusted"
+            and (
+                off.price_state == "community_verified"
+                or not product_ctx
+                or is_plausible_laptop_price_inr(off.current_price, title=product_ctx)
+            )
+        ]
+        if best_prov.get("is_multi_source_verified"):
+            cons_alt, _, _ = find_verified_price_consensus(
+                [o for o in valid_alt_offers if o[0].price_state != "community_verified"],
+                max_spread_ratio=Decimal("1.35"),
+                min_sources=2,
+            )
+            valid_alt_offers = cons_alt
+        card["all_price_sources"] = [
+            {
+                "price_inr": str(off.current_price),
+                "price_state": off.price_state,
+                **classify_offer_provenance(off, sname, stype, sdom),
+            }
+            for off, sname, stype, sdom in valid_alt_offers
         ][:5]
         if best_offer is None:
             has_unverified_offer = any(

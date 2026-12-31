@@ -172,6 +172,118 @@ def is_international_reference_offer(offer: Offer, seller_name: str | None = Non
     return bool(offer.native_currency and offer.native_currency.strip().upper() != "INR")
 
 
+def is_plausible_laptop_price_inr(
+    price: Decimal | float | int,
+    *,
+    title: str = "",
+    specs_text: str = "",
+) -> bool:
+    """Reject physically impossible INR laptop prices caused by EMI, accessories, or refurbished leaks."""
+    try:
+        p = Decimal(str(price))
+    except (InvalidOperation, ValueError):
+        return False
+    if p < Decimal("22000") or p > Decimal("800000"):
+        return False
+    ctx = f"{title} {specs_text}".lower()
+    if any(k in ctx for k in ("rtx 4090", "rtx4090", "rtx 5090", "rtx5090")) and p < Decimal("200000"):
+        return False
+    if any(k in ctx for k in ("rtx 4080", "rtx4080", "rtx 5080", "rtx5080")) and p < Decimal("165000"):
+        return False
+    if "macbook pro" in ctx and any(
+        k in ctx for k in ("m3 pro", "m4 pro", "m5 pro", "m3 max", "m4 max", "m5 max")
+    ) and p < Decimal("155000"):
+        return False
+    if "macbook pro" in ctx and p < Decimal("120000"):
+        return False
+    if any(k in ctx for k in ("rtx 4070", "rtx4070", "rtx 5070", "rtx5070")) and p < Decimal("105000"):
+        return False
+    if any(
+        k in ctx
+        for k in ("zephyrus", "razer blade", "dell xps", "xps 13", "xps 14", "xps 16", "thinkpad x1", "surface laptop 7")
+    ) and p < Decimal("85000"):
+        return False
+    if any(k in ctx for k in ("rtx 4060", "rtx4060", "rtx 5060", "rtx5060")) and p < Decimal("72000"):
+        return False
+    if (
+        ("macbook air" in ctx and any(k in ctx for k in ("m2", "m3", "m4", "m5")))
+        or re.search(r"\b32\s*gb\b", ctx)
+        or any(k in ctx for k in ("core ultra 7", "core ultra 9", "ultra 7", "ultra 9", "ryzen ai 7", "ryzen ai 9"))
+    ) and p < Decimal("60000"):
+        return False
+    if any(k in ctx for k in ("rtx 4050", "rtx4050", "rtx 5050", "rtx5050")) and p < Decimal("55000"):
+        return False
+    return True
+
+
+def _is_non_product_offer_url(url: str | None) -> bool:
+    low = (url or "").strip().lower()
+    if not low:
+        return True
+    if "/search?" in low and "ibp=oshop" not in low:
+        return True
+    return bool(
+        re.search(
+            r"(?:/s\?|/resource-center/|/bg/|/blog/|/news/|/deals/|/offers/|"
+            r"/compare/|/buying-guide/|/reviews/|/c/[^/]+$)",
+            low,
+        )
+    )
+
+
+def find_verified_price_consensus(
+    offers: list[tuple[Offer, str, str | None, str | None]],
+    *,
+    max_spread_ratio: Decimal = Decimal("1.35"),
+    min_sources: int = 2,
+) -> tuple[list[tuple[Offer, str, str | None, str | None]], list[tuple[Offer, str, str | None, str | None]], bool]:
+    """Find the strongest agreeing price cluster across distinct trusted sellers.
+
+    Returns `(consensus_offers, outlier_offers, has_multi_source_consensus)`.
+    """
+    if not offers:
+        return [], [], False
+
+    def _seller_key(item: tuple[Offer, str, str | None, str | None]) -> str:
+        return (item[1] or item[3] or "unknown").strip().lower()
+
+    # Evaluate every candidate window [p_low, p_low * max_spread_ratio]
+    sorted_items = sorted(offers, key=lambda x: x[0].current_price)
+    best_cluster: list[tuple[Offer, str, str | None, str | None]] = []
+    best_score: tuple[int, int, int, Decimal] = (-1, -1, -1, Decimal("0"))
+
+    for i, base_item in enumerate(sorted_items):
+        p_low = base_item[0].current_price
+        if p_low <= Decimal("0"):
+            continue
+        p_high = p_low * max_spread_ratio
+        cluster = [it for it in sorted_items[i:] if it[0].current_price <= p_high]
+        distinct_sellers = {_seller_key(it) for it in cluster}
+        has_official = int(
+            any(
+                classify_source_trust(
+                    url=it[0].seller_url,
+                    seller_name=it[1],
+                    seller_type=it[2],
+                    seller_domain=it[3],
+                    price_state=it[0].price_state,
+                )["is_official_brand"]
+                for it in cluster
+            )
+        )
+        # Prefer clusters with more distinct sellers, then total offers, then official store presence,
+        # then higher anchor price (prevents corrupted/EMI low-price clusters from winning ties).
+        score = (len(distinct_sellers), len(cluster), has_official, p_low)
+        if score > best_score:
+            best_score = score
+            best_cluster = cluster
+
+    distinct_best = {_seller_key(it) for it in best_cluster}
+    best_ids = {id(it[0]) for it in best_cluster}
+    outliers = [it for it in offers if id(it[0]) not in best_ids]
+    return best_cluster, outliers, len(distinct_best) >= min_sources
+
+
 def classify_offer_provenance(
     offer: Offer | None,
     seller_name: str | None = None,
@@ -187,6 +299,11 @@ def classify_offer_provenance(
             "source_tier_label": "Price unavailable",
             "is_official_brand": False,
             "is_trusted_source": False,
+            "is_multi_source_verified": False,
+            "verified_source_count": 0,
+            "corroborating_sources": [],
+            "price_range_inr": None,
+            "price_verification_status": "unavailable",
             "is_reference_price": False,
             "is_international_reference": False,
             "is_family_level_price": False,
@@ -283,6 +400,11 @@ def classify_offer_provenance(
         "source_tier_label": source_tier_label,
         "is_official_brand": is_official_brand,
         "is_trusted_source": is_trusted_source,
+        "is_multi_source_verified": False,
+        "verified_source_count": 1,
+        "corroborating_sources": [seller_name] if seller_name else [],
+        "price_range_inr": f"{offer.current_price}",
+        "price_verification_status": "single_source",
         "is_reference_price": is_intl,
         "is_international_reference": is_intl,
         "is_family_level_price": is_fam,
@@ -309,25 +431,26 @@ def select_best_offer_with_provenance(
     *,
     exclude_international_references: bool = False,
     exclude_untrusted_sellers: bool = False,
+    require_multi_source: bool = False,
+    min_sources: int = 2,
+    max_spread_ratio: Decimal = Decimal("1.35"),
+    product_context: str = "",
 ) -> tuple[Offer | None, dict[str, Any], dict[str, Any] | None]:
-    """Select primary display/budget offer with honest source priority without losing references.
+    """Select primary display/budget offer with honest source priority & outlier rejection.
 
     Priority:
-      0. Official Brand Store live Indian offer (lowest INR)
-      1. Official Brand Store cached Indian offer (lowest INR)
-      2. Trusted Indian Retailer live offer (lowest INR)
-      3. Trusted Indian Retailer cached offer (lowest INR)
+      0. Official Brand Store live Indian offer (lowest INR in consensus cluster)
+      1. Official Brand Store cached Indian offer (lowest INR in consensus cluster)
+      2. Trusted Indian Retailer live offer (lowest INR in consensus cluster)
+      3. Trusted Indian Retailer cached offer (lowest INR in consensus cluster)
       4. Trusted Lab International Reference — exact config (lowest INR)
       5. Trusted Lab International Reference — family-level (lowest INR)
       6. Community / User-Confirmed Reference (lowest INR)
 
-    When `exclude_international_references=True`, converted international reference offers
-    (e.g. Notebookcheck EUR/USD) are excluded completely so only Official Brand Store,
-    Trusted Indian Retailer, or User-Confirmed Indian offers are returned.
-
-    When `exclude_untrusted_sellers=True`, offers classified as `untrusted` (e.g. excluded
-    retailers such as Vishal Peripherals) are dropped completely while keeping official brand,
-    trusted Indian retailers, and user-confirmed community references.
+    When `require_multi_source=True`, trusted live/cached offers are ONLY surfaced as a verified
+    primary price when at least `min_sources` (default 2) distinct trusted sellers agree within
+    `max_spread_ratio` (default 1.35x). Single-source or conflicting prices are withheld cleanly
+    with an honest verification status.
     """
     if not offers_with_sellers:
         return None, classify_offer_provenance(None), None
@@ -360,8 +483,55 @@ def select_best_offer_with_provenance(
             )["source_trust_tier"]
             != "untrusted"
         ]
+    if product_context:
+        normalized_pairs = [
+            (off, sname, stype, sdom)
+            for off, sname, stype, sdom in normalized_pairs
+            if (
+                off.price_state == "community_verified"
+                or is_international_reference_offer(off, sname)
+                or (
+                    not _is_non_product_offer_url(off.seller_url)
+                    and is_plausible_laptop_price_inr(off.current_price, title=product_context)
+                )
+            )
+        ]
     if not normalized_pairs:
         return None, classify_offer_provenance(None), None
+
+    # Split trusted Indian offers vs community vs intl references for consensus verification
+    trusted_indian = [
+        it
+        for it in normalized_pairs
+        if not is_international_reference_offer(it[0], it[1])
+        and it[0].price_state != "community_verified"
+        and classify_source_trust(
+            url=it[0].seller_url,
+            seller_name=it[1],
+            seller_type=it[2],
+            seller_domain=it[3],
+            price_state=it[0].price_state,
+        )["source_trust_tier"]
+        in {"official_brand_store", "trusted_indian_retailer"}
+    ]
+    community_refs = [it for it in normalized_pairs if it[0].price_state == "community_verified"]
+    intl_refs = [it for it in normalized_pairs if is_international_reference_offer(it[0], it[1])]
+
+    consensus_indian: list[tuple[Offer, str, str | None, str | None]] = []
+    has_consensus = False
+    distinct_trusted_sellers: list[str] = []
+    if trusted_indian:
+        consensus_indian, _outliers, has_consensus = find_verified_price_consensus(
+            trusted_indian,
+            max_spread_ratio=max_spread_ratio,
+            min_sources=min_sources,
+        )
+        distinct_trusted_sellers = sorted(
+            {
+                (it[1] or it[3] or "unknown").strip()
+                for it in consensus_indian
+            }
+        )
 
     def _rank(item: tuple[Offer, str, str | None, str | None]) -> tuple[int, Decimal]:
         off, sname, stype, sdom = item
@@ -388,9 +558,72 @@ def select_best_offer_with_provenance(
             grp = 7
         return (grp, off.current_price)
 
-    ordered = sorted(normalized_pairs, key=_rank)
+    if require_multi_source:
+        if has_consensus and consensus_indian:
+            ordered = sorted(consensus_indian, key=_rank)
+            best_off, best_seller, best_stype, best_sdom = ordered[0]
+            best_prov = classify_offer_provenance(best_off, best_seller, best_stype, best_sdom)
+            c_prices = [it[0].current_price for it in consensus_indian]
+            best_prov["is_multi_source_verified"] = True
+            best_prov["verified_source_count"] = len(distinct_trusted_sellers)
+            best_prov["corroborating_sources"] = distinct_trusted_sellers
+            best_prov["price_range_inr"] = (
+                f"{min(c_prices)}-{max(c_prices)}" if min(c_prices) != max(c_prices) else f"{min(c_prices)}"
+            )
+            best_prov["price_verification_status"] = "multi_source_verified"
+            best_prov["note"] = (
+                f"Cross-verified across {len(distinct_trusted_sellers)} trusted sources: "
+                + ", ".join(distinct_trusted_sellers)
+            )
+            return best_off, best_prov, None
+
+        if community_refs:
+            best_off, best_seller, best_stype, best_sdom = sorted(community_refs, key=_rank)[0]
+            best_prov = classify_offer_provenance(best_off, best_seller, best_stype, best_sdom)
+            best_prov["price_verification_status"] = "community_verified"
+            return best_off, best_prov, None
+
+        total_distinct_trusted = sorted({(it[1] or it[3] or "unknown").strip() for it in trusted_indian})
+        is_conflict = len(total_distinct_trusted) >= min_sources
+        unv = classify_offer_provenance(None)
+        if is_conflict:
+            unv["price_source_kind"] = "price_conflict"
+            unv["price_label"] = "Conflicting prices (needs verification)"
+            unv["price_verification_status"] = "price_conflict"
+            unv["corroborating_sources"] = total_distinct_trusted
+            unv["verified_source_count"] = 0
+            unv["note"] = (
+                f"Withheld because prices across {', '.join(total_distinct_trusted)} differed by "
+                f"more than {max_spread_ratio}x."
+            )
+        elif trusted_indian:
+            unv["price_source_kind"] = "unverified_single_source"
+            unv["price_label"] = "Price unverified (needs 2+ sources)"
+            unv["price_verification_status"] = "single_source_unverified"
+            unv["corroborating_sources"] = total_distinct_trusted
+            unv["verified_source_count"] = 1
+            unv["note"] = (
+                f"Only 1 trusted source ({total_distinct_trusted[0]}) found; waiting for a 2nd "
+                "independent trusted source to verify the price."
+            )
+        return None, unv, None
+
+    # Default (non-multi-source-gated): still filter out severe outliers via consensus cluster
+    pool = (consensus_indian if consensus_indian else trusted_indian) + community_refs + intl_refs
+    ordered = sorted(pool, key=_rank)
     best_off, best_seller, best_stype, best_sdom = ordered[0]
     best_prov = classify_offer_provenance(best_off, best_seller, best_stype, best_sdom)
+    if consensus_indian and best_off in [it[0] for it in consensus_indian]:
+        c_prices = [it[0].current_price for it in consensus_indian]
+        best_prov["is_multi_source_verified"] = has_consensus
+        best_prov["verified_source_count"] = len(distinct_trusted_sellers)
+        best_prov["corroborating_sources"] = distinct_trusted_sellers
+        best_prov["price_range_inr"] = (
+            f"{min(c_prices)}-{max(c_prices)}" if min(c_prices) != max(c_prices) else f"{min(c_prices)}"
+        )
+        best_prov["price_verification_status"] = (
+            "multi_source_verified" if has_consensus else "single_source"
+        )
 
     secondary_ref: dict[str, Any] | None = None
     if not best_prov["is_international_reference"]:
