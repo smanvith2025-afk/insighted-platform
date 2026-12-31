@@ -631,64 +631,84 @@ def _dimension_scores(
 
 
 def compute_intent_weights(intent: DiscoveryIntent) -> dict[str, float]:
-    """Derive normalized MCDA weights purely from user intent (no arbitrary preferences)."""
+    """Derive normalized MCDA weights dynamically from user requirements.
+
+    When the user names explicit priorities (features or specific use cases),
+    baseline noise shrinks to light tie-breakers so requested features dominate
+    ranking decisively. Broad queries without explicit priorities fall back to
+    balanced all-round baselines. Zero pre-ranking or hardcoded brand bias.
+    """
     uses = set(intent.use_cases)
     feats = set(intent.feature_preferences)
-    w: dict[str, float] = {
-        "performance": 0.14,
-        "gpu_compute": 0.08 if any(k in uses for k in ("gaming", "ml_ai", "cad_3d")) else 0.0,
-        "display": 0.14,
-        "portability": 0.14,
-        "battery": 0.12,
-        "programming_fit": 0.06,
-        "build_quality": 0.04,
-    }
+    has_explicit_priority = bool(feats or (uses - {"student"}))
+    if has_explicit_priority:
+        w: dict[str, float] = {
+            "performance": 0.08,
+            "gpu_compute": 0.04 if any(k in uses for k in ("gaming", "ml_ai", "cad_3d")) else 0.0,
+            "display": 0.06,
+            "portability": 0.06,
+            "battery": 0.06,
+            "programming_fit": 0.03,
+            "build_quality": 0.02,
+        }
+    else:
+        w = {
+            "performance": 0.18,
+            "gpu_compute": 0.0,
+            "display": 0.18,
+            "portability": 0.18,
+            "battery": 0.16,
+            "programming_fit": 0.08,
+            "build_quality": 0.06,
+        }
 
     if "student" in uses and not any(k in uses for k in ("gaming", "cad_3d", "ml_ai")):
-        w["portability"] += 0.08
-        w["battery"] += 0.06
+        if "lightweight" not in feats:
+            w["portability"] += 0.08
+        if "long_battery" not in feats:
+            w["battery"] += 0.06
         w["build_quality"] += 0.04
-        w["performance"] += 0.02
+        w["performance"] += 0.03
     if "lightweight" in feats or "ultrabook" in uses:
-        w["portability"] += 0.36
-        w["battery"] += 0.08
+        w["portability"] += 0.40
+        w["battery"] += 0.06
     if "good_display" in feats:
-        w["display"] += 0.38
+        w["display"] += 0.42
     if "long_battery" in feats:
-        w["battery"] += 0.38
+        w["battery"] += 0.42
     if "high_cpu" in feats:
-        w["performance"] += 0.44
+        w["performance"] += 0.46
     if "gaming" in uses or "gaming_graphics" in feats:
-        w["gpu_compute"] += 0.40
+        w["gpu_compute"] += 0.44
         w["performance"] += 0.14
     if "ml_ai" in uses or "ai_ml" in feats:
-        w["gpu_compute"] += 0.42
+        w["gpu_compute"] += 0.44
         w["programming_fit"] += 0.28
         w["performance"] += 0.12
     if "cad_3d" in uses or "workstation" in uses or (
         "powerful_performance" in feats and "high_cpu" not in feats
     ):
-        w["performance"] += 0.30
+        w["performance"] += 0.32
         if "high_cpu" not in feats and any(
             k in uses for k in ("cad_3d", "workstation", "gaming", "ml_ai")
         ):
-            w["gpu_compute"] += 0.28
+            w["gpu_compute"] += 0.30
     if "creator" in uses or "video_editing" in feats:
-        w["display"] += 0.20
+        w["display"] += 0.22
         w["performance"] += 0.18
         w["gpu_compute"] += 0.12
     if "coding" in uses or "programming" in feats:
-        w["programming_fit"] += 0.34
+        w["programming_fit"] += 0.38
         w["battery"] += 0.06
     if "upgradeable_ram" in feats:
         w["programming_fit"] += 0.06
     if "quiet_cool" in feats:
-        w["build_quality"] += 0.06
+        w["build_quality"] += 0.08
 
     # Explicitly down-weight dimensions the user marked as secondary / less important.
     for sec_dim in intent.secondary_dimensions:
         if sec_dim in w:
-            w[sec_dim] = w[sec_dim] * 0.25
+            w[sec_dim] = w[sec_dim] * 0.20
 
     total = sum(w.values()) or 1.0
     return {k: round(v / total, 4) for k, v in w.items()}
@@ -1290,12 +1310,20 @@ def score_and_annotate_card(
                 "battery_runtime_wifi_h": hw["battery_runtime_wifi_h"],
             },
             "affordability_confidence": (
-                "confirmed_indian_retail"
-                if card.get("price_source_kind") in {"verified_indian_live", "cached_indian_retailer"}
+                "confirmed_official_brand_india"
+                if card.get("price_source_kind") == "official_brand_indian"
                 else (
-                    "international_reference_only"
-                    if card.get("price_source_kind") == "converted_international_reference"
-                    else "unverified_price_unavailable"
+                    "confirmed_indian_retail"
+                    if card.get("price_source_kind") in {"verified_indian_live", "cached_indian_retailer"}
+                    else (
+                        "international_reference_only"
+                        if card.get("price_source_kind") == "converted_international_reference"
+                        else (
+                            "community_reference_only"
+                            if card.get("price_source_kind") == "community_verified"
+                            else "unverified_price_unavailable"
+                        )
+                    )
                 )
             ),
             "rank_tier": rank_tier,
@@ -1897,6 +1925,7 @@ def select_best_recommendation(
         "brand": winner.get("brand"),
         "price_inr": winner.get("price_inr"),
         "price_source_kind": winner.get("price_source_kind"),
+        "price_provenance": winner.get("price_provenance"),
         "budget_status": winner.get("budget_status"),
         "match_score": winner.get("match_score"),
         "ranking_score": winner.get("ranking_score"),

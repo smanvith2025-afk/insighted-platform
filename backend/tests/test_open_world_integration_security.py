@@ -34,6 +34,7 @@ from app.modules.discovery.open_world.search_providers import (
     OpenIcecatAdapter,
     SourceDiscoveryBatch,
 )
+from app.modules.discovery.open_world.source_registry import SOURCE_PROFILES
 from app.modules.pricing.models import Offer, PriceHistory, ProviderConfig, Seller
 
 
@@ -274,10 +275,12 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
 
             src_r = await client.get("/api/v1/discovery/sources")
             assert src_r.status_code == 200
-            assert src_r.json()["meta"]["total"] == 31
+            assert src_r.json()["meta"]["total"] == len(SOURCE_PROFILES)
             by_key = {s["source_key"]: s for s in src_r.json()["data"]}
             assert by_key["amazon_india"]["activation_status"] == "approval_required"
-            assert by_key["apple_india"]["activation_status"] == "restricted"
+            assert by_key["apple_india"]["activation_status"] == "enabled"
+            assert by_key["microsoft_surface_in"]["activation_status"] == "restricted"
+            assert by_key["notebookcheck_catalog"]["activation_status"] == "disabled"
             assert by_key["open_icecat"]["activation_status"] == "enabled"
 
             job_r = await client.get(f"/api/v1/discovery/jobs/{created_jobs[0]}")

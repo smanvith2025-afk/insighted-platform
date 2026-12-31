@@ -290,4 +290,133 @@ describe("Student-first unified discovery UI/UX", () => {
     expect(screen.getByText(/vs\. Runner-up: LG Gram 16/i)).toBeInTheDocument();
     expect(screen.getByText(/Verified measured battery endurance:/i)).toBeInTheDocument();
   });
+
+  it("distinguishes Official Brand Store, Trusted Indian Retailer, and User / Community Ref. badges with dynamic weights", () => {
+    const baseItem = {
+      product_id: "p1",
+      variant_id: "v1",
+      slug: "test-laptop",
+      title: "Test Laptop 14",
+      brand: "ASUS",
+      variant_label: "16GB · 1TB",
+      model_number: "TEST-14",
+      is_demo_seed: false,
+      origin: "open_world_discovered",
+      specifications: [],
+      freshness_tier: "recent_24h",
+      price_inr: "149990.00",
+      price_notice: null,
+      ranking_breakdown: {
+        weights: { display: 0.45, battery: 0.35, performance: 0.2 },
+        dimensions: { display: 90, battery: 82, performance: 78 },
+        verified_attributes: ["display", "battery"],
+        missing_attributes: [],
+        review_scope: "exact_config" as const,
+      },
+    };
+
+    const { rerender } = render(
+      <UnifiedProductCard
+        item={{
+          ...baseItem,
+          price_state: "live",
+          price_source_kind: "official_brand_indian",
+          price_provenance: {
+            price_source_kind: "official_brand_indian",
+            price_label: "Official Brand Store (ASUS India Official Store)",
+            source_trust_tier: "official_brand_store",
+            source_tier_label: "Official Brand Store",
+            is_official_brand: true,
+            is_trusted_source: true,
+            is_reference_price: false,
+            is_international_reference: false,
+            is_family_level_price: false,
+            match_level: "exact_configuration",
+            seller_name: "ASUS India Official Store",
+            source_url: "https://in.store.asus.com/test",
+            native_price: "149990.00",
+            native_currency: "INR",
+            fx_rate_to_inr: null,
+            fx_source: null,
+            fx_observed_at: null,
+            note: null,
+          },
+        }}
+        selectedForCompare={false}
+        onToggleCompare={() => {}}
+      />,
+    );
+    expect(screen.getByText("Official Brand Store")).toBeInTheDocument();
+    expect(screen.getByText(/Source: ASUS India Official Store/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Why it ranked here/i }));
+    expect(screen.getByText("(45%)")).toBeInTheDocument();
+    expect(screen.getByText("(35%)")).toBeInTheDocument();
+
+    rerender(
+      <UnifiedProductCard
+        item={{
+          ...baseItem,
+          price_state: "live",
+          price_source_kind: "verified_indian_live",
+          price_provenance: {
+            price_source_kind: "verified_indian_live",
+            price_label: "Verified Indian offer (PrimeABGB India)",
+            source_trust_tier: "trusted_indian_retailer",
+            source_tier_label: "Trusted Indian Retailer",
+            is_official_brand: false,
+            is_trusted_source: true,
+            is_reference_price: false,
+            is_international_reference: false,
+            is_family_level_price: false,
+            match_level: "exact_configuration",
+            seller_name: "PrimeABGB India",
+            source_url: "https://www.primeabgb.com/test",
+            native_price: "149990.00",
+            native_currency: "INR",
+            fx_rate_to_inr: null,
+            fx_source: null,
+            fx_observed_at: null,
+            note: null,
+          },
+        }}
+        selectedForCompare={false}
+        onToggleCompare={() => {}}
+      />,
+    );
+    expect(screen.getByText("Trusted Indian Retailer · Live")).toBeInTheDocument();
+
+    rerender(
+      <UnifiedProductCard
+        item={{
+          ...baseItem,
+          price_state: "community_verified",
+          price_source_kind: "community_verified",
+          price_provenance: {
+            price_source_kind: "community_verified",
+            price_label: "Community-verified price",
+            source_trust_tier: "community_verified",
+            source_tier_label: "User / Community Reference",
+            is_official_brand: false,
+            is_trusted_source: false,
+            is_reference_price: false,
+            is_international_reference: false,
+            is_family_level_price: false,
+            match_level: "exact_configuration",
+            seller_name: "Amazon India (User-Confirmed Reference)",
+            source_url: "https://www.amazon.in/dp/B0CY2LDT1S",
+            native_price: "170000.00",
+            native_currency: "INR",
+            fx_rate_to_inr: null,
+            fx_source: null,
+            fx_observed_at: null,
+            note: "User-confirmed reference.",
+          },
+        }}
+        selectedForCompare={false}
+        onToggleCompare={() => {}}
+      />,
+    );
+    expect(screen.getByText("User / Community Ref.")).toBeInTheDocument();
+  });
 });

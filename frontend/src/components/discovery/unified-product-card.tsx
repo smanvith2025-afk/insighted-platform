@@ -145,29 +145,43 @@ function CategorySilhouette({ kind, brand }: { kind: ReturnType<typeof getCatego
   );
 }
 
-function priceBadge(state: string, sourceKind?: string): { label: string; style: React.CSSProperties } {
+function priceBadge(
+  state: string,
+  sourceKind?: string,
+  provenance?: PriceProvenanceInfo | null,
+): { label: string; style: React.CSSProperties } {
+  if (
+    sourceKind === "official_brand_indian" ||
+    provenance?.is_official_brand ||
+    provenance?.source_trust_tier === "official_brand_store"
+  ) {
+    return {
+      label: "Official Brand Store",
+      style: { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "var(--ok-border)" },
+    };
+  }
   if (sourceKind === "converted_international_reference") {
     return {
-      label: "Intl. ref. (est.)",
+      label: "Trusted Lab Intl. Ref.",
       style: { backgroundColor: "var(--accent-soft)", color: "var(--accent)", borderColor: "var(--border-subtle)" },
     };
   }
   if (state === "live" || sourceKind === "verified_indian_live") {
     return {
-      label: "Indian live",
+      label: "Trusted Indian Retailer · Live",
       style: { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "var(--ok-border)" },
+    };
+  }
+  if (state === "community_verified" || sourceKind === "community_verified") {
+    return {
+      label: "User / Community Ref.",
+      style: { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)", borderColor: "var(--warn-border)" },
     };
   }
   if (state === "cached" || sourceKind === "cached_indian_retailer") {
     return {
-      label: "Indian cached",
+      label: "Trusted Indian Retailer",
       style: { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)", borderColor: "var(--warn-border)" },
-    };
-  }
-  if (state === "community_verified") {
-    return {
-      label: "Community verified",
-      style: { backgroundColor: "var(--accent-soft)", color: "var(--accent)", borderColor: "var(--border-subtle)" },
     };
   }
   return {
@@ -228,10 +242,10 @@ export function UnifiedProductCard({
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
 
   const kind = getCategoryKind(item.title);
-  const pBadge = priceBadge(item.price_state, item.price_source_kind);
+  const prov = item.price_provenance;
+  const pBadge = priceBadge(item.price_state, item.price_source_kind, prov);
   const eBadge = evidenceBadge(item.evidence_confidence);
   const verifiedSpecCount = item.specifications.filter((s) => s.is_verified).length;
-  const prov = item.price_provenance;
   const bStat = item.budget_status;
   const showBudgetPill = bStat && bStat.status !== "no_budget_limit" && bStat.status !== "price_unavailable";
 
@@ -369,6 +383,29 @@ export function UnifiedProductCard({
                 {pBadge.label}
               </span>
             </div>
+            {prov?.seller_name && (
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-[var(--text-muted)]">
+                {prov.source_url?.startsWith("https://") ? (
+                  <a
+                    href={prov.source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 truncate hover:text-[var(--accent)] hover:underline"
+                  >
+                    Source: {prov.seller_name}
+                    <ArrowUpRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span className="truncate">Source: {prov.seller_name}</span>
+                )}
+              </div>
+            )}
+            {item.secondary_price_reference && (
+              <div className="text-[10px] text-[var(--text-muted)]">
+                Also: {formatINR(Number(item.secondary_price_reference.price_inr))} (
+                {item.secondary_price_reference.source_tier_label ?? "Intl. ref."})
+              </div>
+            )}
             {(prov?.is_international_reference && prov.native_price && prov.native_currency) || showBudgetPill ? (
               <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
                 {prov?.is_international_reference && prov.native_price && prov.native_currency ? (
@@ -539,16 +576,23 @@ export function UnifiedProductCard({
               <ExpandableSection isOpen={showRanking}>
                 <div className="mt-2 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[11px] text-[var(--text-secondary)]">
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                    {Object.entries(item.ranking_breakdown.dimensions).map(([dim, val]) => (
-                      <div key={dim} className="flex items-center justify-between gap-2">
-                        <span className="capitalize text-[var(--text-muted)]">
-                          {dim.replace(/_/g, " ")}
-                        </span>
-                        <span className="tabular-nums font-mono text-[var(--text-primary)]">
-                          {val === null ? "Unknown" : `${Math.round(val)}/100`}
-                        </span>
-                      </div>
-                    ))}
+                    {Object.entries(item.ranking_breakdown.dimensions).map(([dim, val]) => {
+                      const wt = item.ranking_breakdown?.weights?.[dim];
+                      const wtPct = typeof wt === "number" && wt > 0 ? Math.round(wt * 100) : null;
+                      return (
+                        <div key={dim} className="flex items-center justify-between gap-2">
+                          <span className="capitalize text-[var(--text-muted)]">
+                            {dim.replace(/_/g, " ")}
+                            {wtPct !== null ? (
+                              <span className="ml-1 font-mono text-[9px] opacity-75">({wtPct}%)</span>
+                            ) : null}
+                          </span>
+                          <span className="tabular-nums font-mono text-[var(--text-primary)]">
+                            {val === null ? "Unknown" : `${Math.round(val)}/100`}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                   {item.failed_requirements && item.failed_requirements.length > 0 && (
                     <div style={{ color: "var(--warn-text)" }}>

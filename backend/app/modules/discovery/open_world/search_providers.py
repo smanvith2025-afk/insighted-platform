@@ -781,14 +781,14 @@ class SearXNGSearchAdapter:
 def build_default_open_world_adapters() -> dict[str, OpenWorldSourceAdapter]:
     """Instantiate default compliant adapters for the Open-World Discovery orchestrator."""
     from app.modules.discovery.open_world.live_adapters import (
+        AppleIndiaStoreAdapter,
         AsusIndiaCatalogAdapter,
-        NotebookcheckAdapter,
         PrimeABGBIndiaAdapter,
         VishalPeripheralsIndiaAdapter,
     )
 
     return {
-        "notebookcheck_catalog": NotebookcheckAdapter(),
+        "apple_india": AppleIndiaStoreAdapter(),
         "asus_india_catalog": AsusIndiaCatalogAdapter(),
         "primeabgb_in": PrimeABGBIndiaAdapter(),
         "vishal_peripherals_in": VishalPeripheralsIndiaAdapter(),

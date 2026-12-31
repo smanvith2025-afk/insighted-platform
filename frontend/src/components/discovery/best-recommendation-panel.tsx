@@ -75,10 +75,38 @@ export function BestRecommendationPanel({
             {recommendation.price_inr !== null ? formatINR(Number(recommendation.price_inr)) : "Price unavailable"}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            {isIntlRef && (
+            {recommendation.price_provenance?.source_tier_label ? (
+              <span
+                className="rounded border px-2 py-0.5 font-medium"
+                style={
+                  recommendation.price_provenance.is_official_brand
+                    ? { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "var(--ok-border)" }
+                    : recommendation.price_provenance.is_trusted_source
+                      ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)", borderColor: "var(--border-subtle)" }
+                      : { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)", borderColor: "var(--warn-border)" }
+                }
+              >
+                {recommendation.price_provenance.source_tier_label}
+              </span>
+            ) : isIntlRef ? (
               <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-muted)]">
                 Converted intl. reference
               </span>
+            ) : null}
+            {recommendation.price_provenance?.seller_name && (
+              recommendation.price_provenance.source_url?.startsWith("https://") ? (
+                <a
+                  href={recommendation.price_provenance.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-[var(--text-muted)] hover:text-[var(--accent)] hover:underline"
+                >
+                  {recommendation.price_provenance.seller_name}
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </a>
+              ) : (
+                <span className="text-[var(--text-muted)]">{recommendation.price_provenance.seller_name}</span>
+              )
             )}
             {recommendation.budget_status &&
               recommendation.budget_status.status !== "no_budget_limit" && (

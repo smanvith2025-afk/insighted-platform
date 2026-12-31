@@ -101,7 +101,18 @@ export function ResearchProgressPanel({
                 <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
                 Research summary
               </span>
-              {metaInfo.cache_hit && (
+              {metaInfo.live_search_executed || !metaInfo.cache_hit ? (
+                <span
+                  className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px]"
+                  style={{
+                    backgroundColor: "var(--ok-bg)",
+                    color: "var(--ok-text)",
+                    borderColor: "var(--ok-border)",
+                  }}
+                >
+                  Live search
+                </span>
+              ) : (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                   Cached snapshot
                 </span>
@@ -144,6 +155,7 @@ export function ResearchProgressPanel({
               {sources.map((src, idx) => {
                 const key = String(src.source_key ?? `source-${idx}`);
                 const st = String(src.status ?? "unknown");
+                const tierLabel = src.trust_tier_label ? String(src.trust_tier_label) : null;
                 const count =
                   typeof src.candidates_extracted === "number" ? src.candidates_extracted : null;
                 const isOk = st === "succeeded";
@@ -153,13 +165,20 @@ export function ResearchProgressPanel({
                     key={`${key}-${idx}`}
                     className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[11px]"
                   >
-                    <span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--text-primary)]">
-                      {isOk ? (
-                        <Check className="h-3 w-3 shrink-0 text-[var(--ok-text)]" aria-hidden="true" />
-                      ) : (
-                        <Radio className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--text-primary)]">
+                        {isOk ? (
+                          <Check className="h-3 w-3 shrink-0 text-[var(--ok-text)]" aria-hidden="true" />
+                        ) : (
+                          <Radio className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                        )}
+                        <span className="truncate">{formatSourceName(key)}</span>
+                      </span>
+                      {tierLabel && (
+                        <span className="truncate pl-4 text-[9px] text-[var(--text-muted)]">
+                          {tierLabel}
+                        </span>
                       )}
-                      <span className="truncate">{formatSourceName(key)}</span>
                     </span>
                     <span
                       className="shrink-0 font-mono text-[10px]"

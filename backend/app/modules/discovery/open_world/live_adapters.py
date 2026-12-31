@@ -1082,7 +1082,7 @@ class AsusIndiaCatalogAdapter:
             search_key = "Zenbook OLED"
         else:
             search_key = "Vivobook"
-        effective_limit = self._max_items if (intent.brand or intent.product_family) else min(2, self._max_items)
+        effective_limit = self._max_items if (intent.brand or intent.product_family) else min(6, self._max_items)
         sys_code = "rog" if any(k in search_key.lower() for k in ("rog", "zephyrus", "strix")) else "asus"
         client = self._client()
         try:
@@ -1096,7 +1096,7 @@ class AsusIndiaCatalogAdapter:
                     "SearchType": "products",
                     "Pages": "1",
                     "PageSize": str(effective_limit),
-                    "Sort": "Recommended",
+                    "Sort": "Latest",
                 },
                 headers={"User-Agent": settings.discovery_bot_user_agent},
                 allowed_content_types=("application/json",),
@@ -1249,13 +1249,13 @@ class PrimeABGBIndiaAdapter:
         terms = _select_search_terms(intent, max_terms=2)
         if not intent.product_family and not intent.brand:
             # Brand-balanced INR price discovery across major OEMs carried by PrimeABGB
-            terms = ["Lenovo", "HP", "Acer", "Dell", "ASUS"]
+            terms = ["Lenovo", "HP", "Dell", "Acer", "ASUS", "MSI", "Apple"]
         client = self._client()
         cands: list[DiscoveredCandidatePayload] = []
         seen_urls: set[str] = set()
         last_err: str | None = None
 
-        for term in terms[:5]:
+        for term in terms[:7]:
             try:
                 resp = await client.request(
                     "GET",
@@ -1411,6 +1411,15 @@ class VishalPeripheralsIndiaAdapter:
                 allowed_content_types=("application/json",),
                 allow_404=True,
             )
+            if resp.status_code == 429:
+                elapsed = int((time.monotonic() - start) * 1000)
+                return SourceDiscoveryBatch(
+                    source_key=self.source_key,
+                    status="source_unavailable",
+                    failure_classification="rate_limited",
+                    reason="Vishal Peripherals temporarily rate-limited (HTTP 429).",
+                    latency_ms=elapsed,
+                )
             if resp.status_code == 200:
                 rows = json.loads(resp.body.decode("utf-8", errors="replace")).get("products") or []
                 for row in rows:
@@ -1440,5 +1449,336 @@ class VishalPeripheralsIndiaAdapter:
             discovered_urls=list(seen_urls),
             failure_classification="source_unavailable" if (last_err and not cands) else None,
             reason=None if cands else (last_err or "No matching Vishal Peripherals INR laptop offers found."),
+            latency_ms=elapsed,
+        )
+
+
+class AppleIndiaStoreAdapter:
+    """Official Apple India Store adapter (`robots.txt` permits `/in/shop/buy-mac/*`).
+
+    Extracts official MacBook Air & MacBook Pro configurations, specs, and INR prices
+    directly from Apple's Schema.org JSON-LD and `productSelectionData` bootstrap JSON.
+    """
+
+    source_key = "apple_india"
+    _BUY_PAGES: tuple[str, ...] = (
+        "https://www.apple.com/in/shop/buy-mac/macbook-air",
+        "https://www.apple.com/in/shop/buy-mac/macbook-pro",
+    )
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: DnsResolver | None = None,
+    ) -> None:
+        self._transport = transport
+        self._resolver = resolver
+
+    def _client(self) -> SafeHttpClient:
+        return SafeHttpClient(
+            provider_key=self.source_key,
+            allowed_hosts=("www.apple.com",),
+            read_timeout=8.0,
+            max_bytes=2_097_152,
+            max_retries=1,
+            transport=self._transport,
+            resolver=self._resolver,
+        )
+
+    @staticmethod
+    def _screen_inches_label(raw_size: str, family_name: str) -> str:
+        low = raw_size.lower()
+        is_pro = "pro" in family_name.lower()
+        if "13" in low:
+            return "13.6 in"
+        if "15" in low:
+            return "15.3 in"
+        if "14" in low:
+            return "14.2 in"
+        if "16" in low:
+            return "16.2 in"
+        return "14.2 in" if is_pro else "13.6 in"
+
+    @staticmethod
+    def _parse_chip_from_part(part_no: str, default_chip: str = "Apple Silicon") -> tuple[str, int | None]:
+        year_m = re.search(r"(202[3-9])", part_no)
+        gen_year = int(year_m.group(1)) if year_m else None
+        up = part_no.upper()
+        if "M5PRO" in up and "M5MAX" in up:
+            return "Apple M5 Pro / Max", gen_year
+        if "M4PRO" in up and "M4MAX" in up:
+            return "Apple M4 Pro / Max", gen_year
+        chip_m = re.search(r"(?:^|[^A-Z0-9])(M[1-6](?:[\s_-]?(?:PRO|MAX|ULTRA))?)(?:[^A-Z0-9]|$)", up)
+        if chip_m:
+            raw = re.sub(r"[\s_-]+", " ", chip_m.group(1)).strip()
+            raw = re.sub(r"^(M\d)(PRO|MAX|ULTRA)$", r"\1 \2", raw)
+            raw = raw.replace("PRO", "Pro").replace("MAX", "Max").replace("ULTRA", "Ultra")
+            return f"Apple {raw}", gen_year
+        return default_chip, gen_year
+
+    @staticmethod
+    def parse_apple_buy_page(
+        page_html: str,
+        *,
+        source_url: str,
+    ) -> list[DiscoveredCandidatePayload]:
+        """Parse official Apple India Mac buy page HTML into distinct config candidates."""
+        product_ld: dict[str, Any] = {}
+        for raw_b in re.findall(
+            r'<script[^>]+type="application/ld\+json"[^>]*>(.*?)</script>',
+            page_html,
+            re.S | re.I,
+        ):
+            try:
+                obj = json.loads(raw_b)
+                if isinstance(obj, dict) and obj.get("@type") == "Product":
+                    product_ld = obj
+                    break
+            except Exception:
+                continue
+
+        base_name = re.sub(r"\s+", " ", str(product_ld.get("name") or "")).replace("\u00a0", " ").strip()
+        if not base_name:
+            base_name = "MacBook Pro" if "macbook-pro" in source_url.lower() else "MacBook Air"
+        if "macbook" not in base_name.lower():
+            return []
+
+        image_url: str | None = None
+        ld_img = product_ld.get("image")
+        if isinstance(ld_img, str) and ld_img.startswith("https://"):
+            image_url = ld_img
+        elif isinstance(ld_img, list) and ld_img and isinstance(ld_img[0], str) and ld_img[0].startswith("https://"):
+            image_url = ld_img[0]
+
+        low_price_inr: Decimal | None = None
+        offers_ld = product_ld.get("offers")
+        offer_items = offers_ld if isinstance(offers_ld, list) else ([offers_ld] if isinstance(offers_ld, dict) else [])
+        for off_obj in offer_items:
+            if not isinstance(off_obj, dict):
+                continue
+            ccy = str(off_obj.get("priceCurrency") or "").upper()
+            raw_lp = off_obj.get("lowPrice") if off_obj.get("lowPrice") is not None else off_obj.get("price")
+            if ccy == "INR" and raw_lp is not None:
+                try:
+                    val = Decimal(str(raw_lp)).quantize(Decimal("0.01"))
+                    if val > 0:
+                        low_price_inr = val
+                        break
+                except InvalidOperation:
+                    continue
+
+        is_pro = "pro" in base_name.lower()
+        panel_type = "Mini-LED" if is_pro else "IPS"
+        default_res = "3024 X 1964" if is_pro else "2560 X 1664"
+        default_hz = "120 Hz" if is_pro else "60 Hz"
+        default_nits = "1000 nits" if is_pro else "500 nits"
+
+        psd_products: list[dict[str, Any]] = []
+        idx = page_html.find("productSelectionData:")
+        if idx != -1:
+            brace = page_html.find("{", idx)
+            if brace != -1:
+                try:
+                    psd, _ = json.JSONDecoder().raw_decode(page_html, brace)
+                    if isinstance(psd, dict) and isinstance(psd.get("products"), list):
+                        psd_products = [p for p in psd["products"] if isinstance(p, dict)]
+                except Exception:
+                    psd_products = []
+
+        candidates: list[DiscoveredCandidatePayload] = []
+        seen_configs: set[tuple[str, str, str]] = set()
+
+        for prod in psd_products:
+            dims = prod.get("dimensions") or {}
+            if not isinstance(dims, dict):
+                continue
+            part_no = str(prod.get("aosContainerPartNumber") or prod.get("btrOrFdPartNumber") or "").strip()
+            screen_raw = str(dims.get("chassis-dimensionScreensize") or dims.get("dimensionScreensize") or "").strip()
+            cores_raw = str(dims.get("processor-cpuCoreCount-gpuCoreCount") or "").strip()
+            chip_label, gen_year = AppleIndiaStoreAdapter._parse_chip_from_part(part_no)
+            size_digit_m = re.search(r"(13|14|15|16)", screen_raw)
+            if not size_digit_m:
+                size_digit_m = re.search(r"(?:^|[^0-9])(13|14|15|16)(?:_?INCH)", part_no, re.I)
+            size_key = size_digit_m.group(1) if size_digit_m else ("14" if is_pro else "13")
+            dedup_key = (base_name.lower(), size_key, f"{chip_label}:{cores_raw}".lower())
+            if dedup_key in seen_configs:
+                continue
+            seen_configs.add(dedup_key)
+
+            inches = AppleIndiaStoreAdapter._screen_inches_label(size_key, base_name)
+            fam_name = f"Apple {base_name} {size_key}"
+            fam_slug = slugify(fam_name, max_len=140)
+            cpu_text = chip_label
+            gpu_text = f"{chip_label} Integrated GPU"
+            if "-" in cores_raw:
+                cpu_c, gpu_c = cores_raw.split("-", 1)
+                if cpu_c.isdigit() and gpu_c.isdigit():
+                    cpu_text = f"{chip_label} ({cpu_c}-core CPU / {gpu_c}-core GPU)"
+                    gpu_text = f"{chip_label} {gpu_c}-core GPU"
+
+            specs: dict[str, str] = {
+                "cpu": cpu_text,
+                "gpu": gpu_text,
+                "display_inches": inches,
+                "panel_type": panel_type,
+                "resolution": "3456 X 2234" if (is_pro and size_key == "16") else ("2880 X 1864" if size_key == "15" else default_res),
+                "refresh_hz": default_hz,
+                "brightness_nits": default_nits,
+                "os": "macOS",
+            }
+            ram_dim = str(dims.get("dimensionMemory") or "").strip()
+            stor_dim = str(dims.get("dimensionCapacity") or "").strip()
+            if ram_dim and re.search(r"\d+\s*gb", ram_dim, re.I):
+                specs["ram_gb"] = ram_dim.upper()
+            if stor_dim and re.search(r"\d+\s*(?:gb|tb)", stor_dim, re.I):
+                specs["storage_gb"] = stor_dim.upper()
+
+            title_bits = [fam_name, chip_label.replace("Apple ", "")]
+            if cores_raw and "-" in cores_raw:
+                cpu_c, gpu_c = cores_raw.split("-", 1)
+                if cpu_c.isdigit() and gpu_c.isdigit():
+                    title_bits.append(f"{cpu_c}c/{gpu_c}g")
+            if gen_year:
+                title_bits.append(f"({gen_year})")
+            title = " ".join(title_bits)[:300]
+
+            # Attach official Apple India base INR price ONLY when confirmed in JSON-LD
+            offer: ExtractedOffer | None = None
+            if low_price_inr is not None:
+                offer = ExtractedOffer(
+                    seller_url=source_url,
+                    selling_price=low_price_inr,
+                    currency="INR",
+                    availability="in_stock",
+                    is_family_level_price=False,
+                    raw_price_text=f"₹{low_price_inr} (Apple India Official Store starting price)",
+                )
+
+            core_tag = f"-{cores_raw.replace('-', 'C')}" if cores_raw else ""
+            sku_code = re.sub(
+                r"[^A-Z0-9_-]",
+                "",
+                f"APL-{base_name.replace(' ', '')[:6]}-{size_key}-{chip_label.replace('Apple ', '').replace(' ', '').replace('/', '')}{core_tag}".upper(),
+            )[:64]
+            candidates.append(
+                DiscoveredCandidatePayload(
+                    source_key="apple_india",
+                    source_url=source_url,
+                    title=title,
+                    brand="Apple",
+                    category_slug="laptops-workstations",
+                    model_number=sku_code,
+                    sku=sku_code,
+                    region_code="IN",
+                    specifications=specs,
+                    raw_evidence={
+                        "apple_part": part_no,
+                        "family_name": fam_name,
+                        "price_note": "Official Apple India Store starting INR price from JSON-LD AggregateOffer.",
+                    },
+                    evidence_type="manufacturer_official",
+                    extractor_used="json_ld",
+                    source_type="manufacturer_public",
+                    extraction_confidence=Decimal("0.940"),
+                    offer=offer,
+                    seller_name="Apple India Official Store" if offer else None,
+                    seller_domain="www.apple.com" if offer else None,
+                    family_slug=fam_slug,
+                    family_name=fam_name,
+                    generation_year=gen_year,
+                    image_url=image_url,
+                    identity_status="verified",
+                )
+            )
+
+        # Fallback if Apple page lacked productSelectionData but had valid Product JSON-LD
+        if not candidates and low_price_inr is not None:
+            fam_name = f"Apple {base_name}"
+            fam_slug = slugify(fam_name, max_len=140)
+            sku_code = f"APL-{re.sub(r'[^A-Z0-9]', '', base_name.upper())}-IN"
+            candidates.append(
+                DiscoveredCandidatePayload(
+                    source_key="apple_india",
+                    source_url=source_url,
+                    title=fam_name,
+                    brand="Apple",
+                    category_slug="laptops-workstations",
+                    model_number=sku_code,
+                    sku=sku_code,
+                    region_code="IN",
+                    specifications={
+                        "panel_type": panel_type,
+                        "os": "macOS",
+                    },
+                    raw_evidence={"family_name": fam_name},
+                    evidence_type="manufacturer_official",
+                    extractor_used="json_ld",
+                    source_type="manufacturer_public",
+                    extraction_confidence=Decimal("0.900"),
+                    offer=ExtractedOffer(
+                        seller_url=source_url,
+                        selling_price=low_price_inr,
+                        currency="INR",
+                        availability="in_stock",
+                        is_family_level_price=False,
+                        raw_price_text=f"₹{low_price_inr} (Apple India Official Store)",
+                    ),
+                    seller_name="Apple India Official Store",
+                    seller_domain="www.apple.com",
+                    family_slug=fam_slug,
+                    family_name=fam_name,
+                    image_url=image_url,
+                    identity_status="verified",
+                )
+            )
+
+        return candidates[:6]
+
+    async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
+        _ = source
+        start = time.monotonic()
+        if intent.brand and intent.brand.lower() != "apple":
+            return SourceDiscoveryBatch(
+                source_key=self.source_key,
+                status="no_product_exists",
+                reason=f"Skipped Apple India Official Store for brand={intent.brand}.",
+                latency_ms=int((time.monotonic() - start) * 1000),
+            )
+        client = self._client()
+        cands: list[DiscoveredCandidatePayload] = []
+        urls_used: list[str] = []
+        last_err: str | None = None
+        for buy_url in self._BUY_PAGES:
+            try:
+                resp = await client.request(
+                    "GET",
+                    buy_url,
+                    headers={"User-Agent": settings.discovery_bot_user_agent},
+                    allowed_content_types=("text/html", "application/xhtml+xml"),
+                    allow_404=True,
+                )
+                if resp.status_code != 200:
+                    last_err = f"Apple India Store returned HTTP {resp.status_code}."
+                    continue
+                urls_used.append(buy_url)
+                parsed = self.parse_apple_buy_page(
+                    resp.body.decode("utf-8", errors="replace"),
+                    source_url=buy_url,
+                )
+                cands.extend(parsed)
+            except SafeHttpError as exc:
+                last_err = str(exc)
+            except Exception as exc:
+                last_err = type(exc).__name__
+
+        elapsed = int((time.monotonic() - start) * 1000)
+        return SourceDiscoveryBatch(
+            source_key=self.source_key,
+            status="succeeded" if cands else ("source_unavailable" if last_err else "no_product_exists"),
+            candidates=cands,
+            discovered_urls=urls_used,
+            failure_classification="source_unavailable" if (last_err and not cands) else None,
+            reason=None if cands else (last_err or "No matching Apple India Official Store configs found."),
             latency_ms=elapsed,
         )

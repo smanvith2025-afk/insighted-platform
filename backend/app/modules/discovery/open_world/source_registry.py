@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import new_uuid7
 from app.modules.discovery.open_world.models import DiscoverySource
+from app.modules.discovery.open_world.source_trust import classify_source_trust
 
 
 @dataclass(frozen=True)
@@ -59,16 +60,16 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         robots_policy_status="allowed",
         api_feed_available=False,
         browser_required=False,
-        supports_product_info=True,
+        supports_product_info=False,
         supports_offers=False,
         supports_prices=False,
         rpm_limit=12,
         daily_limit=400,
         freshness_ttl_minutes=1440,
-        activation_status="enabled",
+        activation_status="disabled",
         attribution_requirement="Always link back to the original Notebookcheck review page.",
         retention_policy_note="Short review summaries, numeric scores, and factual specs only.",
-        notes="Multi-brand generations/configurations, deep lab specs, and independent review scores.",
+        notes="Disabled for product specs and pricing; InsightEd sources specs & INR prices exclusively from official brand websites and trusted Indian retailers.",
     ),
     SourceProfileSpec(
         source_key="asus_india_catalog",
@@ -84,14 +85,14 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         api_feed_available=True,
         browser_required=False,
         supports_product_info=True,
-        supports_offers=False,
-        supports_prices=False,
+        supports_offers=True,
+        supports_prices=True,
         rpm_limit=20,
         daily_limit=600,
         freshness_ttl_minutes=720,
         activation_status="enabled",
         attribution_requirement="Link to official ASUS / ROG India product page.",
-        notes="Exact Indian SalesModelName SKUs, PartNo, ModelSpec, and official CDN images.",
+        notes="Exact Indian SalesModelName SKUs, PartNo, ModelSpec, official eStore prices when published, and CDN images.",
     ),
     SourceProfileSpec(
         source_key="vishal_peripherals_in",
@@ -485,25 +486,26 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
     ),
     SourceProfileSpec(
         source_key="apple_india",
-        display_name="Apple India",
+        display_name="Apple India Official Store",
         domain="www.apple.com",
         allowed_hosts=("www.apple.com",),
         source_category="manufacturer",
         discovery_method="structured_page",
         extraction_method="json_ld",
-        permission_status="restricted",
-        terms_review_status="restricted_by_tos",
-        robots_policy_status="partially_restricted",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
         api_feed_available=False,
-        browser_required=True,
+        browser_required=False,
         supports_product_info=True,
-        supports_offers=False,
-        supports_prices=False,
-        rpm_limit=5,
-        daily_limit=50,
-        freshness_ttl_minutes=1440,
-        activation_status="restricted",
-        notes="Direct automated scraping restricted by ToS; rely on authorized reseller feeds/Open Icecat.",
+        supports_offers=True,
+        supports_prices=True,
+        rpm_limit=10,
+        daily_limit=200,
+        freshness_ttl_minutes=360,
+        activation_status="enabled",
+        attribution_requirement="Link directly to official Apple India Store product page.",
+        notes="robots.txt permits /in/shop/buy-mac/*; extracts official Apple India MacBook Air & MacBook Pro configs and INR prices.",
     ),
     SourceProfileSpec(
         source_key="samsung_india",
@@ -788,8 +790,19 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
     for spec in SOURCE_PROFILES:
         if spec.source_key in by_key:
             row = by_key[spec.source_key]
-            # Upgrade capability metadata when a public source is activated in code
-            if spec.source_key == "primeabgb_in" and row.activation_status != spec.activation_status:
+            # Upgrade capability metadata when a public source is activated, expanded, or disabled in code
+            _sync_keys = {"primeabgb_in", "asus_india_catalog", "apple_india", "notebookcheck_catalog"}
+            if spec.source_key in _sync_keys and (
+                row.activation_status != spec.activation_status
+                or row.permission_status != spec.permission_status
+                or row.robots_policy_status != spec.robots_policy_status
+                or row.supports_product_info != spec.supports_product_info
+                or row.supports_offers != spec.supports_offers
+                or row.supports_prices != spec.supports_prices
+                or row.browser_required != spec.browser_required
+                or row.display_name != spec.display_name
+                or row.notes != spec.notes
+            ):
                 row.display_name = spec.display_name
                 row.allowed_hosts = list(spec.allowed_hosts)
                 row.discovery_method = spec.discovery_method
@@ -798,6 +811,10 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
                 row.terms_review_status = spec.terms_review_status
                 row.robots_policy_status = spec.robots_policy_status
                 row.api_feed_available = spec.api_feed_available
+                row.browser_required = spec.browser_required
+                row.supports_product_info = spec.supports_product_info
+                row.supports_offers = spec.supports_offers
+                row.supports_prices = spec.supports_prices
                 row.freshness_ttl_minutes = spec.freshness_ttl_minutes
                 row.activation_status = spec.activation_status
                 row.attribution_requirement = spec.attribution_requirement
@@ -845,6 +862,7 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
 
 def serialize_source_dto(src: DiscoverySource) -> dict[str, Any]:
     """Serialize a DiscoverySource safely without exposing any internal credentials."""
+    trust = classify_source_trust(source_key=src.source_key, url=f"https://{src.domain}")
     return {
         "id": str(src.id),
         "source_key": src.source_key,
@@ -852,6 +870,8 @@ def serialize_source_dto(src: DiscoverySource) -> dict[str, Any]:
         "domain": src.domain,
         "allowed_hosts": list(src.allowed_hosts or []),
         "source_category": src.source_category,
+        "trust_tier": trust["source_trust_tier"],
+        "trust_tier_label": trust["source_tier_label"],
         "discovery_method": src.discovery_method,
         "extraction_method": src.extraction_method,
         "permission_status": src.permission_status,

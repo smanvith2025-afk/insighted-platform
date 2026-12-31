@@ -141,6 +141,7 @@ function DiscoverExperience() {
             features: opts.features,
             sort: opts.sort,
             trigger_external: true,
+            live_search: true,
           });
           setMetaInfo(res.data);
           setResults(res.data.unified_results ?? []);
@@ -226,13 +227,23 @@ function DiscoverExperience() {
             </p>
           </div>
           {hasFilters && (
-            <button
-              type="button"
-              onClick={clearAll}
-              className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline"
-            >
-              Reset filters
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void executeSearch({ q: query, category, budgetMax, budgetMin, features, sort })}
+                className="ie-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              >
+                {loading ? "Refreshing…" : "Live refresh"}
+              </button>
+              <button
+                type="button"
+                onClick={clearAll}
+                className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline"
+              >
+                Reset filters
+              </button>
+            </div>
           )}
         </div>
 
@@ -409,6 +420,25 @@ function DiscoverExperience() {
             ))}
           </div>
         )}
+
+        {/* Dynamic feature importance weights derived purely from this query */}
+        {metaInfo?.dynamic_weights && Object.keys(metaInfo.dynamic_weights).length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-[var(--text-muted)]">Feature weights for this query:</span>
+            {Object.entries(metaInfo.dynamic_weights)
+              .filter(([, w]) => typeof w === "number" && w >= 0.05)
+              .sort((a, b) => b[1] - a[1])
+              .map(([dim, w]) => (
+                <span
+                  key={dim}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+                >
+                  <span className="font-sans capitalize">{dim.replace(/_/g, " ")}</span>
+                  <strong className="text-[var(--text-primary)]">{Math.round(w * 100)}%</strong>
+                </span>
+              ))}
+          </div>
+        )}
       </div>
 
       {/* Error */}
@@ -491,7 +521,7 @@ function DiscoverExperience() {
                       Products with Price Available ({priced.length})
                     </h2>
                     <p className="text-xs text-[var(--text-muted)]">
-                      Ranked by query-specific fit and confidence; includes Indian retail offers and converted international references.
+                      Official brand store and trusted Indian retailer prices in INR — ranked dynamically for your query requirements.
                     </p>
                   </div>
                 </div>

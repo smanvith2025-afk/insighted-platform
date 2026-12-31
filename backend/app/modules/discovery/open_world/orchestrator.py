@@ -26,11 +26,14 @@ from app.modules.discovery.open_world.identity_and_evidence import resolve_and_v
 from app.modules.discovery.open_world.integrator import format_canonical_card, integrate_candidate
 from app.modules.discovery.open_world.models import DiscoveryCandidate, DiscoveryJob, DiscoverySource
 from app.modules.discovery.open_world.notebookcheck_price import (
+    classify_offer_provenance,
+    is_international_reference_offer,
     select_best_offer_with_provenance,
 )
 from app.modules.discovery.open_world.query_understanding import DiscoveryIntent, understand_query
 from app.modules.discovery.open_world.ranking import (
     build_benchmarks_summary,
+    compute_intent_weights,
     score_and_annotate_card as _brand_neutral_score,
     select_best_recommendation as _select_best_recommendation,
     sort_and_group_cards as _sort_and_group_cards,
@@ -42,6 +45,7 @@ from app.modules.discovery.open_world.search_providers import (
     build_default_open_world_adapters,
 )
 from app.modules.discovery.open_world.source_registry import seed_discovery_sources
+from app.modules.discovery.open_world.source_trust import classify_source_trust
 from app.modules.pricing.models import Offer, Seller
 from app.modules.reviews.models import (
     BenchmarkMeasurement,
@@ -49,7 +53,7 @@ from app.modules.reviews.models import (
     Review,
     ReviewTopicSentiment,
 )
-from app.modules.specifications.models import ProductSpecification
+from app.modules.specifications.models import ProductSpecification, SourceProvenance
 
 logger = structlog.get_logger(__name__)
 
@@ -207,14 +211,13 @@ def _sort_unified_cards(
     )
 
 
-async def find_local_matches(
+async def retrieve_local_candidates(
     db: AsyncSession,
     intent: DiscoveryIntent,
     *,
-    limit: int = 24,
-    sort_by: str = "relevance",
-) -> tuple[list[dict[str, Any]], bool]:
-    """Search canonical catalogue semantically without brittle AND-token poisoning."""
+    limit: int = 250,
+) -> tuple[list[dict[str, Any]], set[uuid.UUID], bool]:
+    """Retrieve unranked canonical local candidates WITHOUT pre-scoring or pre-sorting."""
     exact_found = False
     exact_ids: set[uuid.UUID] = set()
     variants: list[ProductVariant] = []
@@ -279,7 +282,7 @@ async def find_local_matches(
             )
         stmt = stmt.where(or_(*or_terms))
 
-    rows = (await db.execute(stmt.limit(250))).scalars().all()
+    rows = (await db.execute(stmt.limit(limit))).scalars().all()
     for r in rows:
         if r.id not in seen_ids:
             variants.append(r)
@@ -306,6 +309,18 @@ async def find_local_matches(
                 seen_ids.add(r.id)
 
     raw_cards = await _hydrate_variant_cards(db, variants)
+    return raw_cards, exact_ids, exact_found
+
+
+async def find_local_matches(
+    db: AsyncSession,
+    intent: DiscoveryIntent,
+    *,
+    limit: int = 24,
+    sort_by: str = "relevance",
+) -> tuple[list[dict[str, Any]], bool]:
+    """Search canonical catalogue semantically and rank strictly for `intent`."""
+    raw_cards, exact_ids, exact_found = await retrieve_local_candidates(db, intent, limit=250)
 
     # Smart budget handling: keep within-budget, unpriced, AND strong matches slightly over budget (<=22%)
     # plus exceptional matches (>88 fit) substantially over budget with transparent labels.
@@ -353,14 +368,27 @@ async def _hydrate_variant_cards(
         else {}
     )
     specs_by_var: dict[uuid.UUID, list[ProductSpecification]] = {vid: [] for vid in var_ids}
+    spec_prov_ids: set[uuid.UUID] = set()
     for sp in (
         await db.execute(select(ProductSpecification).where(ProductSpecification.variant_id.in_(var_ids)))
     ).scalars().all():
         specs_by_var[sp.variant_id].append(sp)
-    offers_by_var: dict[uuid.UUID, list[tuple[Offer, str]]] = {vid: [] for vid in var_ids}
-    for off, sname in (
+        if sp.provenance_id is not None:
+            spec_prov_ids.add(sp.provenance_id)
+    prov_by_id: dict[uuid.UUID, SourceProvenance] = (
+        {
+            p.id: p
+            for p in (
+                await db.execute(select(SourceProvenance).where(SourceProvenance.id.in_(spec_prov_ids)))
+            ).scalars().all()
+        }
+        if spec_prov_ids
+        else {}
+    )
+    offers_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None]]] = {vid: [] for vid in var_ids}
+    for off, sname, stype in (
         await db.execute(
-            select(Offer, Seller.name)
+            select(Offer, Seller.name, Seller.seller_type)
             .join(Seller, Seller.id == Offer.seller_id)
             .where(
                 Offer.variant_id.in_(var_ids),
@@ -371,7 +399,7 @@ async def _hydrate_variant_cards(
             .order_by(Offer.current_price.asc())
         )
     ).all():
-        offers_by_var[off.variant_id].append((off, sname))
+        offers_by_var[off.variant_id].append((off, sname, stype))
 
     # Hydrate real review intelligence summary (professional + owner + topic counts)
     pro_by_var: dict[uuid.UUID, list[ProfessionalReview]] = {vid: [] for vid in var_ids}
@@ -449,7 +477,7 @@ async def _hydrate_variant_cards(
         var_obj = next((v for v in variants if v.id == var_id), None)
         if var_obj is None:
             continue
-        for off, _ in off_list:
+        for off, _, _ in off_list:
             if off.is_active and off.price_state != "unavailable" and off.current_price > Decimal("0"):
                 priced_by_prod.setdefault(var_obj.product_id, []).append(off.current_price)
 
@@ -460,7 +488,10 @@ async def _hydrate_variant_cards(
             continue
         brand = brands.get(prod.brand_id) if prod.brand_id else None
         var_offers = offers_by_var.get(var.id, [])
-        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(var_offers)
+        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
+            var_offers,
+            exclude_international_references=True,
+        )
         card = format_canonical_card(
             prod,
             var,
@@ -470,10 +501,37 @@ async def _hydrate_variant_cards(
             price_provenance=best_prov,
             secondary_price_reference=secondary_ref,
         )
+        # Attach distinct spec & price source attributions with trust tiers
+        spec_sources_seen: dict[str, dict[str, Any]] = {}
+        for sp in specs_by_var.get(var.id, []):
+            pr_obj = prov_by_id.get(sp.provenance_id) if sp.provenance_id else None
+            if pr_obj is None:
+                continue
+            src_key = pr_obj.provider_name or pr_obj.source_type
+            if src_key not in spec_sources_seen:
+                t_info = classify_source_trust(source_key=pr_obj.provider_name, url=pr_obj.source_url)
+                spec_sources_seen[src_key] = {
+                    "source_key": pr_obj.provider_name,
+                    "source_url": pr_obj.source_url,
+                    "source_trust_tier": t_info["source_trust_tier"],
+                    "source_tier_label": t_info["source_tier_label"],
+                    "is_official_brand": t_info["is_official_brand"],
+                    "is_trusted_source": t_info["is_trusted_source"],
+                }
+        card["source_attribution"] = list(spec_sources_seen.values())
+        card["all_price_sources"] = [
+            {
+                "price_inr": str(off.current_price),
+                "price_state": off.price_state,
+                **classify_offer_provenance(off, sname, stype),
+            }
+            for off, sname, stype in var_offers
+            if not is_international_reference_offer(off, sname)
+        ][:5]
         if best_offer is None:
             has_unverified_offer = any(
                 off.price_state == "unavailable" or off.availability == "out_of_stock"
-                for off, _ in var_offers
+                for off, _, _ in var_offers
             )
             has_specs_or_revs = bool(
                 specs_by_var.get(var.id)
@@ -576,16 +634,32 @@ def select_sources_for_intent(
     skipped: list[dict[str, Any]] = []
 
     brand_lower = (intent.brand or "").lower()
+    _always_report_keys = {
+        "lenovo_india",
+        "dell_india",
+        "hp_india",
+        "acer_india",
+        "amazon_india",
+        "flipkart_india",
+        "croma_india",
+        "reliance_digital_in",
+        "vijay_sales_in",
+    }
     for src in sources:
         if src.activation_status in {"restricted", "approval_required", "disabled"}:
-            # Record brand-relevant or marketplace gaps transparently
+            # Record brand-relevant, major official brand, and marketplace gaps transparently
             if (
                 src.source_category in {"marketplace", "retailer", "search_index"}
+                or src.source_key in _always_report_keys
                 or (brand_lower and brand_lower in src.source_key.lower())
             ):
+                src_trust = classify_source_trust(source_key=src.source_key, url=f"https://{src.domain}")
                 skipped.append(
                     {
                         "source_key": src.source_key,
+                        "display_name": src.display_name,
+                        "trust_tier": src_trust["source_trust_tier"],
+                        "trust_tier_label": src_trust["source_tier_label"],
                         "status": src.activation_status,
                         "failure_classification": (
                             "access_prohibited"
@@ -628,9 +702,9 @@ async def run_discovery_search(
     requested_by_user_id: uuid.UUID | None = None,
     adapters_override: dict[str, OpenWorldSourceAdapter] | None = None,
     per_source_timeout_seconds: float = 10.0,
-    bypass_cache: bool = False,
+    bypass_cache: bool = True,
 ) -> dict[str, Any]:
-    """Execute end-to-end real-time Open-World Product Discovery workflow."""
+    """Execute end-to-end live Open-World Product Discovery with zero pre-ranking."""
     await _incr_metric("requests")
     await seed_discovery_sources(db)
 
@@ -644,15 +718,17 @@ async def run_discovery_search(
         filters=filters,
         features=features,
     )
+    dynamic_weights = compute_intent_weights(intent)
     budget_res = _build_budget_resolution(intent)
-    # Independent internal catalogue retrieval (failures NEVER suppress external discovery!)
+    # Retrieve unranked local candidates — NO pre-scoring, pre-sorting, or brand capping before live merge!
     catalogue_status = "succeeded"
     catalogue_error: str | None = None
-    local_cards: list[dict[str, Any]] = []
+    raw_local_cards: list[dict[str, Any]] = []
+    exact_ids: set[uuid.UUID] = set()
     exact_found = False
     try:
-        local_cards, exact_found = await find_local_matches(db, intent, limit=100, sort_by=sort)
-        if local_cards:
+        raw_local_cards, exact_ids, exact_found = await retrieve_local_candidates(db, intent, limit=250)
+        if raw_local_cards:
             await _incr_metric("local_hits")
     except Exception as exc:
         catalogue_status = "failed"
@@ -662,21 +738,28 @@ async def run_discovery_search(
     def _merge_unified(local_list: list[dict[str, Any]], ext_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen: set[str] = set()
         combined: list[dict[str, Any]] = []
-        for c in ext_list:
-            vid = str(c.get("variant_id") or "")
-            if vid and vid not in seen:
+        for source_list in (ext_list, local_list):
+            for c in source_list:
+                vid = str(c.get("variant_id") or "")
+                if not vid or vid in seen:
+                    continue
                 seen.add(vid)
-                scored, _, _, _ = _score_and_annotate_card(c, intent, is_exact_sku=False)
+                is_exact = False
+                with contextlib.suppress(ValueError):
+                    is_exact = uuid.UUID(vid) in exact_ids
+                scored, m_score, _, _ = _score_and_annotate_card(c, intent, is_exact_sku=is_exact)
+                price_str = scored.get("price_inr")
+                b_stat = (scored.get("budget_status") or {}).get("status")
+                if price_str is not None:
+                    p_dec = Decimal(price_str)
+                    if intent.budget_min_inr is not None and p_dec < intent.budget_min_inr:
+                        continue
+                    if intent.budget_max_inr is not None:
+                        if b_stat == "slightly_over_budget" and m_score < 72.0:
+                            continue
+                        if b_stat == "substantially_over_budget" and m_score < 88.0:
+                            continue
                 combined.append(scored)
-        for c in local_list:
-            vid = str(c.get("variant_id") or "")
-            if vid and vid not in seen:
-                seen.add(vid)
-                if "match_reasons" not in c:
-                    scored, _, _, _ = _score_and_annotate_card(c, intent, is_exact_sku=False)
-                    combined.append(scored)
-                else:
-                    combined.append(c)
         should_group = not (intent.product_family or intent.sku or intent.model_number)
         brand_cap = 2 if (should_group and not intent.brand) else None
         ordered = _sort_unified_cards(combined, sort, group_by_family=should_group, max_per_brand_top=brand_cap)
@@ -717,11 +800,11 @@ async def run_discovery_search(
             parts.append("ranked for " + ", ".join(f.replace("_", " ") for f in intent.feature_preferences[:4]))
         return " ".join(parts) + "."
 
-    coverage = assess_catalogue_coverage(intent, local_cards, exact_identity_found=exact_found)
+    coverage = assess_catalogue_coverage(intent, raw_local_cards, exact_identity_found=exact_found)
     now = datetime.now(UTC)
 
-    # Always-on cache key (v13 — query-driven intent, battery evidence & best-choice comparison)
-    cache_key = f"cache:owd:query:v13:{intent.query_hash}"
+    # Cache is bypassed by default so live search runs on every request unless caller opts out (live_search=False).
+    cache_key = f"cache:owd:query:v14:{intent.query_hash}"
     cache_hit = False
     cached_payload: dict[str, Any] | None = None
     if not bypass_cache and trigger_external:
@@ -745,7 +828,7 @@ async def run_discovery_search(
         market=intent.market,
         status=("running" if (trigger_external and not cache_hit) else "completed"),
         coverage_assessment_json=coverage.to_dict(),
-        local_match_count=len(local_cards),
+        local_match_count=len(raw_local_cards),
         cache_hit=cache_hit,
         started_at=now,
         created_at=now,
@@ -761,8 +844,8 @@ async def run_discovery_search(
         job.candidates_discovered = int(cached_payload.get("candidates_discovered", 0))
         job.candidates_verified = int(cached_payload.get("candidates_verified", 0))
         await db.flush()
-        fresh_cards, _ = await find_local_matches(db, intent, limit=100, sort_by=sort)
-        unified = _merge_unified(fresh_cards, [])
+        fresh_raw, exact_ids, _ = await retrieve_local_candidates(db, intent, limit=250)
+        unified = _merge_unified(fresh_raw, [])
         priced_res, unpriced_res = _split_pricing_sections(unified)
         best_rec = _select_best_recommendation(unified, intent)
         return {
@@ -771,6 +854,8 @@ async def run_discovery_search(
             "catalogue_status": catalogue_status,
             "catalogue_error": catalogue_error,
             "cache_hit": True,
+            "live_search_executed": False,
+            "dynamic_weights": dynamic_weights,
             "query_intent": intent.to_dict(),
             "coverage_assessment": coverage.to_dict(),
             "budget_resolution": budget_res,
@@ -780,7 +865,7 @@ async def run_discovery_search(
             "unified_results": unified,
             "priced_results": priced_res,
             "unpriced_results": unpriced_res,
-            "local_matches": fresh_cards,
+            "local_matches": unified,
             "initial_verified_discoveries": [],
             "source_status_summary": job.sources_attempted_json,
         }
@@ -790,7 +875,7 @@ async def run_discovery_search(
         job.status = "completed" if catalogue_status == "succeeded" else "failed"
         job.finished_at = now
         await db.flush()
-        unified = _merge_unified(local_cards, [])
+        unified = _merge_unified(raw_local_cards, [])
         priced_res, unpriced_res = _split_pricing_sections(unified)
         best_rec = _select_best_recommendation(unified, intent)
         r_counts: dict[str, int] = {}
@@ -803,6 +888,8 @@ async def run_discovery_search(
             "catalogue_status": catalogue_status,
             "catalogue_error": catalogue_error,
             "cache_hit": False,
+            "live_search_executed": False,
+            "dynamic_weights": dynamic_weights,
             "query_intent": intent.to_dict(),
             "coverage_assessment": coverage.to_dict(),
             "budget_resolution": budget_res,
@@ -813,7 +900,7 @@ async def run_discovery_search(
             "unified_results": unified,
             "priced_results": priced_res,
             "unpriced_results": unpriced_res,
-            "local_matches": local_cards,
+            "local_matches": unified,
             "initial_verified_discoveries": [],
             "source_status_summary": [],
         }
@@ -860,9 +947,13 @@ async def run_discovery_search(
 
     for src, batch in raw_results:
         total_cost += batch.estimated_cost_usd
+        src_trust = classify_source_trust(source_key=src.source_key, url=f"https://{src.domain}")
         sources_summary.append(
             {
                 "source_key": src.source_key,
+                "display_name": src.display_name,
+                "trust_tier": src_trust["source_trust_tier"],
+                "trust_tier_label": src_trust["source_tier_label"],
                 "status": batch.status,
                 "failure_classification": batch.failure_classification,
                 "reason": batch.reason,
@@ -939,7 +1030,7 @@ async def run_discovery_search(
     elif any_succeeded or job.candidates_discovered > 0:
         job.status = "completed"
     elif any_failed:
-        job.status = "partial" if local_cards else "failed"
+        job.status = "partial" if raw_local_cards else "failed"
     else:
         job.status = "completed"
     await db.flush()
@@ -984,7 +1075,7 @@ async def run_discovery_search(
         "open_world_discovery_completed",
         job_id=str(job.id),
         status=job.status,
-        local_matches=len(local_cards),
+        local_matches=len(raw_local_cards),
         candidates_discovered=job.candidates_discovered,
         candidates_verified=job.candidates_verified,
         candidates_quarantined=job.candidates_quarantined,
@@ -992,7 +1083,8 @@ async def run_discovery_search(
         offers_enriched=job.offers_enriched,
     )
 
-    unified = _merge_unified(local_cards, new_cards)
+    # First and ONLY ranking pass: combine raw unranked local + newly discovered live cards
+    unified = _merge_unified(raw_local_cards, new_cards)
 
     # Pre-ranking enrichment for top candidates missing query-critical specs (best-effort, bounded)
     critical_targets: list[uuid.UUID] = []
@@ -1024,7 +1116,7 @@ async def run_discovery_search(
             ).scalars().all()
             refreshed_cards = await _hydrate_variant_cards(db, list(refreshed_vars))
             refreshed_by_id = {str(rc["variant_id"]): rc for rc in refreshed_cards}
-            local_updated = [refreshed_by_id.get(str(lc.get("variant_id")), lc) for lc in local_cards]
+            local_updated = [refreshed_by_id.get(str(lc.get("variant_id")), lc) for lc in raw_local_cards]
             new_updated = [refreshed_by_id.get(str(nc.get("variant_id")), nc) for nc in new_cards]
             unified = _merge_unified(local_updated, new_updated)
 
@@ -1041,6 +1133,8 @@ async def run_discovery_search(
         "catalogue_status": catalogue_status,
         "catalogue_error": catalogue_error,
         "cache_hit": False,
+        "live_search_executed": True,
+        "dynamic_weights": dynamic_weights,
         "query_intent": intent.to_dict(),
         "coverage_assessment": coverage.to_dict(),
         "budget_resolution": budget_res,
@@ -1051,7 +1145,7 @@ async def run_discovery_search(
         "unified_results": unified,
         "priced_results": priced_res,
         "unpriced_results": unpriced_res,
-        "local_matches": local_cards,
+        "local_matches": unified,
         "initial_verified_discoveries": new_cards,
         "source_status_summary": sources_summary,
     }

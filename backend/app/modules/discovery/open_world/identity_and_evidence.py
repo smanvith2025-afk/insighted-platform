@@ -20,6 +20,7 @@ from app.modules.discovery.identity import (
     validate_and_normalize_gtin,
 )
 from app.modules.discovery.open_world.search_providers import DiscoveredCandidatePayload
+from app.modules.discovery.open_world.source_trust import is_candidate_from_trusted_source
 
 # Source hierarchy ranks (1 = strongest authoritative evidence, 6 = weakest).
 EVIDENCE_HIERARCHY_RANK: dict[str, int] = {
@@ -194,6 +195,31 @@ def resolve_and_verify_candidate(candidate: DiscoveredCandidatePayload) -> Candi
             normalized_sku=None,
             normalized_gtin=None,
             differentiators={},
+            identity_priority_level=0,
+        )
+
+    is_trusted, _trust_info = is_candidate_from_trusted_source(
+        candidate.source_key,
+        candidate.source_url,
+        candidate.evidence_type,
+    )
+    if not is_trusted:
+        return CandidateResolution(
+            lifecycle_state="quarantined",
+            verification_status="insufficient_evidence",
+            failure_classification="untrusted_source",
+            rejection_reason=(
+                "Source is not an official brand or well-trusted specification/retail source."
+            ),
+            sku_fingerprint=None,
+            normalized_brand=normalize_brand(candidate.brand),
+            normalized_model=normalize_model_number(candidate.model_number),
+            normalized_sku=normalize_model_number(candidate.sku),
+            normalized_gtin=validate_and_normalize_gtin(candidate.gtin),
+            differentiators=extract_laptop_differentiators(
+                candidate.specifications,
+                generation_year=candidate.generation_year,
+            ),
             identity_priority_level=0,
         )
 

@@ -52,7 +52,8 @@ class DiscoverySearchRequest(BaseModel):
     sort: Literal["relevance", "price_asc", "performance", "portability"] = "relevance"
     filters: dict[str, Any] | None = None
     trigger_external: bool = True
-    wait_seconds: float = Field(default=2.0, ge=0.0, le=5.0)
+    live_search: bool = True
+    wait_seconds: float = Field(default=5.0, ge=0.0, le=12.0)
 
 
 @router.post(
@@ -91,7 +92,8 @@ async def discovery_search(
         features=payload.features,
         sort=payload.sort,
         trigger_external=payload.trigger_external,
-        per_source_timeout_seconds=max(1.0, payload.wait_seconds * 2.0),
+        bypass_cache=payload.live_search,
+        per_source_timeout_seconds=max(4.0, payload.wait_seconds * 1.5),
     )
     await db.commit()
     return _envelope(result, request)

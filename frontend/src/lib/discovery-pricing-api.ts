@@ -555,6 +555,7 @@ export interface BestRecommendationSummary {
   brand: string | null;
   price_inr: string | null;
   price_source_kind?: string;
+  price_provenance?: PriceProvenanceInfo | null;
   budget_status?: BudgetStatusInfo | null;
   match_score?: number;
   ranking_score?: number;
@@ -605,6 +606,8 @@ export interface UnifiedDiscoveryResponse {
   job_id: string;
   status: string;
   cache_hit: boolean;
+  live_search_executed?: boolean;
+  dynamic_weights?: Record<string, number>;
   search_summary: string;
   applied_features: string[];
   budget_resolution: {
@@ -654,6 +657,7 @@ export async function runUnifiedDiscovery(payload: {
   features?: string[];
   sort?: "relevance" | "price_asc" | "performance" | "portability";
   trigger_external?: boolean;
+  live_search?: boolean;
 }): Promise<Envelope<UnifiedDiscoveryResponse>> {
   return requestJson("/api/v1/discovery/search", {
     method: "POST",
@@ -665,7 +669,8 @@ export async function runUnifiedDiscovery(payload: {
       features: payload.features ?? [],
       sort: payload.sort ?? "relevance",
       trigger_external: payload.trigger_external ?? true,
-      wait_seconds: 1.5,
+      live_search: payload.live_search ?? true,
+      wait_seconds: 5.0,
     },
   });
 }
@@ -1292,23 +1297,35 @@ export interface CompareFullRow {
 
 export interface PriceProvenanceInfo {
   price_source_kind:
+    | "official_brand_indian"
     | "verified_indian_live"
     | "cached_indian_retailer"
     | "converted_international_reference"
     | "community_verified"
     | "unavailable";
   price_label: string;
+  source_trust_tier?:
+    | "official_brand_store"
+    | "trusted_indian_retailer"
+    | "trusted_review_reference"
+    | "community_verified"
+    | "unavailable";
+  source_tier_label?: string;
+  is_official_brand?: boolean;
+  is_trusted_source?: boolean;
   is_reference_price: boolean;
   is_international_reference: boolean;
   is_family_level_price: boolean;
   match_level: "exact_configuration" | "family_level" | null;
   seller_name: string | null;
+  seller_domain?: string | null;
   source_url: string | null;
   native_price: string | null;
   native_currency: string | null;
   fx_rate_to_inr: string | null;
   fx_source: string | null;
   fx_observed_at: string | null;
+  last_verified_at?: string | null;
   note: string | null;
 }
 

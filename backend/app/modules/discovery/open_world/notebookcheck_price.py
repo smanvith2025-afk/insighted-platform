@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import new_uuid7
 from app.modules.discovery.models import ProductVariant, SellerProductMapping
+from app.modules.discovery.open_world.source_trust import classify_source_trust
 from app.modules.pricing.fx import FxConversionResult, quantize_inr
 from app.modules.pricing.history import record_price_observation_from_offer
 from app.modules.pricing.models import Offer, ProviderConfig, Seller
@@ -174,23 +175,30 @@ def is_international_reference_offer(offer: Offer, seller_name: str | None = Non
 def classify_offer_provenance(
     offer: Offer | None,
     seller_name: str | None = None,
+    seller_type: str | None = None,
 ) -> dict[str, Any]:
     """Build structured, UI-ready provenance metadata for any offer (or unavailable)."""
     if offer is None:
         return {
             "price_source_kind": "unavailable",
             "price_label": "Price unavailable",
+            "source_trust_tier": "unavailable",
+            "source_tier_label": "Price unavailable",
+            "is_official_brand": False,
+            "is_trusted_source": False,
             "is_reference_price": False,
             "is_international_reference": False,
             "is_family_level_price": False,
             "match_level": None,
             "seller_name": None,
+            "seller_domain": None,
             "source_url": None,
             "native_price": None,
             "native_currency": None,
             "fx_rate_to_inr": None,
             "fx_source": None,
             "fx_observed_at": None,
+            "last_verified_at": None,
             "note": "Verified specifications available; live seller price currently unavailable.",
         }
 
@@ -198,11 +206,24 @@ def classify_offer_provenance(
     norm = (offer.normalization_version or "").lower()
     is_fam = norm == NB_NORM_FAMILY
     fx_obs_iso = offer.fx_observed_at.isoformat() if offer.fx_observed_at else None
+    last_ver_iso = offer.last_verified_at.isoformat() if offer.last_verified_at else None
     native_ccy = offer.native_currency.strip().upper() if offer.native_currency else None
+
+    trust = classify_source_trust(
+        url=offer.seller_url,
+        seller_name=seller_name,
+        seller_type=seller_type,
+        price_state=offer.price_state,
+    )
+    seller_domain = trust["domain"]
 
     if is_intl:
         kind = "converted_international_reference"
         label = "Converted intl. reference (Notebookcheck)"
+        source_trust_tier = "trusted_review_reference"
+        source_tier_label = "Trusted Lab Intl. Reference (Notebookcheck)"
+        is_official_brand = False
+        is_trusted_source = True
         fx_label = offer.fx_source or "FX"
         fx_part = f" at {offer.fx_rate_to_inr} ({fx_label})" if offer.fx_rate_to_inr else ""
         note = (
@@ -212,85 +233,138 @@ def classify_offer_provenance(
         )
         if is_fam:
             note += " Family-level starting price — verify exact configuration."
+    elif offer.price_state == "community_verified" or trust["source_trust_tier"] == "community_verified":
+        kind = "community_verified"
+        label = "Community-verified price"
+        source_trust_tier = "community_verified"
+        source_tier_label = "User / Community Reference"
+        is_official_brand = False
+        is_trusted_source = False
+        note = "User-confirmed or community-reported reference price; not independently live-verified."
+    elif trust["is_official_brand"]:
+        kind = "official_brand_indian"
+        label = f"Official Brand Store ({seller_name or 'Manufacturer'})"
+        source_trust_tier = "official_brand_store"
+        source_tier_label = "Official Brand Store"
+        is_official_brand = True
+        is_trusted_source = True
+        note = None
     elif offer.price_state == "live":
         kind = "verified_indian_live"
         label = f"Verified Indian offer ({seller_name or 'Retailer'})"
+        source_trust_tier = "trusted_indian_retailer"
+        source_tier_label = "Trusted Indian Retailer"
+        is_official_brand = False
+        is_trusted_source = True
         note = None
-    elif offer.price_state == "community_verified":
-        kind = "community_verified"
-        label = "Community-verified price"
-        note = "Reported and confirmed by students."
     else:
         kind = "cached_indian_retailer"
         label = f"Cached Indian offer ({seller_name or 'Retailer'})"
+        source_trust_tier = "trusted_indian_retailer"
+        source_tier_label = "Trusted Indian Retailer"
+        is_official_brand = False
+        is_trusted_source = True
         note = None
 
     return {
         "price_source_kind": kind,
         "price_label": label,
+        "source_trust_tier": source_trust_tier,
+        "source_tier_label": source_tier_label,
+        "is_official_brand": is_official_brand,
+        "is_trusted_source": is_trusted_source,
         "is_reference_price": is_intl,
         "is_international_reference": is_intl,
         "is_family_level_price": is_fam,
         "match_level": "family_level" if is_fam else "exact_configuration",
         "seller_name": seller_name or (NOTEBOOKCHECK_SELLER_NAME if is_intl else None),
+        "seller_domain": seller_domain,
         "source_url": offer.seller_url,
         "native_price": str(offer.native_price) if offer.native_price is not None else None,
         "native_currency": native_ccy,
         "fx_rate_to_inr": str(offer.fx_rate_to_inr) if offer.fx_rate_to_inr is not None else None,
         "fx_source": offer.fx_source,
         "fx_observed_at": fx_obs_iso,
+        "last_verified_at": last_ver_iso,
         "note": note,
     }
 
 
 def select_best_offer_with_provenance(
-    offers_with_sellers: list[tuple[Offer, str]],
+    offers_with_sellers: list[tuple[Offer, str] | tuple[Offer, str, str | None]],
+    *,
+    exclude_international_references: bool = False,
 ) -> tuple[Offer | None, dict[str, Any], dict[str, Any] | None]:
     """Select primary display/budget offer with honest source priority without losing references.
 
     Priority:
-      1. Verified Indian live offer (lowest INR)
-      2. Cached Indian retailer offer (lowest INR)
-      3. Converted international reference — exact config before family-level (lowest INR)
-      4. Community-verified offer (lowest INR)
+      0. Official Brand Store live Indian offer (lowest INR)
+      1. Official Brand Store cached Indian offer (lowest INR)
+      2. Trusted Indian Retailer live offer (lowest INR)
+      3. Trusted Indian Retailer cached offer (lowest INR)
+      4. Trusted Lab International Reference — exact config (lowest INR)
+      5. Trusted Lab International Reference — family-level (lowest INR)
+      6. Community / User-Confirmed Reference (lowest INR)
 
-    When BOTH an Indian offer and a converted international reference exist, returns the
-    international reference as `secondary_price_reference` so UI can show both clearly.
+    When `exclude_international_references=True`, converted international reference offers
+    (e.g. Notebookcheck EUR/USD) are excluded completely so only Official Brand Store,
+    Trusted Indian Retailer, or User-Confirmed Indian offers are returned.
     """
     if not offers_with_sellers:
         return None, classify_offer_provenance(None), None
 
-    def _rank(pair: tuple[Offer, str]) -> tuple[int, Decimal]:
-        off, sname = pair
+    normalized_pairs: list[tuple[Offer, str, str | None]] = [
+        (pair[0], pair[1], pair[2] if len(pair) >= 3 else None)  # type: ignore[misc]
+        for pair in offers_with_sellers
+    ]
+    if exclude_international_references:
+        normalized_pairs = [
+            (off, sname, stype)
+            for off, sname, stype in normalized_pairs
+            if not is_international_reference_offer(off, sname)
+        ]
+        if not normalized_pairs:
+            return None, classify_offer_provenance(None), None
+
+    def _rank(item: tuple[Offer, str, str | None]) -> tuple[int, Decimal]:
+        off, sname, stype = item
         is_intl = is_international_reference_offer(off, sname)
         is_fam = (off.normalization_version or "").lower() == NB_NORM_FAMILY
-        if not is_intl and off.price_state == "live":
-            grp = 0
-        elif not is_intl and off.price_state == "cached":
-            grp = 1
-        elif is_intl and not is_fam:
+        trust = classify_source_trust(
+            url=off.seller_url,
+            seller_name=sname,
+            seller_type=stype,
+            price_state=off.price_state,
+        )
+        if not is_intl and off.price_state != "community_verified" and trust["is_official_brand"]:
+            grp = 0 if off.price_state == "live" else 1
+        elif not is_intl and off.price_state == "live":
             grp = 2
-        elif is_intl and is_fam:
+        elif not is_intl and off.price_state == "cached":
             grp = 3
-        elif off.price_state == "community_verified":
+        elif is_intl and not is_fam:
             grp = 4
-        else:
+        elif is_intl and is_fam:
             grp = 5
+        elif off.price_state == "community_verified":
+            grp = 6
+        else:
+            grp = 7
         return (grp, off.current_price)
 
-    ordered = sorted(offers_with_sellers, key=_rank)
-    best_off, best_seller = ordered[0]
-    best_prov = classify_offer_provenance(best_off, best_seller)
+    ordered = sorted(normalized_pairs, key=_rank)
+    best_off, best_seller, best_stype = ordered[0]
+    best_prov = classify_offer_provenance(best_off, best_seller, best_stype)
 
     secondary_ref: dict[str, Any] | None = None
     if not best_prov["is_international_reference"]:
         intl_hit = next(
-            ((o, sn) for o, sn in ordered if is_international_reference_offer(o, sn)),
+            ((o, sn, st) for o, sn, st in ordered if is_international_reference_offer(o, sn)),
             None,
         )
         if intl_hit is not None:
-            io, isn = intl_hit
-            iprov = classify_offer_provenance(io, isn)
+            io, isn, ist = intl_hit
+            iprov = classify_offer_provenance(io, isn, ist)
             secondary_ref = {
                 "price_inr": str(io.current_price),
                 "price_state": io.price_state,
