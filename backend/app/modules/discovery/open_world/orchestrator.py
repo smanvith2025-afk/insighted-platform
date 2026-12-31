@@ -385,10 +385,12 @@ async def _hydrate_variant_cards(
         if spec_prov_ids
         else {}
     )
-    offers_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None]]] = {vid: [] for vid in var_ids}
-    for off, sname, stype in (
+    offers_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None, str | None]]] = {
+        vid: [] for vid in var_ids
+    }
+    for off, sname, stype, sdom in (
         await db.execute(
-            select(Offer, Seller.name, Seller.seller_type)
+            select(Offer, Seller.name, Seller.seller_type, Seller.domain)
             .join(Seller, Seller.id == Offer.seller_id)
             .where(
                 Offer.variant_id.in_(var_ids),
@@ -399,7 +401,7 @@ async def _hydrate_variant_cards(
             .order_by(Offer.current_price.asc())
         )
     ).all():
-        offers_by_var[off.variant_id].append((off, sname, stype))
+        offers_by_var[off.variant_id].append((off, sname, stype, sdom))
 
     # Hydrate real review intelligence summary (professional + owner + topic counts)
     pro_by_var: dict[uuid.UUID, list[ProfessionalReview]] = {vid: [] for vid in var_ids}
@@ -477,8 +479,21 @@ async def _hydrate_variant_cards(
         var_obj = next((v for v in variants if v.id == var_id), None)
         if var_obj is None:
             continue
-        for off, _, _ in off_list:
-            if off.is_active and off.price_state != "unavailable" and off.current_price > Decimal("0"):
+        for off, sname, stype, sdom in off_list:
+            if (
+                off.is_active
+                and off.price_state != "unavailable"
+                and off.current_price > Decimal("0")
+                and not is_international_reference_offer(off, sname)
+                and classify_source_trust(
+                    url=off.seller_url,
+                    seller_name=sname,
+                    seller_type=stype,
+                    seller_domain=sdom,
+                    price_state=off.price_state,
+                )["source_trust_tier"]
+                != "untrusted"
+            ):
                 priced_by_prod.setdefault(var_obj.product_id, []).append(off.current_price)
 
     cards: list[dict[str, Any]] = []
@@ -491,6 +506,7 @@ async def _hydrate_variant_cards(
         best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
             var_offers,
             exclude_international_references=True,
+            exclude_untrusted_sellers=True,
         )
         card = format_canonical_card(
             prod,
@@ -523,15 +539,23 @@ async def _hydrate_variant_cards(
             {
                 "price_inr": str(off.current_price),
                 "price_state": off.price_state,
-                **classify_offer_provenance(off, sname, stype),
+                **classify_offer_provenance(off, sname, stype, sdom),
             }
-            for off, sname, stype in var_offers
+            for off, sname, stype, sdom in var_offers
             if not is_international_reference_offer(off, sname)
+            and classify_source_trust(
+                url=off.seller_url,
+                seller_name=sname,
+                seller_type=stype,
+                seller_domain=sdom,
+                price_state=off.price_state,
+            )["source_trust_tier"]
+            != "untrusted"
         ][:5]
         if best_offer is None:
             has_unverified_offer = any(
                 off.price_state == "unavailable" or off.availability == "out_of_stock"
-                for off, _, _ in var_offers
+                for off, _, _, _ in var_offers
             )
             has_specs_or_revs = bool(
                 specs_by_var.get(var.id)
@@ -646,7 +670,10 @@ def select_sources_for_intent(
         "vijay_sales_in",
     }
     for src in sources:
-        if src.activation_status in {"restricted", "approval_required", "disabled"}:
+        if src.activation_status == "disabled":
+            # Disabled/removed sources (e.g., vishal_peripherals_in, notebookcheck_catalog) stay silent
+            continue
+        if src.activation_status in {"restricted", "approval_required"}:
             # Record brand-relevant, major official brand, and marketplace gaps transparently
             if (
                 src.source_category in {"marketplace", "retailer", "search_index"}

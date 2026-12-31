@@ -127,10 +127,10 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
                     selling_price=Decimal("249990.00"),
                     currency="INR",
                     availability="in_stock",
-                    seller_url=f"https://example.org/offer/{sku_priced}",
+                    seller_url=f"https://www.croma.com/offer/{sku_priced}",
                 ),
                 seller_name="OWD Test Retailer",
-                seller_domain="example.org",
+                seller_domain="www.croma.com",
             )
             res1 = await run_discovery_search(
                 db,
@@ -281,6 +281,10 @@ async def test_e2e_open_world_discovery_price_independent_dedup_and_recommendati
             assert by_key["apple_india"]["activation_status"] == "enabled"
             assert by_key["microsoft_surface_in"]["activation_status"] == "restricted"
             assert by_key["notebookcheck_catalog"]["activation_status"] == "disabled"
+            assert by_key["vishal_peripherals_in"]["activation_status"] == "disabled"
+            assert by_key["tavily_search_api"]["activation_status"] == "enabled"
+            assert by_key["serpapi_shopping_in"]["activation_status"] == "enabled"
+            assert by_key["serper_shopping_in"]["activation_status"] == "enabled"
             assert by_key["open_icecat"]["activation_status"] == "enabled"
 
             job_r = await client.get(f"/api/v1/discovery/jobs/{created_jobs[0]}")

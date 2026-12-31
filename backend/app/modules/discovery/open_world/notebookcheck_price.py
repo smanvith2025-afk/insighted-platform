@@ -176,6 +176,7 @@ def classify_offer_provenance(
     offer: Offer | None,
     seller_name: str | None = None,
     seller_type: str | None = None,
+    seller_domain: str | None = None,
 ) -> dict[str, Any]:
     """Build structured, UI-ready provenance metadata for any offer (or unavailable)."""
     if offer is None:
@@ -213,9 +214,10 @@ def classify_offer_provenance(
         url=offer.seller_url,
         seller_name=seller_name,
         seller_type=seller_type,
+        seller_domain=seller_domain,
         price_state=offer.price_state,
     )
-    seller_domain = trust["domain"]
+    resolved_domain = trust["domain"]
 
     if is_intl:
         kind = "converted_international_reference"
@@ -241,6 +243,14 @@ def classify_offer_provenance(
         is_official_brand = False
         is_trusted_source = False
         note = "User-confirmed or community-reported reference price; not independently live-verified."
+    elif trust["source_trust_tier"] == "untrusted":
+        kind = "untrusted_retailer"
+        label = f"Unverified retailer ({seller_name or 'Unknown'})"
+        source_trust_tier = "untrusted"
+        source_tier_label = "Unverified / Untrusted Source"
+        is_official_brand = False
+        is_trusted_source = False
+        note = "Excluded from trusted official brand and Indian retailer pricing."
     elif trust["is_official_brand"]:
         kind = "official_brand_indian"
         label = f"Official Brand Store ({seller_name or 'Manufacturer'})"
@@ -278,7 +288,7 @@ def classify_offer_provenance(
         "is_family_level_price": is_fam,
         "match_level": "family_level" if is_fam else "exact_configuration",
         "seller_name": seller_name or (NOTEBOOKCHECK_SELLER_NAME if is_intl else None),
-        "seller_domain": seller_domain,
+        "seller_domain": resolved_domain,
         "source_url": offer.seller_url,
         "native_price": str(offer.native_price) if offer.native_price is not None else None,
         "native_currency": native_ccy,
@@ -291,9 +301,14 @@ def classify_offer_provenance(
 
 
 def select_best_offer_with_provenance(
-    offers_with_sellers: list[tuple[Offer, str] | tuple[Offer, str, str | None]],
+    offers_with_sellers: list[
+        tuple[Offer, str]
+        | tuple[Offer, str, str | None]
+        | tuple[Offer, str, str | None, str | None]
+    ],
     *,
     exclude_international_references: bool = False,
+    exclude_untrusted_sellers: bool = False,
 ) -> tuple[Offer | None, dict[str, Any], dict[str, Any] | None]:
     """Select primary display/budget offer with honest source priority without losing references.
 
@@ -309,39 +324,60 @@ def select_best_offer_with_provenance(
     When `exclude_international_references=True`, converted international reference offers
     (e.g. Notebookcheck EUR/USD) are excluded completely so only Official Brand Store,
     Trusted Indian Retailer, or User-Confirmed Indian offers are returned.
+
+    When `exclude_untrusted_sellers=True`, offers classified as `untrusted` (e.g. excluded
+    retailers such as Vishal Peripherals) are dropped completely while keeping official brand,
+    trusted Indian retailers, and user-confirmed community references.
     """
     if not offers_with_sellers:
         return None, classify_offer_provenance(None), None
 
-    normalized_pairs: list[tuple[Offer, str, str | None]] = [
-        (pair[0], pair[1], pair[2] if len(pair) >= 3 else None)  # type: ignore[misc]
+    normalized_pairs: list[tuple[Offer, str, str | None, str | None]] = [
+        (
+            pair[0],
+            pair[1],
+            pair[2] if len(pair) >= 3 else None,  # type: ignore[misc]
+            pair[3] if len(pair) >= 4 else None,  # type: ignore[misc]
+        )
         for pair in offers_with_sellers
     ]
     if exclude_international_references:
         normalized_pairs = [
-            (off, sname, stype)
-            for off, sname, stype in normalized_pairs
+            (off, sname, stype, sdom)
+            for off, sname, stype, sdom in normalized_pairs
             if not is_international_reference_offer(off, sname)
         ]
-        if not normalized_pairs:
-            return None, classify_offer_provenance(None), None
+    if exclude_untrusted_sellers:
+        normalized_pairs = [
+            (off, sname, stype, sdom)
+            for off, sname, stype, sdom in normalized_pairs
+            if classify_source_trust(
+                url=off.seller_url,
+                seller_name=sname,
+                seller_type=stype,
+                seller_domain=sdom,
+                price_state=off.price_state,
+            )["source_trust_tier"]
+            != "untrusted"
+        ]
+    if not normalized_pairs:
+        return None, classify_offer_provenance(None), None
 
-    def _rank(item: tuple[Offer, str, str | None]) -> tuple[int, Decimal]:
-        off, sname, stype = item
+    def _rank(item: tuple[Offer, str, str | None, str | None]) -> tuple[int, Decimal]:
+        off, sname, stype, sdom = item
         is_intl = is_international_reference_offer(off, sname)
         is_fam = (off.normalization_version or "").lower() == NB_NORM_FAMILY
         trust = classify_source_trust(
             url=off.seller_url,
             seller_name=sname,
             seller_type=stype,
+            seller_domain=sdom,
             price_state=off.price_state,
         )
         if not is_intl and off.price_state != "community_verified" and trust["is_official_brand"]:
             grp = 0 if off.price_state == "live" else 1
-        elif not is_intl and off.price_state == "live":
-            grp = 2
-        elif not is_intl and off.price_state == "cached":
-            grp = 3
+        elif not is_intl and trust["source_trust_tier"] == "trusted_indian_retailer":
+            grp = 2 if off.price_state == "live" else 3
         elif is_intl and not is_fam:
             grp = 4
         elif is_intl and is_fam:
@@ -353,18 +389,18 @@ def select_best_offer_with_provenance(
         return (grp, off.current_price)
 
     ordered = sorted(normalized_pairs, key=_rank)
-    best_off, best_seller, best_stype = ordered[0]
-    best_prov = classify_offer_provenance(best_off, best_seller, best_stype)
+    best_off, best_seller, best_stype, best_sdom = ordered[0]
+    best_prov = classify_offer_provenance(best_off, best_seller, best_stype, best_sdom)
 
     secondary_ref: dict[str, Any] | None = None
     if not best_prov["is_international_reference"]:
         intl_hit = next(
-            ((o, sn, st) for o, sn, st in ordered if is_international_reference_offer(o, sn)),
+            ((o, sn, st, sd) for o, sn, st, sd in ordered if is_international_reference_offer(o, sn)),
             None,
         )
         if intl_hit is not None:
-            io, isn, ist = intl_hit
-            iprov = classify_offer_provenance(io, isn, ist)
+            io, isn, ist, isd = intl_hit
+            iprov = classify_offer_provenance(io, isn, ist, isd)
             secondary_ref = {
                 "price_inr": str(io.current_price),
                 "price_state": io.price_state,

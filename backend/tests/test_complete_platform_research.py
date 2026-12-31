@@ -9,7 +9,6 @@ import httpx
 
 from app.modules.discovery.open_world.live_adapters import (
     NotebookcheckAdapter,
-    VishalPeripheralsIndiaAdapter,
     extract_family_identity,
 )
 from app.modules.reviews.collector import _fetch_stackexchange_reports
@@ -82,39 +81,6 @@ def test_notebookcheck_deep_spec_and_benchmark_extraction() -> None:
     bm_names = {b["metric_name"] for b in cand.benchmarks}
     assert "Wi-Fi Web Surfing Battery Runtime" in bm_names
     assert "Fan Noise Under Load" in bm_names
-
-
-def test_vishal_peripherals_shopify_parsing_and_non_laptop_filter() -> None:
-    laptop = VishalPeripheralsIndiaAdapter.parse_shopify_product(
-        {
-            "id": 123,
-            "title": (
-                "MSI Katana 15 HX B14WFK-102IN Intel i7 14650HX, 16GB DDR5, "
-                "1TB NVMe SSD, RTX 5060, 15.6 Inch QHD+, 2 YEARS WARRANTY"
-            ),
-            "vendor": "MSI",
-            "handle": "msi-katana-15-hx-b14wfk-102in",
-            "body_html": "<p>Gaming laptop with Windows 11 Home</p>",
-            "variants": [{"price": "177990.00", "sku": "1097367", "available": True}],
-            "images": [{"src": "https://cdn.shopify.com/example.jpg"}],
-        }
-    )
-    assert laptop is not None
-    assert laptop.brand == "MSI"
-    assert laptop.family_name == "MSI Katana 15"
-    assert laptop.offer is not None and str(laptop.offer.selling_price) == "177990.00"
-    assert laptop.specifications["warranty"] == "2 Years Warranty"
-
-    non_laptop = VishalPeripheralsIndiaAdapter.parse_shopify_product(
-        {
-            "id": 456,
-            "title": "Corsair RM850e 850W Power Supply SMPS",
-            "vendor": "Corsair",
-            "handle": "corsair-rm850e",
-            "variants": [{"price": "9999.00", "sku": "PSU-1", "available": True}],
-        }
-    )
-    assert non_laptop is None
 
 
 def test_spec_completeness_assessment() -> None:

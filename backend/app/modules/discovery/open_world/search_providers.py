@@ -784,14 +784,18 @@ def build_default_open_world_adapters() -> dict[str, OpenWorldSourceAdapter]:
         AppleIndiaStoreAdapter,
         AsusIndiaCatalogAdapter,
         PrimeABGBIndiaAdapter,
-        VishalPeripheralsIndiaAdapter,
+        SerpApiIndiaShoppingAdapter,
+        SerperIndiaShoppingAdapter,
+        TavilyOfficialSearchAdapter,
     )
 
     return {
         "apple_india": AppleIndiaStoreAdapter(),
         "asus_india_catalog": AsusIndiaCatalogAdapter(),
         "primeabgb_in": PrimeABGBIndiaAdapter(),
-        "vishal_peripherals_in": VishalPeripheralsIndiaAdapter(),
+        "tavily_search_api": TavilyOfficialSearchAdapter(),
+        "serpapi_shopping_in": SerpApiIndiaShoppingAdapter(),
+        "serper_shopping_in": SerperIndiaShoppingAdapter(),
         "open_icecat": OpenIcecatAdapter(),
         "wikidata_catalog": WikidataProductAdapter(),
         "manufacturer_sitemap": SitemapDiscoveryAdapter(),

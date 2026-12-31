@@ -39,6 +39,7 @@ from app.modules.discovery.open_world.models import (
     SpecificationEvidence,
 )
 from app.modules.discovery.open_world.search_providers import DiscoveredCandidatePayload
+from app.modules.discovery.open_world.source_trust import classify_source_trust
 from app.modules.pricing.models import Offer, ProviderConfig, Seller
 from app.modules.pricing.normalizer import NormalizedOfferInput, normalize_and_upsert_offer
 from app.modules.reviews.models import BenchmarkMeasurement, ProfessionalReview
@@ -730,10 +731,19 @@ async def _try_enrich_offer(
         )
     ).scalar_one_or_none()
     if seller is None:
+        offer_trust = classify_source_trust(
+            url=offer_data.seller_url,
+            seller_name=seller_name,
+            seller_domain=seller_domain,
+        )
         seller = Seller(
             id=new_uuid7(),
             name=seller_name,
-            seller_type="manufacturer" if source.source_category == "manufacturer" else "retailer",
+            seller_type=(
+                "manufacturer"
+                if (source.source_category == "manufacturer" or offer_trust["is_official_brand"])
+                else "retailer"
+            ),
             domain=seller_domain,
         )
         db.add(seller)

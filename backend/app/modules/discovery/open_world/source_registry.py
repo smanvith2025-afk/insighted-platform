@@ -96,11 +96,34 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
     ),
     SourceProfileSpec(
         source_key="vishal_peripherals_in",
-        display_name="Vishal Peripherals India (Shopify Laptop Feed)",
+        display_name="Vishal Peripherals India (Excluded)",
         domain="www.vishalperipherals.com",
         allowed_hosts=("www.vishalperipherals.com",),
         source_category="retailer",
         discovery_method="catalog_api",
+        extraction_method="json_api",
+        permission_status="restricted",
+        terms_review_status="restricted_by_tos",
+        robots_policy_status="disallowed",
+        api_feed_available=False,
+        browser_required=False,
+        supports_product_info=False,
+        supports_offers=False,
+        supports_prices=False,
+        rpm_limit=0,
+        daily_limit=0,
+        freshness_ttl_minutes=0,
+        activation_status="disabled",
+        attribution_requirement=None,
+        notes="Disabled and excluded: Vishal Peripherals is not an approved trusted Indian retailer.",
+    ),
+    SourceProfileSpec(
+        source_key="tavily_search_api",
+        display_name="Tavily Search API (Official Brands & Trusted Indian Retailers)",
+        domain="api.tavily.com",
+        allowed_hosts=("api.tavily.com",),
+        source_category="search_index",
+        discovery_method="search_api",
         extraction_method="json_api",
         permission_status="permitted",
         terms_review_status="approved",
@@ -110,14 +133,69 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         supports_product_info=True,
         supports_offers=True,
         supports_prices=True,
-        rpm_limit=15,
-        daily_limit=400,
-        freshness_ttl_minutes=720,
+        rpm_limit=30,
+        daily_limit=500,
+        freshness_ttl_minutes=15,
         activation_status="enabled",
-        attribution_requirement="Link directly to original Vishal Peripherals product page.",
+        attribution_requirement="Link directly to original official brand or trusted Indian retailer page.",
         notes=(
-            "robots.txt permits /collections/laptops/products.json; "
-            "real INR prices across MSI, Dell, Lenovo, HP, ASUS, Acer."
+            "Requires TAVILY_API_KEY in .env. Restricts include_domains strictly to official "
+            "brand India sites and trusted Indian retailers (Amazon.in, Flipkart, Croma, "
+            "Reliance Digital, Vijay Sales, PrimeABGB); excludes Notebookcheck and Vishal Peripherals."
+        ),
+    ),
+    SourceProfileSpec(
+        source_key="serpapi_shopping_in",
+        display_name="SerpAPI Google Shopping India (Trusted Merchants Only)",
+        domain="serpapi.com",
+        allowed_hosts=("serpapi.com",),
+        source_category="search_index",
+        discovery_method="search_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=True,
+        supports_offers=True,
+        supports_prices=True,
+        rpm_limit=30,
+        daily_limit=500,
+        freshness_ttl_minutes=15,
+        activation_status="enabled",
+        attribution_requirement="Link directly to original official brand or trusted Indian retailer page.",
+        notes=(
+            "Requires SERPAPI_API_KEY in .env. Queries Google Shopping India (gl=in, hl=en) "
+            "and strictly filters results to official brand stores and trusted Indian retailers; "
+            "rejects untrusted sellers and Vishal Peripherals."
+        ),
+    ),
+    SourceProfileSpec(
+        source_key="serper_shopping_in",
+        display_name="Serper.dev Google Shopping India (Trusted Merchants Only)",
+        domain="google.serper.dev",
+        allowed_hosts=("google.serper.dev",),
+        source_category="search_index",
+        discovery_method="search_api",
+        extraction_method="json_api",
+        permission_status="permitted",
+        terms_review_status="approved",
+        robots_policy_status="allowed",
+        api_feed_available=True,
+        browser_required=False,
+        supports_product_info=True,
+        supports_offers=True,
+        supports_prices=True,
+        rpm_limit=30,
+        daily_limit=500,
+        freshness_ttl_minutes=15,
+        activation_status="enabled",
+        attribution_requirement="Link directly to original official brand or trusted Indian retailer page.",
+        notes=(
+            "Requires SERPER_API_KEY in .env. Queries Google Shopping India (gl=in, hl=en) "
+            "via Serper.dev and strictly filters results to official brand stores and trusted "
+            "Indian retailers; rejects untrusted sellers and Vishal Peripherals."
         ),
     ),
     SourceProfileSpec(
@@ -791,7 +869,16 @@ async def seed_discovery_sources(db: AsyncSession) -> dict[str, int]:
         if spec.source_key in by_key:
             row = by_key[spec.source_key]
             # Upgrade capability metadata when a public source is activated, expanded, or disabled in code
-            _sync_keys = {"primeabgb_in", "asus_india_catalog", "apple_india", "notebookcheck_catalog"}
+            _sync_keys = {
+                "primeabgb_in",
+                "asus_india_catalog",
+                "apple_india",
+                "notebookcheck_catalog",
+                "vishal_peripherals_in",
+                "tavily_search_api",
+                "serpapi_shopping_in",
+                "serper_shopping_in",
+            }
             if spec.source_key in _sync_keys and (
                 row.activation_status != spec.activation_status
                 or row.permission_status != spec.permission_status

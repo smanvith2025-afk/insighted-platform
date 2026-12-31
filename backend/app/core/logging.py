@@ -48,6 +48,8 @@ REDACTED_KEYS = frozenset(
         "digikey_client_secret",
         "digikey_client_id",
         "serpapi_api_key",
+        "tavily_api_key",
+        "serper_api_key",
         "keepa_api_key",
     }
 )

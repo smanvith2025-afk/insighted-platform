@@ -27,6 +27,10 @@ from app.modules.discovery.open_world.search_providers import (
     DiscoveredCandidatePayload,
     SourceDiscoveryBatch,
 )
+from app.modules.discovery.open_world.source_trust import (
+    TAVILY_TRUSTED_INDIA_DOMAINS,
+    resolve_trusted_indian_merchant,
+)
 
 _KNOWN_LAPTOP_BRANDS: tuple[str, ...] = (
     "ASUS",
@@ -1291,155 +1295,299 @@ class PrimeABGBIndiaAdapter:
         )
 
 
-class VishalPeripheralsIndiaAdapter:
-    """Permitted Indian laptop pricing via Vishal Peripherals public Shopify JSON feed.
+_INR_PRICE_RE = re.compile(
+    r"(?:₹|Rs\.?|INR)\s*(\d{1,2}(?:,\d{2}){0,2},\d{3}|\d{1,3}(?:,\d{3})+|\d{5,7})(?:\.\d{1,2})?",
+    re.I,
+)
+_PRICE_DISCOUNT_PREFIX_RE = re.compile(
+    r"(?:save|off|discount|cashback|exchange|up\s*to|flat|bonus|worth)\s*$",
+    re.I,
+)
+_PRICE_EMI_SUFFIX_RE = re.compile(r"^\s*(?:/\s*mo(?:nth)?|per\s+month|p\.?m\.?|emi)\b", re.I)
 
-    robots.txt explicitly allows `/` and `/collections/...` (only /admin, /cart/, /checkout disallowed).
-    """
 
-    source_key = "vishal_peripherals_in"
+def _extract_inr_price_from_text(text: str) -> Decimal | None:
+    """Extract a realistic laptop INR selling price, skipping EMI/discount/cashback tokens."""
+    if not text:
+        return None
+    clean = _strip_html(text)
+    for m in _INR_PRICE_RE.finditer(clean):
+        prefix = clean[max(0, m.start() - 24) : m.start()]
+        suffix = clean[m.end() : m.end() + 18]
+        if _PRICE_DISCOUNT_PREFIX_RE.search(prefix) or _PRICE_EMI_SUFFIX_RE.search(suffix):
+            continue
+        raw_num = m.group(1).replace(",", "").strip()
+        try:
+            val = Decimal(raw_num).quantize(Decimal("0.01"))
+        except InvalidOperation:
+            continue
+        if Decimal("15000") <= val <= Decimal("1000000"):
+            return val
+    return None
+
+
+def _parse_india_shopping_items(
+    items: list[dict[str, Any]],
+    *,
+    source_key: str,
+    fallback_brand: str | None = None,
+) -> list[DiscoveredCandidatePayload]:
+    """Parse Google Shopping India items strictly allowing only Official Brands & Trusted Indian Retailers."""
+    cands: list[DiscoveredCandidatePayload] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_title = _strip_html(str(item.get("title") or ""))
+        if not raw_title or not _is_laptop_title(raw_title):
+            continue
+        source_url = str(item.get("link") or item.get("product_link") or "").strip()
+        if not source_url.startswith("https://"):
+            continue
+        merchant = resolve_trusted_indian_merchant(
+            seller_name=str(item.get("source") or "").strip() or None,
+            url=source_url,
+        )
+        if merchant is None:
+            continue
+
+        dedup_k = (source_url, merchant["seller_domain"])
+        if dedup_k in seen_keys:
+            continue
+
+        price_dec: Decimal | None = None
+        ext_price = item.get("extracted_price")
+        if ext_price is not None:
+            try:
+                cand_p = Decimal(str(ext_price)).quantize(Decimal("0.01"))
+                if Decimal("15000") <= cand_p <= Decimal("1000000"):
+                    price_dec = cand_p
+            except InvalidOperation:
+                price_dec = None
+        if price_dec is None:
+            price_dec = _extract_inr_price_from_text(str(item.get("price") or ""))
+        if price_dec is None:
+            continue
+
+        title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
+        brand = _detect_brand(title, fallback_brand)
+        fam_slug, fam_name, gen_year = extract_family_identity(title, brand)
+
+        extensions = item.get("extensions") or []
+        ext_text = " ".join(str(x) for x in extensions if x) if isinstance(extensions, list) else ""
+        snippet = _strip_html(str(item.get("snippet") or ""))
+        combined_text = f"{title} {ext_text} {snippet}"
+        specs = _extract_specs_from_text(combined_text)
+
+        m_code = _MODEL_CODE_RE.search(title)
+        model_number = m_code.group(1).upper() if m_code else None
+        raw_img = str(item.get("thumbnail") or item.get("imageUrl") or "").strip()
+        img_url = raw_img if raw_img.startswith("https://") else None
+
+        is_official = merchant["source_trust_tier"] == "official_brand_store"
+        seen_keys.add(dedup_k)
+        cands.append(
+            DiscoveredCandidatePayload(
+                source_key=source_key,
+                source_url=source_url,
+                title=title,
+                brand=brand,
+                category_slug="laptops-workstations",
+                model_number=model_number,
+                sku=model_number,
+                region_code="IN",
+                specifications=specs,
+                raw_evidence={
+                    "merchant": merchant["seller_name"],
+                    "family_name": fam_name,
+                    "source_trust_tier": merchant["source_trust_tier"],
+                },
+                evidence_type=merchant["evidence_type"],
+                extractor_used="json_api",
+                source_type="manufacturer_public" if is_official else "official_api",
+                extraction_confidence=Decimal("0.900") if is_official else Decimal("0.860"),
+                offer=ExtractedOffer(
+                    seller_url=source_url,
+                    selling_price=price_dec,
+                    currency="INR",
+                    availability="in_stock",
+                    is_family_level_price=False,
+                    raw_price_text=str(item.get("price") or f"₹{price_dec}"),
+                ),
+                seller_name=merchant["seller_name"],
+                seller_domain=merchant["seller_domain"],
+                family_slug=fam_slug,
+                family_name=fam_name,
+                generation_year=gen_year,
+                image_url=img_url,
+                identity_status="verified" if model_number else "uncertain",
+            )
+        )
+    return cands
+
+
+class TavilyOfficialSearchAdapter:
+    """Live Tavily Search API adapter restricted strictly to Official Brands & Trusted Indian Retailers."""
+
+    source_key = "tavily_search_api"
 
     def __init__(
         self,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: DnsResolver | None = None,
-        max_items: int = 30,
+        api_key: str | None = None,
+        max_results: int = 8,
     ) -> None:
         self._transport = transport
         self._resolver = resolver
-        self._max_items = max_items
+        self._api_key = api_key
+        self._max_results = max_results
 
-    def _client(self) -> SafeHttpClient:
-        return SafeHttpClient(
-            provider_key=self.source_key,
-            allowed_hosts=("www.vishalperipherals.com",),
-            read_timeout=10.0,
-            max_bytes=2_621_440,
-            max_retries=1,
-            transport=self._transport,
-            resolver=self._resolver,
-        )
+    def _effective_api_key(self) -> str:
+        return (self._api_key if self._api_key is not None else settings.tavily_api_key).strip()
 
     @staticmethod
-    def parse_shopify_product(item: dict[str, Any]) -> DiscoveredCandidatePayload | None:
-        raw_title = _strip_html(str(item.get("title") or ""))
-        handle = str(item.get("handle") or "").strip()
-        if not raw_title or not handle or not _is_laptop_title(raw_title):
-            return None
-        title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
-        vendor = sanitize_text(str(item.get("vendor") or ""), max_len=80) or None
-        brand = _detect_brand(title, vendor)
-        fam_slug, fam_name, gen_year = extract_family_identity(title, brand)
-
-        body_plain = _strip_html(str(item.get("body_html") or ""))
-        specs = _extract_specs_from_text(f"{title} {body_plain}")
-        if m_war := re.search(r"\b(\d\s*YEARS?\s*WARRANTY)\b", title, re.I):
-            specs.setdefault("warranty", m_war.group(1).title())
-
-        variants = item.get("variants") or []
-        v0 = variants[0] if (variants and isinstance(variants[0], dict)) else {}
-        sku_raw = sanitize_text(str(v0.get("sku") or ""), max_len=120) or None
-        m_code = _MODEL_CODE_RE.search(title)
-        model_number = m_code.group(1).upper() if m_code else sku_raw
-
-        source_url = f"https://www.vishalperipherals.com/products/{handle}"
-        offer: ExtractedOffer | None = None
-        raw_price = str(v0.get("price") or "").replace(",", "").strip()
-        if raw_price:
-            try:
-                p_dec = Decimal(raw_price)
-                if p_dec > 0:
-                    offer = ExtractedOffer(
-                        seller_url=source_url,
-                        selling_price=p_dec.quantize(Decimal("0.01")),
-                        currency="INR",
-                        availability="in_stock" if v0.get("available") else "out_of_stock",
-                        is_family_level_price=False,
-                    )
-            except InvalidOperation:
-                pass
-
-        images = item.get("images") or []
-        img_url = (
-            str(images[0]["src"])
-            if images and isinstance(images[0], dict) and str(images[0].get("src") or "").startswith("https://")
-            else None
-        )
-
-        return DiscoveredCandidatePayload(
-            source_key="vishal_peripherals_in",
-            source_url=source_url,
-            title=title,
-            brand=brand,
-            category_slug="laptops-workstations",
-            model_number=model_number,
-            sku=sku_raw or model_number,
-            region_code="IN",
-            specifications=specs,
-            raw_evidence={"shopify_id": item.get("id"), "family_name": fam_name},
-            evidence_type="authorized_retailer",
-            extractor_used="json_api",
-            source_type="official_api",
-            extraction_confidence=Decimal("0.880"),
-            offer=offer,
-            seller_name="Vishal Peripherals India",
-            seller_domain="www.vishalperipherals.com",
-            family_slug=fam_slug,
-            family_name=fam_name,
-            generation_year=gen_year,
-            image_url=img_url,
-            identity_status="verified" if model_number else "uncertain",
-        )
+    def parse_tavily_results(
+        payload: dict[str, Any],
+        *,
+        fallback_brand: str | None = None,
+    ) -> list[DiscoveredCandidatePayload]:
+        results = payload.get("results") or []
+        cands: list[DiscoveredCandidatePayload] = []
+        seen_urls: set[str] = set()
+        for row in results:
+            if not isinstance(row, dict):
+                continue
+            source_url = str(row.get("url") or "").strip()
+            if not source_url.startswith("https://") or source_url in seen_urls:
+                continue
+            merchant = resolve_trusted_indian_merchant(url=source_url)
+            if merchant is None:
+                continue
+            raw_title = _strip_html(str(row.get("title") or ""))
+            content = _strip_html(str(row.get("content") or ""))
+            if not raw_title or not _is_laptop_title(f"{raw_title} {content}"):
+                continue
+            title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
+            brand = _detect_brand(title, fallback_brand)
+            fam_slug, fam_name, gen_year = extract_family_identity(title, brand)
+            combined = f"{title} {content}"
+            specs = _extract_specs_from_text(combined)
+            m_code = _MODEL_CODE_RE.search(combined)
+            model_number = m_code.group(1).upper() if m_code else None
+            if len(specs) < 2 and not (model_number and specs):
+                continue
+            price_dec = _extract_inr_price_from_text(combined)
+            offer = (
+                ExtractedOffer(
+                    seller_url=source_url,
+                    selling_price=price_dec,
+                    currency="INR",
+                    availability="in_stock",
+                    is_family_level_price=False,
+                    raw_price_text=f"₹{price_dec}",
+                )
+                if price_dec is not None
+                else None
+            )
+            is_official = merchant["source_trust_tier"] == "official_brand_store"
+            seen_urls.add(source_url)
+            cands.append(
+                DiscoveredCandidatePayload(
+                    source_key="tavily_search_api",
+                    source_url=source_url,
+                    title=title,
+                    brand=brand,
+                    category_slug="laptops-workstations",
+                    model_number=model_number,
+                    sku=model_number,
+                    region_code="IN",
+                    specifications=specs,
+                    raw_evidence={
+                        "merchant": merchant["seller_name"],
+                        "family_name": fam_name,
+                        "source_trust_tier": merchant["source_trust_tier"],
+                    },
+                    evidence_type=merchant["evidence_type"],
+                    extractor_used="json_api",
+                    source_type="manufacturer_public" if is_official else "official_api",
+                    extraction_confidence=Decimal("0.880") if is_official else Decimal("0.820"),
+                    offer=offer,
+                    seller_name=merchant["seller_name"] if offer else None,
+                    seller_domain=merchant["seller_domain"] if offer else None,
+                    family_slug=fam_slug,
+                    family_name=fam_name,
+                    generation_year=gen_year,
+                    identity_status="verified" if model_number else "uncertain",
+                )
+            )
+        return cands
 
     async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
         _ = source
+        api_key = self._effective_api_key()
+        if not api_key:
+            return SourceDiscoveryBatch(
+                source_key=self.source_key,
+                status="approval_required",
+                failure_classification="approval_required",
+                reason=(
+                    "Set TAVILY_API_KEY in .env to enable live official brand & "
+                    "Indian retailer search via Tavily API."
+                ),
+            )
         start = time.monotonic()
-        client = self._client()
+        client = SafeHttpClient(
+            provider_key=self.source_key,
+            allowed_hosts=("api.tavily.com",),
+            read_timeout=8.0,
+            max_bytes=1_048_576,
+            max_retries=0,
+            secrets_to_scrub=[api_key],
+            transport=self._transport,
+            resolver=self._resolver,
+        )
+        search_terms = _select_search_terms(intent, max_terms=2)
         cands: list[DiscoveredCandidatePayload] = []
         seen_urls: set[str] = set()
         last_err: str | None = None
-
-        q_brand = (intent.brand or "").lower()
-        q_fam = (intent.product_family or "").lower()
-        try:
-            resp = await client.request(
-                "GET",
-                "https://www.vishalperipherals.com/collections/laptops/products.json",
-                params={"limit": str(min(50, self._max_items * 2))},
-                headers={"User-Agent": settings.discovery_bot_user_agent},
-                allowed_content_types=("application/json",),
-                allow_404=True,
-            )
-            if resp.status_code == 429:
-                elapsed = int((time.monotonic() - start) * 1000)
-                return SourceDiscoveryBatch(
-                    source_key=self.source_key,
-                    status="source_unavailable",
-                    failure_classification="rate_limited",
-                    reason="Vishal Peripherals temporarily rate-limited (HTTP 429).",
-                    latency_ms=elapsed,
+        for term in search_terms:
+            try:
+                resp = await client.request(
+                    "POST",
+                    "https://api.tavily.com/search",
+                    json_body={
+                        "api_key": api_key,
+                        "query": f"{term} laptop specifications price India INR",
+                        "search_depth": "basic",
+                        "max_results": self._max_results,
+                        "include_answer": False,
+                        "include_raw_content": False,
+                        "include_domains": list(TAVILY_TRUSTED_INDIA_DOMAINS),
+                        "exclude_domains": [
+                            "notebookcheck.net",
+                            "www.notebookcheck.net",
+                            "vishalperipherals.com",
+                            "www.vishalperipherals.com",
+                        ],
+                    },
+                    headers={"User-Agent": settings.discovery_bot_user_agent},
+                    allowed_content_types=("application/json",),
+                    allow_404=True,
                 )
-            if resp.status_code == 200:
-                rows = json.loads(resp.body.decode("utf-8", errors="replace")).get("products") or []
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    c = self.parse_shopify_product(row)
-                    if c is None or c.source_url in seen_urls:
-                        continue
-                    if q_fam and q_fam not in c.title.lower() and (c.family_name or "").lower() != q_fam:
-                        continue
-                    if q_brand and (c.brand or "").lower() != q_brand:
-                        continue
-                    seen_urls.add(c.source_url)
-                    cands.append(c)
-                    if len(cands) >= self._max_items:
-                        break
-        except SafeHttpError as exc:
-            last_err = str(exc)
-        except Exception as exc:
-            last_err = type(exc).__name__
+                if resp.status_code != 200:
+                    last_err = f"Tavily API returned HTTP {resp.status_code}."
+                    continue
+                payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+                for c in self.parse_tavily_results(payload, fallback_brand=intent.brand):
+                    if c.source_url not in seen_urls:
+                        seen_urls.add(c.source_url)
+                        cands.append(c)
+            except SafeHttpError as exc:
+                last_err = str(exc)
+            except Exception as exc:
+                last_err = type(exc).__name__
 
         elapsed = int((time.monotonic() - start) * 1000)
         return SourceDiscoveryBatch(
@@ -1448,7 +1596,208 @@ class VishalPeripheralsIndiaAdapter:
             candidates=cands,
             discovered_urls=list(seen_urls),
             failure_classification="source_unavailable" if (last_err and not cands) else None,
-            reason=None if cands else (last_err or "No matching Vishal Peripherals INR laptop offers found."),
+            reason=None if cands else (last_err or "No matching trusted Tavily results found."),
+            latency_ms=elapsed,
+        )
+
+
+class SerpApiIndiaShoppingAdapter:
+    """Live Google Shopping India adapter via SerpAPI, strictly allowing trusted merchants only."""
+
+    source_key = "serpapi_shopping_in"
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: DnsResolver | None = None,
+        api_key: str | None = None,
+    ) -> None:
+        self._transport = transport
+        self._resolver = resolver
+        self._api_key = api_key
+
+    def _effective_api_key(self) -> str:
+        return (self._api_key if self._api_key is not None else settings.serpapi_api_key).strip()
+
+    @staticmethod
+    def parse_shopping_results(
+        payload: dict[str, Any],
+        *,
+        fallback_brand: str | None = None,
+    ) -> list[DiscoveredCandidatePayload]:
+        items = payload.get("shopping_results") or []
+        return _parse_india_shopping_items(
+            items,
+            source_key="serpapi_shopping_in",
+            fallback_brand=fallback_brand,
+        )
+
+    async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
+        _ = source
+        api_key = self._effective_api_key()
+        if not api_key:
+            return SourceDiscoveryBatch(
+                source_key=self.source_key,
+                status="approval_required",
+                failure_classification="approval_required",
+                reason=(
+                    "Set SERPAPI_API_KEY in .env to enable live Google Shopping India "
+                    "pricing via SerpAPI."
+                ),
+            )
+        start = time.monotonic()
+        client = SafeHttpClient(
+            provider_key=self.source_key,
+            allowed_hosts=("serpapi.com",),
+            read_timeout=8.0,
+            max_bytes=1_048_576,
+            max_retries=0,
+            secrets_to_scrub=[api_key],
+            transport=self._transport,
+            resolver=self._resolver,
+        )
+        search_terms = _select_search_terms(intent, max_terms=2)
+        cands: list[DiscoveredCandidatePayload] = []
+        seen_urls: set[str] = set()
+        last_err: str | None = None
+        for term in search_terms:
+            try:
+                resp = await client.request(
+                    "GET",
+                    "https://serpapi.com/search.json",
+                    params={
+                        "engine": "google_shopping",
+                        "q": f"{term} laptop",
+                        "gl": "in",
+                        "hl": "en",
+                        "google_domain": "google.co.in",
+                        "num": "15",
+                        "api_key": api_key,
+                    },
+                    headers={"User-Agent": settings.discovery_bot_user_agent},
+                    allowed_content_types=("application/json",),
+                    allow_404=True,
+                )
+                if resp.status_code != 200:
+                    last_err = f"SerpAPI returned HTTP {resp.status_code}."
+                    continue
+                payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+                for c in self.parse_shopping_results(payload, fallback_brand=intent.brand):
+                    if c.source_url not in seen_urls:
+                        seen_urls.add(c.source_url)
+                        cands.append(c)
+            except SafeHttpError as exc:
+                last_err = str(exc)
+            except Exception as exc:
+                last_err = type(exc).__name__
+
+        elapsed = int((time.monotonic() - start) * 1000)
+        return SourceDiscoveryBatch(
+            source_key=self.source_key,
+            status="succeeded" if cands else ("source_unavailable" if last_err else "no_product_exists"),
+            candidates=cands,
+            discovered_urls=list(seen_urls),
+            failure_classification="source_unavailable" if (last_err and not cands) else None,
+            reason=None if cands else (last_err or "No matching trusted SerpAPI Shopping India offers found."),
+            latency_ms=elapsed,
+        )
+
+
+class SerperIndiaShoppingAdapter:
+    """Live Google Shopping India adapter via Serper.dev, strictly allowing trusted merchants only."""
+
+    source_key = "serper_shopping_in"
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: DnsResolver | None = None,
+        api_key: str | None = None,
+    ) -> None:
+        self._transport = transport
+        self._resolver = resolver
+        self._api_key = api_key
+
+    def _effective_api_key(self) -> str:
+        return (self._api_key if self._api_key is not None else settings.serper_api_key).strip()
+
+    @staticmethod
+    def parse_shopping_results(
+        payload: dict[str, Any],
+        *,
+        fallback_brand: str | None = None,
+    ) -> list[DiscoveredCandidatePayload]:
+        items = payload.get("shopping") or []
+        return _parse_india_shopping_items(
+            items,
+            source_key="serper_shopping_in",
+            fallback_brand=fallback_brand,
+        )
+
+    async def discover(self, source: DiscoverySource, intent: DiscoveryIntent) -> SourceDiscoveryBatch:
+        _ = source
+        api_key = self._effective_api_key()
+        if not api_key:
+            return SourceDiscoveryBatch(
+                source_key=self.source_key,
+                status="approval_required",
+                failure_classification="approval_required",
+                reason=(
+                    "Set SERPER_API_KEY in .env to enable live Google Shopping India "
+                    "pricing via Serper.dev."
+                ),
+            )
+        start = time.monotonic()
+        client = SafeHttpClient(
+            provider_key=self.source_key,
+            allowed_hosts=("google.serper.dev",),
+            read_timeout=8.0,
+            max_bytes=1_048_576,
+            max_retries=0,
+            secrets_to_scrub=[api_key],
+            transport=self._transport,
+            resolver=self._resolver,
+        )
+        search_terms = _select_search_terms(intent, max_terms=2)
+        cands: list[DiscoveredCandidatePayload] = []
+        seen_urls: set[str] = set()
+        last_err: str | None = None
+        for term in search_terms:
+            try:
+                resp = await client.request(
+                    "POST",
+                    "https://google.serper.dev/shopping",
+                    json_body={"q": f"{term} laptop", "gl": "in", "hl": "en", "num": 15},
+                    headers={
+                        "X-API-KEY": api_key,
+                        "User-Agent": settings.discovery_bot_user_agent,
+                    },
+                    allowed_content_types=("application/json",),
+                    allow_404=True,
+                )
+                if resp.status_code != 200:
+                    last_err = f"Serper.dev returned HTTP {resp.status_code}."
+                    continue
+                payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+                for c in self.parse_shopping_results(payload, fallback_brand=intent.brand):
+                    if c.source_url not in seen_urls:
+                        seen_urls.add(c.source_url)
+                        cands.append(c)
+            except SafeHttpError as exc:
+                last_err = str(exc)
+            except Exception as exc:
+                last_err = type(exc).__name__
+
+        elapsed = int((time.monotonic() - start) * 1000)
+        return SourceDiscoveryBatch(
+            source_key=self.source_key,
+            status="succeeded" if cands else ("source_unavailable" if last_err else "no_product_exists"),
+            candidates=cands,
+            discovered_urls=list(seen_urls),
+            failure_classification="source_unavailable" if (last_err and not cands) else None,
+            reason=None if cands else (last_err or "No matching trusted Serper.dev Shopping India offers found."),
             latency_ms=elapsed,
         )
 

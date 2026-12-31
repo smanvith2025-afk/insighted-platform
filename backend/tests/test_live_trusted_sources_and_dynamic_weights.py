@@ -138,7 +138,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
     )
     retail_cached = _mock_offer(
         price="144000.00",
-        seller_url="https://www.vishalperipherals.com/products/g14",
+        seller_url="https://www.croma.com/product/g14",
         price_state="cached",
     )
     nb_exact = _mock_offer(
@@ -193,7 +193,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
             (user_confirmed_amz, "Amazon India (User-Confirmed Reference)", "retailer"),
             (nb_family, "Notebookcheck International Reference", "distributor"),
             (nb_exact, "Notebookcheck International Reference", "distributor"),
-            (retail_cached, "Vishal Peripherals India", "retailer"),
+            (retail_cached, "Croma", "retailer"),
             (retail_live, "PrimeABGB India", "retailer"),
             (official_offer, "ASUS India Official Store", "manufacturer"),
         ]
@@ -208,7 +208,7 @@ def test_price_provenance_distinction_and_official_brand_priority() -> None:
         [
             (user_confirmed_amz, "Amazon India (User-Confirmed Reference)", "retailer"),
             (nb_exact, "Notebookcheck International Reference", "distributor"),
-            (retail_cached, "Vishal Peripherals India", "retailer"),
+            (retail_cached, "Croma", "retailer"),
             (retail_live, "PrimeABGB India", "retailer"),
         ]
     )
