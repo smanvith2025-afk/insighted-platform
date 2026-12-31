@@ -1344,6 +1344,25 @@ def _parse_india_shopping_items(
     return cands
 
 
+_NON_PRODUCT_LANDING_RE = re.compile(
+    r"(?:^|\b)(?:shop\s+hp\.com|specs\s*\|\s*samsung|back\s+to\s+school|laptop\s+deals|"
+    r"best\s+laptops?\b|compare\s+laptops?|all\s+laptops?|buy\s+laptops?\s+online|"
+    r"the\s+most\s+intelligent\s+and|store\s+india\s*$)(?:\b|$)",
+    re.I,
+)
+
+
+def _is_non_product_landing_page(title: str) -> bool:
+    clean = (title or "").strip()
+    if not clean or len(clean) < 6:
+        return True
+    if _NON_PRODUCT_LANDING_RE.search(clean):
+        # Allow if it contains an explicit SKU/model code (e.g. 83D2001GIN, UX8406MA)
+        if not _MODEL_CODE_RE.search(clean):
+            return True
+    return False
+
+
 class ExaOfficialSearchAdapter:
     """Live Exa Search API adapter restricted strictly to Official Brands & Trusted Indian Retailers."""
 
@@ -1388,7 +1407,7 @@ class ExaOfficialSearchAdapter:
                 continue
             raw_title = _strip_html(str(row.get("title") or ""))
             text_body = _strip_html(str(row.get("text") or row.get("snippet") or ""))
-            if not raw_title:
+            if not raw_title or _is_non_product_landing_page(raw_title):
                 continue
             if require_laptop and not _is_laptop_title(f"{raw_title} {text_body}"):
                 continue
@@ -1573,7 +1592,11 @@ class TavilyOfficialSearchAdapter:
                 continue
             raw_title = _strip_html(str(row.get("title") or ""))
             content = _strip_html(str(row.get("content") or ""))
-            if not raw_title or not _is_laptop_title(f"{raw_title} {content}"):
+            if (
+                not raw_title
+                or _is_non_product_landing_page(raw_title)
+                or not _is_laptop_title(f"{raw_title} {content}")
+            ):
                 continue
             title, _ = sanitize_untrusted_web_text(raw_title, max_len=300)
             brand = _detect_brand(title, fallback_brand)

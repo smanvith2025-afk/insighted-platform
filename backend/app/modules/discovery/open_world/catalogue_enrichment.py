@@ -112,7 +112,33 @@ _GENERIC_PRODUCT_TOKENS: frozenset[str] = frozenset(
         "ram", "ssd", "hdd", "ddr4", "ddr5", "lpddr5", "lpddr5x", "windows", "win",
         "home", "india", "indian", "version", "model", "pack", "kit", "combo", "set",
         "original", "genuine", "official", "by", "of", "in", "to", "a", "an",
+        "performance", "cad", "standard", "smartchoice", "travellite", "thin", "light",
+        "ultrabook", "ai", "pc", "copilot", "touch", "touchscreen", "convertible",
+        "2in1", "display", "full", "hd", "fhd", "qhd", "uhd", "wuxga", "wqxga",
         "2021", "2022", "2023", "2024", "2025", "2026", "2027",
+    }
+)
+
+_BRAND_SUBBRAND_ALIASES: dict[str, tuple[str, ...]] = {
+    "asus": ("asus", "rog", "zephyrus", "strix", "tuf", "zenbook", "vivobook", "proart"),
+    "lenovo": ("lenovo", "thinkpad", "thinkbook", "ideapad", "legion", "loq", "yoga"),
+    "apple": ("apple", "macbook"),
+    "dell": ("dell", "alienware", "xps", "inspiron", "latitude", "precision"),
+    "hp": ("hp", "omen", "victus", "spectre", "envy", "pavilion", "elitebook", "zbook", "omnibook"),
+    "acer": ("acer", "predator", "nitro", "swift", "aspire", "travelmate"),
+    "msi": ("msi", "katana", "stealth", "raider", "titan", "cyborg", "prestige", "modern"),
+    "microsoft": ("microsoft", "surface"),
+    "samsung": ("samsung", "galaxy book"),
+    "lg": ("lg", "gram"),
+    "gigabyte": ("gigabyte", "aorus"),
+    "razer": ("razer", "blade"),
+}
+
+_NON_PRODUCT_DEACTIVATE_TITLES: frozenset[str] = frozenset(
+    {
+        "shop hp.com india",
+        "samsung the most intelligent and",
+        "specs | samsung india",
     }
 )
 
@@ -183,10 +209,21 @@ def _candidate_matches_product(
     c_norm = f" {_normalize_match_text(cand_title)} "
     c_tokens = set(c_norm.split())
 
-    # Brand match check when known (skip for textbooks where brand may be publisher/author)
+    # Brand match check when known (accepting sub-brand aliases ONLY if no conflicting brand appears)
     if brand_name and category_slug != "engineering-textbooks":
+        b_key = brand_name.strip().lower()
+        aliases = _BRAND_SUBBRAND_ALIASES.get(b_key, ())
         b_toks = _normalize_match_text(brand_name).split()
-        if b_toks and not all(f" {bt} " in c_norm or bt in c_tokens for bt in b_toks[:1]):
+        tok_hit = bool(b_toks and all(f" {bt} " in c_norm or bt in c_tokens for bt in b_toks[:1]))
+        other_brand_hit = any(
+            ob != b_key and f" {ob} " in c_norm
+            for ob in _BRAND_SUBBRAND_ALIASES
+        )
+        alias_hit = (not other_brand_hit) and any(
+            f" {al} " in c_norm or (len(al) >= 4 and al in cand_title.lower())
+            for al in aliases
+        )
+        if not alias_hit and not tok_hit:
             return False
 
     # Use family_name if cleaner and populated, otherwise product_title
@@ -326,13 +363,40 @@ def _is_variant_config_compatible(
 
 def _build_price_query(brand_name: str | None, product_title: str, family_name: str | None, category_slug: str) -> str:
     base = (family_name or product_title).strip()
+    # Strip noisy bracketed specs, trailing punctuation, and generic catalog labels
+    base = re.sub(r"\[[^\]]*\]", " ", base)
+    base = re.sub(r"[;|,\"']+", " ", base)
+    base = re.sub(r"\b(?:Performance|CAD|Smartchoice|Standard|Travellite|Series)\b", " ", base, flags=re.I)
     if brand_name and brand_name.lower() not in base.lower() and category_slug != "engineering-textbooks":
         base = f"{brand_name} {base}"
-    # Strip trailing punctuation/semicolons from catalog titles
-    base = re.sub(r"[;|]+", " ", base).strip()
+    base = re.sub(r"\s+", " ", base).strip(" -:/")
     if category_slug == "laptops-workstations" and "laptop" not in base.lower() and "macbook" not in base.lower():
         base = f"{base} laptop"
     return re.sub(r"\s+", " ", base)[:110]
+
+
+def _build_variant_query(
+    brand_name: str | None,
+    family_name: str | None,
+    product_title: str,
+    variant: ProductVariant,
+    existing_specs: dict[str, str],
+) -> str:
+    """Build a focused query for a specific unpriced variant using SKU/model or GPU/CPU."""
+    base = _build_price_query(brand_name, product_title, family_name, "laptops-workstations")
+    model = (variant.model_number or variant.mpn_or_isbn or "").strip()
+    if model and len(model) >= 5 and model.lower() not in base.lower() and not model.isdigit():
+        return f"{brand_name or ''} {model} laptop".strip()[:110]
+    v_diff = variant.differentiators or {}
+    gpu = str(v_diff.get("gpu") or existing_specs.get("gpu") or "").strip()
+    gpu_num = _extract_gpu_num(gpu)
+    if gpu_num:
+        gpu_label = gpu_num.upper().replace("RTX", "RTX ").replace("GTX", "GTX ").replace("RX", "RX ")
+        return f"{base} {gpu_label}".strip()[:110]
+    cpu = str(v_diff.get("cpu") or existing_specs.get("cpu") or "").strip()
+    if m := re.search(r"\b(M[1-5](?:\s+(?:Pro|Max|Ultra))?|Ryzen\s+AI\s+[579]|Ultra\s+[579])\b", cpu, re.I):
+        return f"{base} {m.group(1)}".strip()[:110]
+    return base
 
 
 def _extract_general_specs(text: str, category_slug: str) -> dict[str, str]:
@@ -1088,8 +1152,600 @@ async def enrich_catalogue_prices_and_specs(
     }
 
 
+_TRUSTED_SITE_FILTER = (
+    "(site:amazon.in OR site:flipkart.com OR site:croma.com OR site:reliancedigital.in "
+    "OR site:vijaysales.com OR site:apple.com/in OR site:lenovo.com/in OR site:store.lenovo.com "
+    "OR site:asus.com/in OR site:in.store.asus.com OR site:dell.com/en-in OR site:hp.com/in-en "
+    "OR site:store.acer.com OR site:samsung.com/in OR site:lg.com/in)"
+)
+
+
+async def _call_serper_web_search(
+    query: str,
+    *,
+    category_slug: str,
+    fallback_brand: str | None,
+    min_price_inr: Decimal,
+    api_key: str,
+) -> list[DiscoveredCandidatePayload]:
+    """Query Serper organic search restricted strictly to Official Brands & 5 Trusted Indian Retailers."""
+    from app.modules.discovery.open_world.extractors import ExtractedOffer
+    from app.modules.discovery.open_world.live_adapters import (
+        _MODEL_CODE_RE,
+        _detect_brand,
+        _extract_specs_from_text,
+        _is_laptop_title,
+        _is_non_product_landing_page,
+        extract_family_identity,
+    )
+
+    client = SafeHttpClient(
+        provider_key="serper_shopping_in",
+        allowed_hosts=("google.serper.dev",),
+        read_timeout=10.0,
+        max_bytes=1_048_576,
+        max_retries=0,
+        secrets_to_scrub=[api_key],
+    )
+    resp = await client.request(
+        "POST",
+        "https://google.serper.dev/search",
+        json_body={
+            "q": f"{query} price India {_TRUSTED_SITE_FILTER}",
+            "gl": "in",
+            "hl": "en",
+            "num": 10,
+        },
+        headers={"X-API-KEY": api_key, "User-Agent": settings.discovery_bot_user_agent},
+        allowed_content_types=("application/json",),
+        allow_404=True,
+    )
+    if resp.status_code != 200:
+        return []
+    payload = json.loads(resp.body.decode("utf-8", errors="replace"))
+    out: list[DiscoveredCandidatePayload] = []
+    seen_urls: set[str] = set()
+    for row in payload.get("organic") or []:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("link") or "").strip()
+        if not url.startswith("https://") or url in seen_urls:
+            continue
+        merchant = resolve_trusted_indian_merchant(url=url)
+        if merchant is None:
+            continue
+        title = _strip_html(str(row.get("title") or ""))[:280]
+        if not title or _is_non_product_landing_page(title):
+            continue
+        snippet = _strip_html(str(row.get("snippet") or ""))
+        combined = f"{title} {snippet}"
+        if category_slug == "laptops-workstations" and not _is_laptop_title(combined):
+            continue
+        if _is_accessory_listing(title, category_slug):
+            continue
+        price_dec: Decimal | None = None
+        if row.get("priceRange"):
+            price_dec = _extract_inr_price_from_text(str(row["priceRange"]), min_price=min_price_inr)
+        if price_dec is None:
+            price_dec = _extract_inr_price_from_text(combined, min_price=min_price_inr)
+        specs = _extract_specs_from_text(combined)
+        if price_dec is None and len(specs) < 2:
+            continue
+        brand = _detect_brand(title, fallback_brand)
+        fam_slug, fam_name, gen_year = (
+            extract_family_identity(title, brand)
+            if category_slug == "laptops-workstations"
+            else (None, None, None)
+        )
+        m_code = _MODEL_CODE_RE.search(combined)
+        model_number = m_code.group(1).upper() if m_code else None
+        is_official = merchant["source_trust_tier"] == "official_brand_store"
+        offer = (
+            ExtractedOffer(
+                seller_url=url,
+                selling_price=price_dec,
+                currency="INR",
+                availability="in_stock",
+                is_family_level_price=False,
+                raw_price_text=f"₹{price_dec}",
+            )
+            if price_dec is not None
+            else None
+        )
+        seen_urls.add(url)
+        out.append(
+            DiscoveredCandidatePayload(
+                source_key="serper_shopping_in",
+                source_url=url,
+                title=title,
+                brand=brand,
+                category_slug=category_slug,
+                model_number=model_number,
+                sku=model_number,
+                region_code="IN",
+                specifications=specs,
+                raw_evidence={
+                    "merchant": merchant["seller_name"],
+                    "family_name": fam_name,
+                    "source_trust_tier": merchant["source_trust_tier"],
+                },
+                evidence_type=merchant["evidence_type"],
+                extractor_used="json_api",
+                source_type="manufacturer_public" if is_official else "official_api",
+                extraction_confidence=Decimal("0.870") if is_official else Decimal("0.820"),
+                offer=offer,
+                seller_name=merchant["seller_name"] if offer else None,
+                seller_domain=merchant["seller_domain"] if offer else None,
+                family_slug=fam_slug,
+                family_name=fam_name,
+                generation_year=gen_year,
+                identity_status="verified" if model_number else "uncertain",
+            )
+        )
+    return out
+
+
+async def enrich_unpriced_laptop_variants(
+    db: AsyncSession,
+    *,
+    serpapi_cap: int = 25,
+    concurrency: int = 5,
+) -> dict[str, Any]:
+    """Deactivate non-product landing pages and aggressively price unpriced laptop variants."""
+    serper_key = settings.serper_api_key.strip()
+    serpapi_key = settings.serpapi_api_key.strip()
+    exa_key = settings.exa_api_key.strip()
+    pc = (await db.execute(select(ProviderConfig).limit(1))).scalar_one_or_none()
+    if pc is None:
+        raise RuntimeError("No ProviderConfig row exists.")
+
+    # 1. Deactivate accidental non-product landing pages cleanly (no DELETE)
+    deactivated = 0
+    all_laps = (
+        await db.execute(
+            select(Product)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .where(ProductCategory.slug == "laptops-workstations", Product.is_active.is_(True), Product.deleted_at.is_(None))
+        )
+    ).scalars().all()
+    for prod in all_laps:
+        if (prod.title or "").strip().lower() in _NON_PRODUCT_DEACTIVATE_TITLES:
+            prod.is_active = False
+            deactivated += 1
+    if deactivated:
+        await db.commit()
+
+    # 2. Load active laptop products, variants, specs, and trusted priced set
+    prod_rows = (
+        await db.execute(
+            select(Product, Brand.name)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .outerjoin(Brand, Brand.id == Product.brand_id)
+            .where(ProductCategory.slug == "laptops-workstations", Product.is_active.is_(True), Product.deleted_at.is_(None))
+        )
+    ).all()
+    prod_ids = [p.id for p, _ in prod_rows]
+    variants = (await db.execute(select(ProductVariant).where(ProductVariant.product_id.in_(prod_ids)))).scalars().all()
+    vars_by_prod: dict[uuid.UUID, list[ProductVariant]] = {}
+    for v in variants:
+        vars_by_prod.setdefault(v.product_id, []).append(v)
+
+    var_ids = [v.id for v in variants]
+    existing_offers = (
+        await db.execute(
+            select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+            .join(Seller, Seller.id == Offer.seller_id)
+            .where(Offer.variant_id.in_(var_ids), Offer.is_active.is_(True), Offer.anomaly_flagged.is_(False))
+        )
+    ).all()
+    trusted_priced_vids: set[uuid.UUID] = set()
+    for off, sname, stype, sdom in existing_offers:
+        if is_international_reference_offer(off, sname):
+            continue
+        t = classify_source_trust(
+            url=off.seller_url, seller_name=sname, seller_type=stype, seller_domain=sdom, price_state=off.price_state
+        )
+        if t["source_trust_tier"] in {"official_brand_store", "trusted_indian_retailer", "community_verified"}:
+            trusted_priced_vids.add(off.variant_id)
+
+    spec_rows = (
+        await db.execute(select(ProductSpecification).where(ProductSpecification.variant_id.in_(var_ids)))
+    ).scalars().all()
+    specs_by_var: dict[uuid.UUID, dict[str, str]] = {}
+    for sp in spec_rows:
+        specs_by_var.setdefault(sp.variant_id, {})[sp.attr_key.lower()] = (
+            sp.value_text or (f"{sp.value_numeric} {sp.unit or ''}".strip())
+        )
+
+    before_priced = len(trusted_priced_vids)
+    # Build targeted jobs: deduplicate by (prod.id, query_text) so we don't repeat identical queries
+    jobs: list[tuple[Product, str | None, str, list[ProductVariant]]] = []
+    for prod, bname in prod_rows:
+        p_vars = [v for v in (vars_by_prod.get(prod.id) or []) if v.id not in trusted_priced_vids]
+        if not p_vars:
+            continue
+        # Prioritize completely unpriced products first, plus distinct GPU/SKU configs
+        has_any_priced = any(v.id in trusted_priced_vids for v in (vars_by_prod.get(prod.id) or []))
+        seen_q: set[str] = set()
+        if not has_any_priced:
+            q_main = _build_price_query(bname, prod.title, prod.family_name, "laptops-workstations")
+            seen_q.add(q_main.lower())
+            jobs.append((prod, bname, q_main, p_vars))
+        for v in p_vars:
+            vq = _build_variant_query(bname, prod.family_name, prod.title, v, specs_by_var.get(v.id, {}))
+            if vq.lower() not in seen_q:
+                seen_q.add(vq.lower())
+                jobs.append((prod, bname, vq, [v]))
+            if len(seen_q) >= 4:
+                break
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+    calls = {"serper_web": 0, "serper_shop": 0, "serpapi": 0, "exa": 0}
+    serpapi_used = 0
+    serpapi_lock = asyncio.Lock()
+    offers_written = 0
+    specs_added = 0
+    errors: list[str] = []
+
+    async def _run_job(
+        prod: Product, bname: str | None, q: str, target_vars: list[ProductVariant]
+    ) -> tuple[Product, list[ProductVariant], list[DiscoveredCandidatePayload]]:
+        nonlocal serpapi_used
+        found: list[DiscoveredCandidatePayload] = []
+        async with sem:
+            if serper_key:
+                try:
+                    calls["serper_web"] += 1
+                    raw_w = await _call_serper_web_search(
+                        q, category_slug="laptops-workstations", fallback_brand=bname, min_price_inr=Decimal("20000"), api_key=serper_key
+                    )
+                    found.extend(
+                        c for c in raw_w
+                        if _candidate_matches_product(
+                            product_title=prod.title, family_name=prod.family_name, brand_name=bname,
+                            cand_title=c.title, category_slug="laptops-workstations",
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(f"serper_web:{type(exc).__name__}")
+                if not any(c.offer is not None for c in found):
+                    try:
+                        calls["serper_shop"] += 1
+                        raw_s = await _call_serper_shopping(
+                            q, category_slug="laptops-workstations", fallback_brand=bname, min_price_inr=Decimal("20000"), api_key=serper_key
+                        )
+                        found.extend(
+                            c for c in raw_s
+                            if _candidate_matches_product(
+                                product_title=prod.title, family_name=prod.family_name, brand_name=bname,
+                                cand_title=c.title, category_slug="laptops-workstations",
+                            )
+                        )
+                    except Exception as exc:
+                        errors.append(f"serper_shop:{type(exc).__name__}")
+
+            if not any(c.offer is not None for c in found) and exa_key:
+                try:
+                    calls["exa"] += 1
+                    raw_e = await _call_exa_search(
+                        q, category_slug="laptops-workstations", fallback_brand=bname, min_price_inr=Decimal("20000"), api_key=exa_key
+                    )
+                    found.extend(
+                        c for c in raw_e
+                        if _candidate_matches_product(
+                            product_title=prod.title, family_name=prod.family_name, brand_name=bname,
+                            cand_title=c.title, category_slug="laptops-workstations",
+                        )
+                    )
+                except Exception as exc:
+                    errors.append(f"exa:{type(exc).__name__}")
+
+            if not any(c.offer is not None for c in found) and serpapi_key:
+                use_sp = False
+                async with serpapi_lock:
+                    if serpapi_used < serpapi_cap:
+                        serpapi_used += 1
+                        use_sp = True
+                if use_sp:
+                    try:
+                        calls["serpapi"] += 1
+                        raw_sp = await _call_serpapi_shopping(
+                            q, category_slug="laptops-workstations", fallback_brand=bname, min_price_inr=Decimal("20000"), api_key=serpapi_key
+                        )
+                        found.extend(
+                            c for c in raw_sp
+                            if _candidate_matches_product(
+                                product_title=prod.title, family_name=prod.family_name, brand_name=bname,
+                                cand_title=c.title, category_slug="laptops-workstations",
+                            )
+                        )
+                    except Exception as exc:
+                        errors.append(f"serpapi:{type(exc).__name__}")
+
+        return prod, target_vars, found
+
+    results = await asyncio.gather(*(_run_job(p, bn, q, tvs) for p, bn, q, tvs in jobs))
+    now = datetime.now(UTC)
+    for idx, (prod, target_vars, cands) in enumerate(results, 1):
+        for cand in cands:
+            if cand.offer is not None:
+                best_var: ProductVariant | None = None
+                best_score = 0
+                for v in target_vars:
+                    ok, sc = _is_variant_config_compatible(
+                        variant=v, existing_specs=specs_by_var.get(v.id, {}),
+                        cand=cand, category_slug="laptops-workstations",
+                    )
+                    if not ok:
+                        continue
+                    boost = 2 if v.id not in trusted_priced_vids else 0
+                    if sc + boost > best_score:
+                        best_score = sc + boost
+                        best_var = v
+                if best_var is not None:
+                    try:
+                        async with db.begin_nested():
+                            if await _persist_trusted_offer(db, variant=best_var, pc=pc, cand=cand, now=now):
+                                offers_written += 1
+                                trusted_priced_vids.add(best_var.id)
+                    except Exception as exc:
+                        errors.append(f"persist:{prod.id}:{type(exc).__name__}")
+            if cand.specifications:
+                prov_obj: SourceProvenance | None = None
+                for v in target_vars:
+                    ok, sc = _is_variant_config_compatible(
+                        variant=v, existing_specs=specs_by_var.get(v.id, {}),
+                        cand=cand, category_slug="laptops-workstations",
+                    )
+                    is_exact = ok and sc >= 10
+                    v_specs = specs_by_var.setdefault(v.id, {})
+                    for raw_k, raw_v in cand.specifications.items():
+                        k = str(raw_k).lower().strip()[:64]
+                        val = sanitize_text(str(raw_v), max_len=240)
+                        if not k or not val or k in v_specs or (not is_exact and k not in FAMILY_SAFE_ATTRS):
+                            continue
+                        if prov_obj is None:
+                            prov_obj = SourceProvenance(
+                                id=new_uuid7(),
+                                source_type="manufacturer_public" if cand.evidence_type == "manufacturer_official" else "official_api",
+                                provider_name=cand.source_key,
+                                external_ref=cand.model_number or cand.sku,
+                                source_url=cand.source_url,
+                                fetched_at=now,
+                                normalization_version="unpriced-close-v1",
+                                confidence=Decimal("0.900") if is_exact else Decimal("0.720"),
+                                http_status=200,
+                            )
+                            db.add(prov_obj)
+                            await db.flush()
+                        num_val, unit_val = _parse_numeric_unit(val)
+                        ins = await db.execute(
+                            pg_insert(ProductSpecification)
+                            .values(
+                                id=new_uuid7(),
+                                variant_id=v.id,
+                                attr_key=k,
+                                value_numeric=num_val,
+                                unit=unit_val,
+                                value_text=None if num_val is not None and unit_val else val,
+                                is_verified=bool(is_exact),
+                                has_spec_conflict=False,
+                                provenance_id=prov_obj.id,
+                            )
+                            .on_conflict_do_nothing(constraint="uq_product_specs_variant_key")
+                        )
+                        v_specs[k] = val
+                        if (ins.rowcount or 0) > 0:
+                            specs_added += 1
+        if idx % 20 == 0 or idx == len(results):
+            await db.commit()
+            print(
+                f"[unpriced-laptops] {idx}/{len(results)} jobs | priced={len(trusted_priced_vids)}/{len(variants)} | "
+                f"offers={offers_written} | specs+={specs_added} | calls={calls}",
+                flush=True,
+            )
+
+    return {
+        "deactivated_landing_pages": deactivated,
+        "jobs_executed": len(jobs),
+        "variants_total": len(variants),
+        "variants_priced_before": before_priced,
+        "variants_priced_after": len(trusted_priced_vids),
+        "offers_written": offers_written,
+        "specs_added": specs_added,
+        "api_calls": calls,
+        "errors_count": len(errors),
+        "sample_errors": errors[:10],
+    }
+
+
+_NEW_INDIA_LAPTOP_QUERIES: tuple[tuple[str, str], ...] = (
+    ("Apple", "Apple MacBook Air 13 M4 laptop"),
+    ("Apple", "Apple MacBook Air 15 M4 laptop"),
+    ("Apple", "Apple MacBook Pro 14 M4 Pro laptop"),
+    ("Lenovo", "Lenovo ThinkPad E14 Gen 6 laptop"),
+    ("Lenovo", "Lenovo IdeaPad Slim 5 OLED Ultra 5 laptop"),
+    ("Lenovo", "Lenovo Yoga Slim 7i Aura Edition laptop"),
+    ("Lenovo", "Lenovo Legion 5i RTX 4060 laptop"),
+    ("ASUS", "ASUS Zenbook S 14 OLED Ultra 7 laptop"),
+    ("ASUS", "ASUS Vivobook S 14 OLED laptop"),
+    ("ASUS", "ASUS ROG Zephyrus G14 RTX 4060 laptop"),
+    ("ASUS", "ASUS TUF Gaming A15 RTX 4060 laptop"),
+    ("HP", "HP OmniBook X 14 Snapdragon laptop"),
+    ("HP", "HP Pavilion Plus 14 OLED laptop"),
+    ("HP", "HP Omen Transcend 14 OLED laptop"),
+    ("Dell", "Dell Inspiron 14 Plus Ultra 7 laptop"),
+    ("Dell", "Dell XPS 13 OLED Ultra 7 laptop"),
+    ("Acer", "Acer Swift Go 14 OLED Ultra 5 laptop"),
+    ("Acer", "Acer Nitro V 16 RTX 4050 laptop"),
+    ("Acer", "Acer Predator Helios Neo 16 RTX 4060 laptop"),
+    ("Samsung", "Samsung Galaxy Book5 Pro 14 AMOLED laptop"),
+    ("Samsung", "Samsung Galaxy Book4 360 AMOLED laptop"),
+    ("LG", "LG Gram 14 2025 Core Ultra laptop"),
+    ("MSI", "MSI Prestige 14 AI Studio laptop"),
+    ("Microsoft", "Microsoft Surface Laptop 7 Snapdragon X laptop"),
+)
+
+
+async def discover_and_add_new_laptops(
+    db: AsyncSession,
+    *,
+    concurrency: int = 4,
+    max_per_query: int = 3,
+) -> dict[str, Any]:
+    """Discover and integrate verified 2024-2026 Indian-market laptops with live trusted INR prices."""
+    from app.modules.discovery.open_world.identity_and_evidence import resolve_and_verify_candidate
+    from app.modules.discovery.open_world.integrator import integrate_candidate
+    from app.modules.discovery.open_world.models import DiscoveryJob, DiscoverySource
+    from app.modules.discovery.open_world.source_registry import seed_discovery_sources
+
+    await seed_discovery_sources(db)
+    serper_key = settings.serper_api_key.strip()
+    exa_key = settings.exa_api_key.strip()
+    if not serper_key and not exa_key:
+        raise RuntimeError("SERPER_API_KEY or EXA_API_KEY required to discover new laptops.")
+
+    sources_by_key = {
+        s.source_key: s for s in (await db.execute(select(DiscoverySource))).scalars().all()
+    }
+    now = datetime.now(UTC)
+    job = DiscoveryJob(
+        id=new_uuid7(),
+        raw_query="curated 2024-2026 India laptop catalogue expansion",
+        normalized_query="curated 2024-2026 india laptop catalogue expansion",
+        query_hash=hashlib.sha256(f"add_laptops:{now.isoformat()}".encode()).hexdigest(),
+        parsed_intent_json={"category_slug": "laptops-workstations", "market": "IN"},
+        category_slug="laptops-workstations",
+        market="IN",
+        status="running",
+        started_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(job)
+    await db.flush()
+
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def _fetch(brand: str, q: str) -> list[DiscoveredCandidatePayload]:
+        out: list[DiscoveredCandidatePayload] = []
+        async with sem:
+            if serper_key:
+                with contextlib.suppress(Exception):
+                    out.extend(
+                        await _call_serper_web_search(
+                            q,
+                            category_slug="laptops-workstations",
+                            fallback_brand=brand,
+                            min_price_inr=Decimal("30000"),
+                            api_key=serper_key,
+                        )
+                    )
+            if exa_key and len([c for c in out if c.offer and len(c.specifications) >= 3]) < 2:
+                with contextlib.suppress(Exception):
+                    out.extend(
+                        await _call_exa_search(
+                            q,
+                            category_slug="laptops-workstations",
+                            fallback_brand=brand,
+                            min_price_inr=Decimal("30000"),
+                            api_key=exa_key,
+                        )
+                    )
+        # Keep only clean, priced candidates with >=3 verified specs and non-accessory titles
+        clean = [
+            c for c in out
+            if c.offer is not None
+            and len(c.specifications) >= 3
+            and not _is_accessory_listing(c.title, "laptops-workstations")
+        ]
+        # Prefer Official Brand Store first, then richest spec count
+        clean.sort(
+            key=lambda c: (
+                0 if c.evidence_type == "manufacturer_official" else 1,
+                -len(c.specifications),
+            )
+        )
+        return clean[:max_per_query]
+
+    batches = await asyncio.gather(*(_fetch(b, q) for b, q in _NEW_INDIA_LAPTOP_QUERIES))
+    seen_urls: set[str] = set()
+    created_products = 0
+    created_variants = 0
+    duplicates = 0
+    quarantined = 0
+    offers_enriched = 0
+    added_examples: list[dict[str, Any]] = []
+
+    for batch in batches:
+        for cand in batch:
+            if cand.source_url in seen_urls:
+                continue
+            seen_urls.add(cand.source_url)
+            src = sources_by_key.get(cand.source_key) or sources_by_key.get("serper_shopping_in")
+            if src is None:
+                continue
+            res = resolve_and_verify_candidate(cand)
+            if res.lifecycle_state != "verified":
+                quarantined += 1
+                continue
+            try:
+                async with db.begin_nested():
+                    outcome = await integrate_candidate(
+                        db,
+                        job_id=job.id,
+                        source=src,
+                        payload=cand,
+                        resolution=res,
+                        discovery_query=cand.title,
+                    )
+                if outcome.created_new_product:
+                    created_products += 1
+                if outcome.created_new_variant:
+                    created_variants += 1
+                    added_examples.append(
+                        {
+                            "brand": cand.brand,
+                            "title": cand.title[:90],
+                            "model": cand.model_number,
+                            "price_inr": str(cand.offer.selling_price) if cand.offer else None,
+                            "seller": cand.seller_name,
+                            "trust": cand.evidence_type,
+                            "specs_count": len(cand.specifications),
+                        }
+                    )
+                elif outcome.lifecycle_state == "duplicate":
+                    duplicates += 1
+                if outcome.offer_enriched:
+                    offers_enriched += 1
+            except Exception:
+                continue
+
+    job.status = "completed"
+    job.canonical_products_created = created_products
+    job.canonical_variants_matched = created_variants + duplicates
+    job.offers_enriched = offers_enriched
+    job.finished_at = datetime.now(UTC)
+    await db.commit()
+
+    return {
+        "queries_run": len(_NEW_INDIA_LAPTOP_QUERIES),
+        "created_products": created_products,
+        "created_variants": created_variants,
+        "duplicates_matched": duplicates,
+        "quarantined": quarantined,
+        "offers_enriched": offers_enriched,
+        "added_examples": added_examples[:20],
+    }
+
+
 async def _cli_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Bulk enrich catalogue with trusted prices & specs")
+    parser.add_argument(
+        "--mode",
+        choices=("all", "unpriced-laptops", "add-laptops"),
+        default="all",
+    )
     parser.add_argument("--categories", type=str, default="", help="Comma-separated category slugs")
     parser.add_argument("--max-products", type=int, default=0)
     parser.add_argument("--serpapi-cap", type=int, default=40)
@@ -1097,13 +1753,20 @@ async def _cli_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     cats = [c.strip() for c in args.categories.split(",") if c.strip()] or None
     async with async_session_factory() as db:
-        summary = await enrich_catalogue_prices_and_specs(
-            db,
-            categories=cats,
-            max_products=args.max_products or None,
-            serpapi_fallback_cap=args.serpapi_cap,
-            concurrency=args.concurrency,
-        )
+        if args.mode == "unpriced-laptops":
+            summary = await enrich_unpriced_laptop_variants(
+                db, serpapi_cap=args.serpapi_cap, concurrency=args.concurrency
+            )
+        elif args.mode == "add-laptops":
+            summary = await discover_and_add_new_laptops(db, concurrency=args.concurrency)
+        else:
+            summary = await enrich_catalogue_prices_and_specs(
+                db,
+                categories=cats,
+                max_products=args.max_products or None,
+                serpapi_fallback_cap=args.serpapi_cap,
+                concurrency=args.concurrency,
+            )
     print(json.dumps(summary, indent=2))
     return 0
 

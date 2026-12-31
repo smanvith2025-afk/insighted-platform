@@ -556,6 +556,55 @@ def test_catalogue_enrichment_matcher_rejects_wrong_model_accessories_and_mismat
     )[0] is True
 
 
+def test_landing_page_rejection_and_subbrand_matching() -> None:
+    exa_cands = ExaOfficialSearchAdapter.parse_exa_results(
+        {
+            "results": [
+                {
+                    "url": "https://www.hp.com/in-en/shop/",
+                    "title": "Shop HP.com India",
+                    "text": "Intel Core Ultra 7 155H, 16GB RAM, 1TB SSD, ₹1,20,000 laptop.",
+                },
+                {
+                    "url": "https://www.samsung.com/in/computers/galaxy-book/specs/",
+                    "title": "Specs | Samsung India",
+                    "text": "Intel Core Ultra 7 155H, 16GB RAM, 512GB SSD, laptop.",
+                },
+            ]
+        }
+    )
+    assert exa_cands == []
+
+    tav_cands = TavilyOfficialSearchAdapter.parse_tavily_results(
+        {
+            "results": [
+                {
+                    "url": "https://www.lenovo.com/in/en/deals/back-to-school/",
+                    "title": "Back to School Laptop Deals | Lenovo India",
+                    "content": "Intel Core i5 13420H, 16GB DDR5, 512GB SSD, laptop deals.",
+                }
+            ]
+        }
+    )
+    assert tav_cands == []
+
+    # Sub-brand matching & cleaned noisy titles
+    assert _candidate_matches_product(
+        product_title="ASUS ROG Zephyrus G14",
+        family_name="ASUS ROG Zephyrus G14",
+        brand_name="ASUS",
+        cand_title="ROG Zephyrus G14 OLED RTX 4060 16GB 1TB SSD Laptop",
+        category_slug="laptops-workstations",
+    ) is True
+    assert _candidate_matches_product(
+        product_title="Dell G15 Performance Laptop",
+        family_name="Dell G15 Performance Laptop",
+        brand_name="Dell",
+        cand_title="Dell G15 5530 Gaming Laptop Intel i5 13450HX RTX 3050 16GB 512GB",
+        category_slug="laptops-workstations",
+    ) is True
+
+
 def test_apple_india_store_adapter_parses_official_macbook_inr_configs() -> None:
     sample_html = """
     <html>
