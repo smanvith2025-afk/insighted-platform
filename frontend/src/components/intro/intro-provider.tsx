@@ -325,7 +325,7 @@ export function IntroProvider({ children }: { children: React.ReactNode }) {
               transition={{ duration: 0.9, ease: EASE_APPLE }}
               style={{
                 background:
-                  "radial-gradient(ellipse 46% 34% at 50% 50%, rgba(218, 206, 184, 0.08), rgba(94, 168, 167, 0.08) 42%, transparent 72%)",
+                  "radial-gradient(ellipse 46% 34% at 50% 50%, rgba(226, 232, 240, 0.10), rgba(148, 163, 184, 0.07) 42%, transparent 72%)",
               }}
             />
           </motion.div>

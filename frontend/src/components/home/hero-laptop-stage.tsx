@@ -8,9 +8,8 @@ import { useTheme } from "@/components/theme-provider";
 const EASE_FIN_UNFOLD = [0.22, 1, 0.36, 1] as const;
 
 /**
- * Architectural metallic aero-fins flanking the studio laptop hero.
- * Shares the champagne-silver / satin-titanium + mineral-teal visual DNA of the brand intro wings
- * while remaining structurally distinct: clean faceted industrial louvers rather than curved feathers.
+ * Architectural brushed-silver aero-fins flanking the central InsightEd studio emblem.
+ * Matches Apple's anodized silver / satin titanium finish in both dark and light modes.
  */
 function ArchitecturalHeroFins({
   side,
@@ -29,8 +28,8 @@ function ArchitecturalHeroFins({
       aria-hidden="true"
       className={`pointer-events-none absolute top-1/2 z-0 -translate-y-1/2 select-none ${
         isRight
-          ? "-right-3 h-[74%] w-[72px] sm:-right-14 sm:h-[82%] sm:w-[128px] md:-right-[74px] md:w-[148px]"
-          : "-left-3 h-[74%] w-[72px] sm:-left-14 sm:h-[82%] sm:w-[128px] md:-left-[74px] md:w-[148px]"
+          ? "-right-2 h-[72%] w-[72px] sm:-right-12 sm:h-[82%] sm:w-[128px] md:-right-[68px] md:w-[148px]"
+          : "-left-2 h-[72%] w-[72px] sm:-left-12 sm:h-[82%] sm:w-[128px] md:-left-[68px] md:w-[148px]"
       }`}
     >
       <svg
@@ -43,15 +42,15 @@ function ArchitecturalHeroFins({
           <linearGradient id={`${gid}-panel-top`} x1="156" y1="126" x2="10" y2="48" gradientUnits="userSpaceOnUse">
             {isLight ? (
               <>
-                <stop offset="0%" stopColor="#D6B98C" stopOpacity="0.86" />
-                <stop offset="52%" stopColor="#EFE3CE" stopOpacity="0.94" />
-                <stop offset="100%" stopColor="#C9A26B" stopOpacity="0.34" />
+                <stop offset="0%" stopColor="#CBD5E1" stopOpacity="0.88" />
+                <stop offset="52%" stopColor="#F1F5F9" stopOpacity="0.95" />
+                <stop offset="100%" stopColor="#94A3B8" stopOpacity="0.34" />
               </>
             ) : (
               <>
-                <stop offset="0%" stopColor="#E6B265" stopOpacity="0.32" />
-                <stop offset="50%" stopColor="#F8DFB4" stopOpacity="0.20" />
-                <stop offset="100%" stopColor="#B87D32" stopOpacity="0.04" />
+                <stop offset="0%" stopColor="#E2E8F0" stopOpacity="0.28" />
+                <stop offset="50%" stopColor="#F8FAFC" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#64748B" stopOpacity="0.04" />
               </>
             )}
           </linearGradient>
@@ -59,15 +58,15 @@ function ArchitecturalHeroFins({
           <linearGradient id={`${gid}-panel-mid`} x1="156" y1="138" x2="24" y2="104" gradientUnits="userSpaceOnUse">
             {isLight ? (
               <>
-                <stop offset="0%" stopColor="#CCA978" stopOpacity="0.78" />
-                <stop offset="58%" stopColor="#E7D7BE" stopOpacity="0.86" />
-                <stop offset="100%" stopColor="#B9915A" stopOpacity="0.28" />
+                <stop offset="0%" stopColor="#B8C2D0" stopOpacity="0.78" />
+                <stop offset="58%" stopColor="#E2E8F0" stopOpacity="0.86" />
+                <stop offset="100%" stopColor="#94A3B8" stopOpacity="0.26" />
               </>
             ) : (
               <>
-                <stop offset="0%" stopColor="#D19A4E" stopOpacity="0.24" />
-                <stop offset="56%" stopColor="#F3D6A4" stopOpacity="0.14" />
-                <stop offset="100%" stopColor="#8F6024" stopOpacity="0.03" />
+                <stop offset="0%" stopColor="#CBD5E1" stopOpacity="0.22" />
+                <stop offset="56%" stopColor="#F1F5F9" stopOpacity="0.12" />
+                <stop offset="100%" stopColor="#64748B" stopOpacity="0.03" />
               </>
             )}
           </linearGradient>
@@ -75,22 +74,22 @@ function ArchitecturalHeroFins({
           <linearGradient id={`${gid}-edge`} x1="154" y1="128" x2="8" y2="46" gradientUnits="userSpaceOnUse">
             {isLight ? (
               <>
-                <stop offset="0%" stopColor="#8F6834" stopOpacity="0.62" />
-                <stop offset="55%" stopColor="#A67C44" stopOpacity="0.46" />
-                <stop offset="100%" stopColor="#C49A5E" stopOpacity="0.28" />
+                <stop offset="0%" stopColor="#64748B" stopOpacity="0.58" />
+                <stop offset="55%" stopColor="#94A3B8" stopOpacity="0.46" />
+                <stop offset="100%" stopColor="#CBD5E1" stopOpacity="0.26" />
               </>
             ) : (
               <>
-                <stop offset="0%" stopColor="#F5CA82" stopOpacity="0.72" />
-                <stop offset="52%" stopColor="#FFF0D2" stopOpacity="0.56" />
-                <stop offset="100%" stopColor="#D49542" stopOpacity="0.26" />
+                <stop offset="0%" stopColor="#E2E8F0" stopOpacity="0.68" />
+                <stop offset="52%" stopColor="#FFFFFF" stopOpacity="0.54" />
+                <stop offset="100%" stopColor="#94A3B8" stopOpacity="0.24" />
               </>
             )}
           </linearGradient>
 
           <linearGradient id={`${gid}-accent`} x1="150" y1="124" x2="22" y2="62" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor={isLight ? "#A67C44" : "#F3C376"} stopOpacity={isLight ? "0.48" : "0.62"} />
-            <stop offset="100%" stopColor={isLight ? "#D6B98C" : "#B87D32"} stopOpacity="0.08" />
+            <stop offset="0%" stopColor={isLight ? "#64748B" : "#E2E8F0"} stopOpacity={isLight ? "0.45" : "0.56"} />
+            <stop offset="100%" stopColor={isLight ? "#CBD5E1" : "#64748B"} stopOpacity="0.08" />
           </linearGradient>
         </defs>
 
@@ -134,7 +133,7 @@ function ArchitecturalHeroFins({
           <path d="M152 132 C106 118, 62 104, 27 93" stroke={`url(#${gid}-accent)`} strokeWidth="0.68" />
         </motion.g>
 
-        {/* Tier 1 — Primary upper swept champagne-titanium architectural blade */}
+        {/* Tier 1 — Primary upper swept brushed-silver architectural blade */}
         <motion.g
           style={{ transformOrigin: "156px 116px" }}
           initial={{ opacity: 0, x: 46, rotate: -15, scaleX: 0.64 }}
@@ -158,53 +157,61 @@ function ArchitecturalHeroFins({
   );
 }
 
-/** Precision vector studio laptop fallback so the hero stage is never empty even if image loading fails. */
-function StudioLaptopVectorFallback() {
+/** Precision Apple-silver InsightEd emblem vector fallback if logo image fails to load. */
+function SilverLogoVectorFallback({ isLight }: { isLight: boolean }) {
   return (
     <div
       data-testid="hero-laptop-fallback"
-      className="flex h-full w-full items-center justify-center bg-[#0a0a0b] p-6"
+      className="flex h-44 w-full items-center justify-center sm:h-52 md:h-56"
     >
       <svg
-        viewBox="0 0 640 360"
+        viewBox="0 0 220 250"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
         role="img"
-        aria-label="Precision aluminum engineering laptop"
-        className="h-full w-full max-w-[540px]"
+        aria-label="InsightEd silver emblem"
+        className="h-full w-auto"
       >
         <defs>
-          <linearGradient id="fb-lid" x1="160" y1="40" x2="480" y2="235" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#D4D4D8" />
-            <stop offset="50%" stopColor="#71717A" />
-            <stop offset="100%" stopColor="#3F3F46" />
+          <linearGradient id="ie-fb-cap" x1="60" y1="54" x2="128" y2="108" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor={isLight ? "#8C929D" : "#FFFFFF"} />
+            <stop offset="55%" stopColor={isLight ? "#636973" : "#D4D8E0"} />
+            <stop offset="100%" stopColor={isLight ? "#4B505A" : "#9CA3AF"} />
           </linearGradient>
-          <linearGradient id="fb-screen" x1="175" y1="56" x2="465" y2="225" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#141619" />
-            <stop offset="48%" stopColor="#1F292B" />
-            <stop offset="100%" stopColor="#0E0F12" />
-          </linearGradient>
-          <linearGradient id="fb-wave" x1="180" y1="185" x2="465" y2="98" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#E5DBC8" stopOpacity="0.18" />
-            <stop offset="52%" stopColor="#F4F4F5" stopOpacity="0.82" />
-            <stop offset="100%" stopColor="#5EA8A7" stopOpacity="0.58" />
-          </linearGradient>
-          <linearGradient id="fb-deck" x1="110" y1="238" x2="530" y2="305" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#E4E4E7" />
-            <stop offset="55%" stopColor="#A1A1AA" />
-            <stop offset="100%" stopColor="#52525B" />
+          <linearGradient id="ie-fb-ring" x1="40" y1="30" x2="180" y2="170" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor={isLight ? "#8E8E93" : "#E5E7EB"} />
+            <stop offset="100%" stopColor={isLight ? "#6E6E73" : "#9CA3AF"} />
           </linearGradient>
         </defs>
-        <rect x="168" y="44" width="304" height="194" rx="12" fill="#111114" stroke="url(#fb-lid)" strokeWidth="3" />
-        <rect x="178" y="54" width="284" height="172" rx="6" fill="url(#fb-screen)" />
-        <path
-          d="M180 176 C248 188, 332 146, 460 102 L460 136 C344 172, 256 206, 180 198 Z"
-          fill="url(#fb-wave)"
-        />
-        <path d="M168 240 L472 240 L534 294 C538 298, 534 304, 526 304 L114 304 C106 304, 102 298, 106 294 Z" fill="url(#fb-deck)" />
-        <path d="M184 248 L456 248 L482 276 L158 276 Z" fill="#1F1F23" />
-        <path d="M272 281 L368 281 L376 298 L264 298 Z" fill="#A1A1AA" fillOpacity="0.55" />
-        <rect x="292" y="302" width="56" height="4" rx="2" fill="#F4F4F5" />
+        <circle cx="110" cy="96" r="74" stroke="url(#ie-fb-ring)" strokeWidth="4.5" />
+        <text
+          x="110"
+          y="122"
+          textAnchor="middle"
+          fontSize="68"
+          fontWeight="700"
+          letterSpacing="-3"
+          fill="url(#ie-fb-ring)"
+          fontFamily="system-ui, -apple-system, sans-serif"
+        >
+          IE
+        </text>
+        <path d="M58 76 L92 56 L124 72 L90 92 Z" fill="url(#ie-fb-cap)" />
+        <path d="M72 82 L72 95 C72 100, 108 100, 108 95 L108 82" fill="url(#ie-fb-cap)" />
+        <path d="M122 73 L128 100" stroke="url(#ie-fb-cap)" strokeWidth="2.5" strokeLinecap="round" />
+        <circle cx="128" cy="102" r="3.5" fill="url(#ie-fb-cap)" />
+        <text
+          x="110"
+          y="222"
+          textAnchor="middle"
+          fontSize="38"
+          fontWeight="700"
+          letterSpacing="-1"
+          fontFamily="system-ui, -apple-system, sans-serif"
+        >
+          <tspan fill={isLight ? "#1D1D1F" : "#F5F5F7"}>Insight</tspan>
+          <tspan fill={isLight ? "#6E6E73" : "#C4CAD4"}>Ed</tspan>
+        </text>
       </svg>
     </div>
   );
@@ -214,6 +221,9 @@ export function HeroLaptopStage({ ready = true }: { ready?: boolean }) {
   const { theme } = useTheme();
   const [imgError, setImgError] = useState(false);
   const isLight = theme === "light";
+  const logoSrc = isLight
+    ? "/images/insighted-logo-silver-light.png"
+    : "/images/insighted-logo-silver-dark.png";
 
   return (
     <motion.div
@@ -221,80 +231,56 @@ export function HeroLaptopStage({ ready = true }: { ready?: boolean }) {
       initial={{ opacity: 0, y: 18, scale: 0.978 }}
       animate={ready ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: 18, scale: 0.978 }}
       transition={{ duration: 0.72, delay: ready ? 0.1 : 0, ease: EASE_APPLE }}
-      className="relative mx-auto w-full max-w-[660px] select-none overflow-visible"
+      className="relative mx-auto w-full max-w-[560px] select-none overflow-visible py-4 sm:py-6"
     >
-      {/* Delicate ambient champagne-gold studio halo behind laptop + fins */}
+      {/* Subtle cool Apple-silver ambient studio halo behind emblem + fins */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-x-10 -top-8 -bottom-6 overflow-hidden rounded-full opacity-75 blur-3xl"
+        className="pointer-events-none absolute -inset-x-10 -top-6 -bottom-4 overflow-hidden rounded-full opacity-80 blur-3xl"
         style={{
           background: isLight
-            ? "radial-gradient(ellipse 66% 54% at 50% 52%, rgba(196, 146, 74, 0.16), rgba(214, 185, 140, 0.12) 48%, transparent 76%)"
-            : "radial-gradient(ellipse 68% 56% at 50% 54%, rgba(232, 174, 88, 0.18), rgba(247, 208, 142, 0.08) 48%, transparent 76%)",
+            ? "radial-gradient(ellipse 64% 56% at 50% 50%, rgba(148, 163, 184, 0.16), rgba(203, 213, 225, 0.10) 48%, transparent 76%)"
+            : "radial-gradient(ellipse 64% 56% at 50% 50%, rgba(226, 232, 240, 0.14), rgba(148, 163, 184, 0.06) 48%, transparent 76%)",
         }}
       />
 
-      {/* Symmetrical wing-inspired architectural fins matched to champagne-gold */}
+      {/* Symmetrical brushed-silver architectural aero-fins */}
       <div data-testid="hero-laptop-wings" aria-hidden="true">
         <ArchitecturalHeroFins side="left" ready={ready} isLight={isLight} />
         <ArchitecturalHeroFins side="right" ready={ready} isLight={isLight} />
       </div>
 
-      {/* Seamless edge-feathered hero visual — melts into the stage without a pasted box border */}
-      <div
-        className={`relative z-10 overflow-hidden ${
-          isLight
-            ? "rounded-3xl bg-[#070605] shadow-[0_24px_60px_-20px_rgba(32,24,14,0.38)]"
-            : ""
-        }`}
-        style={
-          isLight
-            ? undefined
-            : {
-                WebkitMaskImage:
-                  "radial-gradient(ellipse 84% 82% at 50% 52%, #000 48%, rgba(0,0,0,0.62) 70%, rgba(0,0,0,0.12) 88%, transparent 98%)",
-                maskImage:
-                  "radial-gradient(ellipse 84% 82% at 50% 52%, #000 48%, rgba(0,0,0,0.62) 70%, rgba(0,0,0,0.12) 88%, transparent 98%)",
-              }
-        }
-      >
-        <div className="relative aspect-[16/9] w-full overflow-hidden">
-          {!imgError ? (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src="/images/hero-laptop.jpg"
-              alt="InsightEd — Explore, Compare, Choose Smarter"
-              loading="eager"
-              decoding="async"
-              fetchPriority="high"
-              onError={() => setImgError(true)}
-              className="block h-full w-full object-cover object-center transition-transform duration-700 ease-out hover:scale-[1.015]"
-            />
-          ) : (
-            <StudioLaptopVectorFallback />
-          )}
-
-          {/* Soft peripheral blend vignette so edges fuse naturally into the surrounding canvas */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
+      {/* Central transparent Apple-silver InsightEd emblem */}
+      <div className="relative z-10 flex items-center justify-center px-6">
+        {!imgError ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img
+            src={logoSrc}
+            alt="InsightEd"
+            loading="eager"
+            decoding="async"
+            fetchPriority="high"
+            onError={() => setImgError(true)}
+            className="h-44 w-auto object-contain transition-transform duration-700 ease-out hover:scale-[1.02] sm:h-52 md:h-56"
             style={{
-              background: isLight
-                ? "radial-gradient(ellipse 94% 90% at 50% 50%, transparent 68%, rgba(7,6,5,0.45) 100%)"
-                : "radial-gradient(ellipse 92% 88% at 50% 50%, transparent 62%, rgba(9,9,11,0.55) 86%, rgba(9,9,11,0.92) 100%)",
+              filter: isLight
+                ? "drop-shadow(0 12px 26px rgba(15, 23, 42, 0.12))"
+                : "drop-shadow(0 18px 36px rgba(0, 0, 0, 0.65))",
             }}
           />
-        </div>
+        ) : (
+          <SilverLogoVectorFallback isLight={isLight} />
+        )}
       </div>
 
-      {/* Grounded hairline champagne-gold studio horizon */}
+      {/* Grounded hairline Apple-silver studio horizon */}
       <div
         aria-hidden="true"
-        className="relative z-10 mx-auto mt-1 h-px w-2/3 opacity-75"
+        className="relative z-10 mx-auto mt-5 h-px w-2/3 opacity-75"
         style={{
           background: isLight
-            ? "linear-gradient(90deg, transparent, rgba(166,124,68,0.34), transparent)"
-            : "linear-gradient(90deg, transparent, rgba(243,195,118,0.36), transparent)",
+            ? "linear-gradient(90deg, transparent, rgba(100,116,139,0.28), transparent)"
+            : "linear-gradient(90deg, transparent, rgba(226,232,240,0.32), transparent)",
         }}
       />
     </motion.div>

@@ -188,13 +188,13 @@ describe("IntroProvider & SnitchWings", () => {
 });
 
 describe("HeroLaptopStage", () => {
-  it("renders local hero laptop image, architectural hero fins, and switches to vector fallback on image error", () => {
+  it("renders local Apple-silver InsightEd logo, silver hero fins, and switches to vector fallback on image error", () => {
     render(<HeroLaptopStage ready={true} />);
 
     expect(screen.getByTestId("hero-laptop-wings")).toBeInTheDocument();
-    const img = screen.getByAltText("InsightEd — Explore, Compare, Choose Smarter") as HTMLImageElement;
+    const img = screen.getByAltText("InsightEd") as HTMLImageElement;
     expect(img).toBeInTheDocument();
-    expect(img.getAttribute("src")).toBe("/images/hero-laptop.jpg");
+    expect(img.getAttribute("src")).toBe("/images/insighted-logo-silver-dark.png");
 
     fireEvent.error(img);
     expect(screen.getByTestId("hero-laptop-fallback")).toBeInTheDocument();

@@ -15,7 +15,7 @@ const EASE_RETRACT = [0.32, 0.0, 0.2, 1] as const;
 
 /**
  * Layered horological metallic wings inspired by the mechanical elegance of the Golden Snitch.
- * Each wing renders a swept leading-edge spar and 7 individually contoured silver / champagne-platinum
+ * Each wing renders a swept leading-edge spar and 7 individually contoured brushed Apple-silver / satin-titanium
  * feather blades with central rachis ribs and specular edge highlights, emerging symmetrically from
  * behind the left and right shoulders of the central InsightEd brand emblem.
  */
@@ -123,42 +123,42 @@ function SingleMetallicWing({
         variants={mainVariants}
       >
         <defs>
-          {/* Brushed silver-champagne leading spar gradient */}
+          {/* Brushed Apple-silver leading spar gradient */}
           <linearGradient id={`${gradPrefix}-spar`} x1="176" y1="44" x2="6" y2="12" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#CFC7B8" stopOpacity="0.95" />
-            <stop offset="38%" stopColor="#F7F7F8" stopOpacity="0.98" />
-            <stop offset="72%" stopColor="#DFD5C3" stopOpacity="0.9" />
+            <stop offset="0%" stopColor="#B8C0CC" stopOpacity="0.95" />
+            <stop offset="38%" stopColor="#F8FAFC" stopOpacity="0.98" />
+            <stop offset="72%" stopColor="#D1D5DB" stopOpacity="0.9" />
             <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.72" />
           </linearGradient>
 
           {/* Translucent metallic primary feather vane */}
           <linearGradient id={`${gradPrefix}-vane-hi`} x1="170" y1="36" x2="12" y2="20" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#D6CEBE" stopOpacity="0.34" />
-            <stop offset="45%" stopColor="#F4F4F6" stopOpacity="0.28" />
-            <stop offset="82%" stopColor="#E4DAC6" stopOpacity="0.18" />
+            <stop offset="0%" stopColor="#CBD5E1" stopOpacity="0.34" />
+            <stop offset="45%" stopColor="#F1F5F9" stopOpacity="0.28" />
+            <stop offset="82%" stopColor="#E2E8F0" stopOpacity="0.18" />
             <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.08" />
           </linearGradient>
 
           {/* Slightly deeper satin titanium secondary feather vane */}
           <linearGradient id={`${gradPrefix}-vane-mid`} x1="168" y1="44" x2="36" y2="48" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#C8C0B0" stopOpacity="0.28" />
-            <stop offset="52%" stopColor="#E4E4E8" stopOpacity="0.2" />
-            <stop offset="100%" stopColor="#A1A1AA" stopOpacity="0.06" />
+            <stop offset="0%" stopColor="#9CA3AF" stopOpacity="0.28" />
+            <stop offset="52%" stopColor="#E5E7EB" stopOpacity="0.2" />
+            <stop offset="100%" stopColor="#94A3B8" stopOpacity="0.06" />
           </linearGradient>
 
           {/* Specular chamfer stroke along each feather blade */}
           <linearGradient id={`${gradPrefix}-edge`} x1="172" y1="40" x2="8" y2="14" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#DFD6C5" stopOpacity="0.75" />
+            <stop offset="0%" stopColor="#CBD5E1" stopOpacity="0.75" />
             <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.82" />
-            <stop offset="85%" stopColor="#E3D9C6" stopOpacity="0.48" />
+            <stop offset="85%" stopColor="#D1D5DB" stopOpacity="0.48" />
             <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.22" />
           </linearGradient>
 
-          {/* Fine warm champagne internal rib / rachis */}
+          {/* Fine brushed-silver internal rib / rachis */}
           <linearGradient id={`${gradPrefix}-rib`} x1="170" y1="44" x2="18" y2="22" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#E5DBC7" stopOpacity="0.62" />
-            <stop offset="65%" stopColor="#F4F4F5" stopOpacity="0.42" />
-            <stop offset="100%" stopColor="#E5DBC7" stopOpacity="0.1" />
+            <stop offset="0%" stopColor="#E2E8F0" stopOpacity="0.62" />
+            <stop offset="65%" stopColor="#F8FAFC" stopOpacity="0.42" />
+            <stop offset="100%" stopColor="#CBD5E1" stopOpacity="0.1" />
           </linearGradient>
         </defs>
 
@@ -254,7 +254,7 @@ function SingleMetallicWing({
           <path d="M172 38.5 C120 27, 60 20.5, 18 20.2" stroke={`url(#${gradPrefix}-rib)`} strokeWidth="0.52" />
           <path
             d="M138 29.5 L125 25.8 M114 25.6 L101 22.2 M90 22.6 L77 19.6 M64 20.4 L52 17.8 M40 19.6 L30 17.6"
-            stroke="#FFFDF9"
+            stroke="#F8FAFC"
             strokeOpacity="0.28"
             strokeWidth="0.36"
           />
@@ -281,8 +281,8 @@ function SingleMetallicWing({
             cx="174.5"
             cy="41.5"
             r="2.2"
-            fill="#E6DEC8"
-            fillOpacity="0.85"
+            fill="#E2E8F0"
+            fillOpacity="0.88"
             stroke="#FFFFFF"
             strokeOpacity="0.7"
             strokeWidth="0.5"
