@@ -1,125 +1,227 @@
-# InsightEd — AI-Powered Engineering Student Resource & Shopping Intelligence Platform
+<div align="center">
 
-> **Status**: Phase 0, Phase 1, Phase 2, & **Phase 3 (Checkpoints A, B, C)** — **COMPLETE**  
-> **Implementation Status**: **Branch `feat/phase-3-identity-academic`** — S1 (`auth_profiles`), S2 (`academic`), and S13 (`audit_logs`) implemented, migrated (**51 tables** at `20261224_0003`), seeded with 3 clearly labeled unverified sample college archetypes (`is_demo_seed=true`, `is_verified=false`), hardened with R-19 fail-closed rate-limiting safeguards, integration-tested, and verified via Docker Compose. **Phase 4 (Product Discovery & Price Intelligence) has NOT started and awaits explicit human approval.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./frontend/public/images/insighted-logo-silver-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./frontend/public/images/insighted-logo-silver-light.png" />
+  <img alt="InsightEd" src="./frontend/public/images/insighted-logo-silver-dark.png" width="180" />
+</picture>
 
----
+# InsightEd
 
-## 1. Greenfield Declaration
+**Evidence-Backed Product Intelligence, Trusted Pricing & Genuine Review Verification**
 
-`insighted-platform` is a **100% clean greenfield project**.
+[![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.12-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Redis 7](https://img.shields.io/badge/Redis-7-DC382D?style=flat-square&logo=redis&logoColor=white)](https://redis.io/)
+[![LightGBM + TreeSHAP](https://img.shields.io/badge/ML-LightGBM%20%2B%20TreeSHAP-5EA8A7?style=flat-square)](https://lightgbm.readthedocs.io/)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 
-- Root directory: `C:\Users\smanv\.gemini\antigravity\scratch\insighted-platform` (verified nonexistent prior to initialization).
-- **Zero legacy reuse**: No code, schemas, Streamlit apps, ranking engines, configurations, or assets have been inspected, imported, copied, or referenced from any pre-existing directory.
-- This repository currently contains **specification and architecture documentation only**.
-
----
-
-## 2. Product Summary
-
-InsightEd is an AI-powered engineering student resource finder and shopping intelligence platform. It combines seven interconnected pillars into a single, explainable platform:
-
-1. **Academic Intelligence** — College/university curriculum mapping (AICTE, VTU, Anna, Mumbai, autonomous/IIT/NIT models) across branches, semesters, subjects, and labs.
-2. **Product Discovery** — Multi-source search covering textbooks, laptops, calculators, workshop tools, Arduino/ESP32 kits, sensors, robotics, and 3D-printing materials.
-3. **Price Intelligence** — Variant-safe multi-seller comparison, Total Acquisition Cost (TAC), historical price tracking, staleness-labeled observations, student discounts, rentals, and price-drop alerts.
-4. **Review Verification** — Multi-signal NLP + calibrated ML review authenticity assessment (`likely_genuine`, `suspicious`, `insufficient_evidence`) with SHAP explanations and first-party verified student reviews.
-5. **Engineering Compatibility** — Deterministic constraint solver for voltage, current draw, communication buses, pin allocation, required accessories, and software hardware-requirements.
-6. **Personalized AI** — Provider-agnostic LLM assistant grounded strictly in database facts (never inventing specs or prices), paired with configurable multi-criteria ranking.
-7. **Student Ecosystem** — Student discounts, peer second-hand marketplace, rentals, lab booking, group purchasing, college-to-college exchange, AR/3D showroom readiness, and one-click project kit builder.
+</div>
 
 ---
 
-## 3. Architecture At-a-Glance
+## Overview
 
-- **Frontend**: Next.js 15 (App Router), React 19, TypeScript (strict), Tailwind CSS v4, dark-first accessible UI (Radix UI / owned primitives), TanStack Query, Recharts.
-- **Backend**: Modular Monolith on **Python 3.12**, FastAPI, Pydantic v2 — **13 bounded domain modules** under `backend/app/modules/`.
-- **Database**: PostgreSQL 16 (`pg_trgm`; optional `pgvector` in Phase 7), SQLAlchemy 2.0 (async via `asyncpg`), Alembic migrations.
-- **Async & Cache**: Redis 7 + Celery workers & Celery Beat.
-- **AI / ML**: LightGBM + Scikit-learn + SHAP TreeExplainer; compact Sentence-Transformers (PyTorch, justified only where dense semantics outperform TF-IDF); deterministic constraint graph for compatibility; `LLMProvider` abstraction (Gemini default, OpenAI optional, Ollama local fallback).
-- **Currency & Locale**: INR (`INR`) initial default; schema ready for multi-currency ISO 4217.
+**InsightEd** is a full-stack, evidence-first product discovery and buying-intelligence platform built for engineering students and technical buyers in India. Instead of opaque affiliate listicles or single-score rankings, InsightEd separates **suitability**, **evidence confidence**, **price provenance**, and **review authenticity** — recommending products backed by official specifications, trusted Indian pricing, and genuine independent reviews.
 
----
-
-## 4. Documentation Index
-
-| # | Document | Purpose |
-|---|----------|---------|
-| 1 | [README.md](./README.md) | Project overview, greenfield declaration, index, status dashboard |
-| 2 | [VISION.md](./docs/VISION.md) | Product thesis, 5 personas, 6 modules, principles, non-goals |
-| 3 | [PRD.md](./docs/PRD.md) | Complete requirements for 50 core + 10 ecosystem features, 18 pages, NFRs, gap resolutions |
-| 4 | [FEATURE_TRACEABILITY.md](./docs/FEATURE_TRACEABILITY.md) | Complete 60-feature specification matrix (all 8 required fields per feature) |
-| 5 | [SYSTEM_ARCHITECTURE.md](./docs/SYSTEM_ARCHITECTURE.md) | Modular monolith design, 13 services, Mermaid C4/sequence/extension diagrams |
-| 6 | [DATABASE_DESIGN.md](./docs/DATABASE_DESIGN.md) | Normalized PostgreSQL 16 schema (46 physical tables), UUIDv7 contract, ERDs, constraints, indexes |
-| 7 | [API_SPECIFICATION.md](./docs/API_SPECIFICATION.md) | REST `/api/v1` contracts, auth, RBAC, RFC 7807 errors, endpoint catalog |
-| 8 | [AI_ML_STRATEGY.md](./docs/AI_ML_STRATEGY.md) | Review ML + SHAP, MCDA ranking, compatibility solver, grounded LLM RAG |
-| 9 | [PRICE_INTELLIGENCE.md](./docs/PRICE_INTELLIGENCE.md) | Multi-provider adapters, verified API feasibility matrix, TAC/EMI, staleness tiers |
-| 10 | [SECURITY_DESIGN.md](./docs/SECURITY_DESIGN.md) | STRIDE threat model, auth, DPDP Act 2023, prompt-injection defense, audit logs |
-| 11 | [DEVELOPMENT_ROADMAP.md](./docs/DEVELOPMENT_ROADMAP.md) | Phases 0–10 plan, entry/exit gates, Phase 2 prerequisites |
-| 12 | [TECHNICAL_DECISIONS.md](./docs/TECHNICAL_DECISIONS.md) | 14 Architecture Decision Records (ADR-001 through ADR-014) + Phase 2 Authorization Record |
-| 13 | [RISK_REGISTER.md](./docs/RISK_REGISTER.md) | 18+ technical/legal/data/ML risks, mitigations, prompt ambiguities & resolutions |
-| 14 | [TESTING_STRATEGY.md](./docs/TESTING_STRATEGY.md) | Pytest, Vitest, Playwright, axe-core, ML eval, provenance, security & load testing |
-| 15 | [COST_ESTIMATION.md](./docs/COST_ESTIMATION.md) | Stage 0/1/2 cloud, API, and LLM cost breakdown with guardrails |
+### What makes InsightEd different
+- **Query-driven recommendations** — Natural-language requests (e.g., *"student laptop with good display and battery under 2 lakh"*) are parsed into constraints, primary priorities, and dynamic feature weights without silently inventing requirements or biasing toward any brand.
+- **Trusted-source pricing with strict list-to-detail parity** — Prices are sourced exclusively from **official brand stores** and **5 major Indian retailers** (`Amazon India`, `Flipkart`, `Croma`, `Reliance Digital`, `Vijay Sales`). Hardened EMI/cashback, refurbished, non-product URL, and hardware-floor guards plus optional `2+` source consensus verification (`≤ 1.35×` spread) eliminate bad listings. Both the discovery feed and product detail pages read from the exact same canonical pricing selector (`0` mismatches verified across live queries).
+- **Genuine-only review intelligence** — Combines a calibrated **LightGBM + exact TreeSHAP** model (trained on Salminen et al., 2022, CC BY 4.0) with a deterministic **commercialized-review detector** that catches and excludes sponsored posts, paid partnerships, free/gifted units, affiliate links/coupon codes, and promotional hype spam while preserving balanced independent reviews.
+- **Exact-variant engineering depth** — Generations, SKUs, GPUs, RAM, and storage are strictly segregated so prices, benchmarks, and reviews never bleed across mismatched configurations.
+- **Full student ecosystem** — Side-by-side comparison workbench, software compatibility solver (`MATLAB`, `SolidWorks`, `PyTorch`, `AutoCAD`, etc.), academic curriculum checklists, price history & alerts, non-custodial campus marketplace, rentals, lab booking, and group purchasing.
 
 ---
 
-## 5. Local Development Environment Findings
+## Product Showcase
 
-Verified on host machine (Windows PowerShell, 2026-12-24):
+### Homepage — Dark & Light Mode (Brushed Apple-Silver Identity)
 
-| Tool | Status | Path / Notes |
-|------|--------|--------------|
-| `git` | FOUND | `C:\Program Files\Git\cmd\git.exe` |
-| `python` | FOUND | `C:\Python314\python.exe` (Python 3.14 — **pin backend to Python 3.12** via Docker/pyenv/venv for ML wheel compatibility) |
-| `node` | FOUND | `C:\Program Files\nodejs\node.exe` |
-| `npm` | FOUND | `C:\Program Files\nodejs\npm.ps1` |
-| `docker` | NOT FOUND | **Phase 2 prerequisite**: Install Docker Desktop (or native PostgreSQL 16 + Redis 7) |
-| `uv` | NOT FOUND | Optional Python package manager (Phase 2 can use `pip` or install `uv`) |
+| Dark Mode | Light Mode |
+| :---: | :---: |
+| ![InsightEd Homepage — Dark Mode](./docs/screenshots/01-home-dark.png) | ![InsightEd Homepage — Light Mode](./docs/screenshots/02-home-light.png) |
 
----
+### Live Unified Discovery & Best Overall Recommendation
+Parses natural-language queries, assigns transparent dynamic weights (`Display 37%`, `Battery 37%`, `Portability 11%`, `Performance 8%`), distinguishes measured display evidence from unmeasured battery capacity, and surfaces the strongest overall buying decision with verified official Indian pricing.
 
-## 6. Phase Progress Dashboard
+![InsightEd Discover Results](./docs/screenshots/03-discover-results.png)
 
-| Phase | Name | Status |
-|-------|------|--------|
-| **Phase 0** | Product Research and Requirements | **Complete** |
-| **Phase 1** | Architecture and Technical Design | **Complete** |
-| **Phase 2** | Project Foundation | **Complete** |
-| **Phase 3** | Student Identity & Academic Intelligence | **Complete** (Checkpoints A, B, C verified; awaiting Phase 4 approval) |
-| Phase 4 | Product Discovery & Price Intelligence | Planned |
-| Phase 5 | Trust & Review Intelligence | Planned |
-| Phase 6 | Engineering Intelligence | Planned |
-| Phase 7 | AI & Recommendation Engine | Planned |
-| Phase 8 | Student Ecosystem | Planned |
-| Phase 9 | Integration & Quality Assurance | Planned |
-| Phase 10 | Deployment | Planned |
+### Product Detail Page — Exact Canonical Price & Genuine-Only Reviews
+Displays the exact same canonical INR offer, trust tier, and cross-verification status as the main discovery list (`₹1,72,083 · Official Brand Store · Cross-verified across 2 trusted sources`), grouped verified specs, configurations switcher with per-config prices, price history, and genuine-only review analytics.
+
+![InsightEd Product Detail](./docs/screenshots/04-product-detail.png)
+
+### Side-by-Side Comparison Workspace
+Evaluates 2–4 exact configurations symmetrically with workload-aware trade-offs, review evidence, spec coverage bars, and uncertainty disclosures.
+
+![InsightEd Side-by-Side Compare Workspace](./docs/screenshots/05-compare-workspace.png)
 
 ---
 
-## 7. Local Startup (Docker Compose) & Next Step
+## Core Features
 
-```powershell
-# Start full stack (PostgreSQL 16, Redis 7, FastAPI, Celery Worker & Beat, Next.js 15)
-docker compose up -d
+| Area | Implemented Capabilities |
+| :--- | :--- |
+| **Discovery & Ranking** | Natural-language Indian budget parsing (`lakh`, `k`, commas), brand-neutral MCDA ranking, dynamic query-based weights, strict hard vs. soft constraints, live search orchestration across official & retail APIs |
+| **Pricing Intelligence** | Official Brand Stores + 5 Trusted Indian Retailers only, EMI/refurbished/URL/hardware-floor cleansing, optional `2+` source consensus verification, Total Acquisition Cost (TAC), EMI calculator, append-only price history & corrections, watchlists, and price alerts |
+| **Review Authenticity** | Platt-calibrated LightGBM + exact TreeSHAP attribution, deterministic commercialized/sponsored/affiliate/incentivized review detector (strips independence disclaimers like *"not sponsored"* first), genuine-only filtering across owner & editorial reviews, 12-topic sentiment aggregation, and interactive Paste-to-Audit checker |
+| **Catalogue Coverage** | `362` active products (`618` variants) across `14` engineering & student categories (`12+` laptop brands including Acer `40`, HP `32`, Lenovo `32`, Asus `30`, Dell `26`, Apple `14`, MSI `10`, Samsung `6`, LG `5`, Microsoft `4`) |
+| **Engineering Compatibility** | Deterministic constraint solver for 10 engineering software profiles, CUDA allowlist, electrical/power checks, and 4-state verdict |
+| **Identity & Academic** | Argon2id password hashing, JWT + rotating `HttpOnly` refresh cookies, dual CSRF protection, DPDP-consent onboarding, encrypted ephemeral college ID verification, RBAC admin console, and curriculum checklists |
+| **Student Ecosystem** | Non-custodial peer marketplace, equipment rentals & lab bookings (PostgreSQL GiST exclusion constraints preventing overlaps), and group-buying coordination |
+| **Security & Operations** | SSRF-hardened `SafeHttpClient`, API-key log scrubbing, Redis fail-closed sliding-window rate limiting, Prometheus `/metrics`, non-root Docker images, and production Nginx TLS config (`docker-compose.prod.yml`) |
 
-# Apply / verify database migrations
-docker compose exec backend alembic upgrade head
+---
 
-# Health & module endpoints
-# Frontend: http://127.0.0.1:3000
-# API Docs: http://127.0.0.1:8000/docs
-# Readiness: http://127.0.0.1:8000/health/ready
-# Modules: http://127.0.0.1:8000/api/v1/modules
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Next.js 15 + React 19\n(TypeScript, Tailwind v4)"] -->|REST /api/v1| API["FastAPI Modular Monolith\n(Python 3.12, 12 Modules)"]
+    API --> PG[("PostgreSQL 16\nUUIDv7 · pg_trgm · btree_gist")]
+    API --> RD[("Redis 7\nCache · Rate Limit · Broker")]
+    RD --> WK["Celery Worker & Beat\nDiscovery · Pricing · Reviews"]
+    WK --> PG
+    API --> ML["LightGBM + TreeSHAP\n& Commercialized Filter"]
+    WK --> SRC["Trusted Live Sources\nOfficial Brand Stores · 5 IN Retailers\nEditorial Labs · HN · SE · YouTube"]
 ```
 
-Phase 2 is complete and verified. **Do not begin Phase 3 without explicit approval.**
+### Tech Stack
 
-### Approved Phase 2 Decisions (2026-12-24)
-1. Official repository: `C:\Users\smanv\.gemini\antigravity\scratch\insighted-platform`.
-2. Modular monolith with 13 bounded logical modules (no independent microservices).
-3. Python 3.12, FastAPI, Next.js 15, React 19, PostgreSQL 16, Redis 7, Celery.
-4. Docker Desktop & Docker Compose required (stop if unavailable).
-5. Institutional email OTP + privacy-preserving manual ID verification with strict deletion controls.
-6. Four-tier compliant review architecture (no unauthorized scraping or fabricated experiences).
-7. Non-custodial marketplace MVP (no escrow).
-8. Gemini initial cloud LLM + Ollama local fallback behind interchangeable `LLMProvider`.
-9. Free and authorized price data sources only (no paid subscriptions without approval).
+| Layer | Technology |
+| :--- | :--- |
+| **Frontend** | Next.js 15.5 (App Router), React 19, TypeScript (strict), Tailwind CSS v4, Framer Motion, Recharts, Vitest |
+| **Backend** | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0 (asyncpg), Alembic, Structlog, Pytest |
+| **Data & Queue** | PostgreSQL 16, Redis 7, Celery Worker + Beat |
+| **ML & Analytics** | LightGBM, Scikit-learn, TreeSHAP (native exact attributions), deterministic commercialized-review analyzer |
+| **Infrastructure** | Docker Compose (local + `docker-compose.prod.yml`), Nginx reverse proxy, non-root containers |
+
+### Bounded Backend Modules (`backend/app/modules/`)
+
+| Module | Code | Responsibility |
+| :--- | :--- | :--- |
+| `auth_profiles` | S1 | Auth, Argon2id, JWT/refresh rotation, RBAC, DPDP consent, ID verification |
+| `academic` | S2 | Colleges, branches, semesters, subjects, curriculum checklists |
+| `discovery` | S3 | Catalogue, open-world live adapters, MCDA ranking, best-recommendation & comparison |
+| `pricing` | S4 | Offer normalization, FX snapshots, 4-winner compare, history, `trusted_indian_only` filtering |
+| `reviews` | S5 | Multi-source collection, LightGBM+TreeSHAP, commercialized detector, 12-topic sentiment |
+| `specifications` | S6 | Verified spec extraction, provenance, conflict detection, enrichment |
+| `compatibility` | S7 | Deterministic software & electrical compatibility solver |
+| `recommendations` | S8 | Multi-criteria preference scoring |
+| `budget` | S10 | EMI calculator, budgets, watchlists, shopping lists |
+| `marketplace` | S11 | Non-custodial marketplace, rentals, lab bookings, group purchases |
+| `notifications` | S12 | Price alerts & in-app notifications |
+| `analytics_explainability` | S13 | Audit logs, provenance telemetry, data-quality reporting |
+
+---
+
+## Verified Live Metrics
+
+| Metric | Count / Status |
+| :--- | :--- |
+| Active products / variants | **362** products · **618** variants across **14** categories |
+| Owner / community reviews | **2,153** (`2,087` `likely_genuine`, `36` `insufficient_evidence`, `30` `suspicious` excluded) |
+| Independent editorial reviews | **913** (`Notebookcheck`, `RTINGS`, `Laptop Mag`, `Tom's Hardware`, `TechRadar`, `PCMag`, `Wired`, `UltrabookReview`, `The Verge`, `Dave2D`, `Jarrod'sTech`) |
+| Variants with 2+ source verified pricing | **140** laptop variants (max spread `1.35×`) |
+| List-to-detail parity audit (3 live queries, 243 results) | **`0` 404s · `0` price mismatches · `0` image mismatches · `0` title mismatches** |
+| Banned-host images / garbage titles | **`0`** banned retailer images · **`0`** garbage non-product titles |
+| Automated test suites | Backend: **94 passed** (16 suites) · Frontend: **44/44 passed** (15 Vitest files) · `tsc --noEmit`: **0 errors** |
+
+---
+
+## Quick Start (Docker Compose)
+
+### 1. Clone and configure environment
+
+```bash
+git clone https://github.com/smanvith2025-afk/insighted-platform.git
+cd insighted-platform
+cp .env.example .env
+```
+
+*(Optional)* Add live search/shopping API keys in `backend/.env` or `.env` for live external discovery and enrichment:
+- `SERPER_API_KEY`, `SERPAPI_API_KEY`, `EXA_API_KEY`, `TAVILY_API_KEY`
+
+> Never commit `.env` or `backend/.env`. Only `.env.example` is tracked in Git.
+
+### 2. Start the full stack
+
+```bash
+docker compose -p insighted-platform up -d --build
+docker compose -p insighted-platform exec backend alembic upgrade head
+```
+
+### 3. Open the app
+
+| Service | URL |
+| :--- | :--- |
+| **Frontend** | http://localhost:3000 |
+| **API Docs (Swagger)** | http://localhost:8000/docs |
+| **Backend Readiness** | http://localhost:8000/health/ready |
+| **Prometheus Metrics** | http://localhost:8000/metrics |
+
+### 4. Stop safely (preserving PostgreSQL data)
+
+```bash
+docker compose -p insighted-platform stop
+```
+
+*(Never run `docker compose down -v` unless you intentionally want to wipe your local database volume.)*
+
+---
+
+## Running Tests & Enrichment CLI
+
+```bash
+# Backend unit & integration tests (inside running backend container)
+docker exec insighted-backend pytest -q
+
+# Frontend typecheck & Vitest suite
+cd frontend
+npx tsc --noEmit
+npm test -- --run
+
+# Optional bulk catalogue maintenance commands (run inside backend container)
+docker exec insighted-backend python -m app.modules.discovery.open_world.catalogue_enrichment --mode verify-prices
+docker exec insighted-backend python -m app.modules.discovery.open_world.catalogue_enrichment --mode enrich-images
+docker exec insighted-backend python -m app.modules.discovery.open_world.catalogue_enrichment --mode enrich-reviews
+docker exec insighted-backend python -m app.modules.discovery.open_world.catalogue_enrichment --mode rectify-catalogue
+```
+
+---
+
+## Documentation Index
+
+| Document | Description |
+| :--- | :--- |
+| [docs/MASTER_STATUS.md](./docs/MASTER_STATUS.md) | Current implementation status, verified metrics, and test summary |
+| [docs/FINAL_RELEASE_READINESS.md](./docs/FINAL_RELEASE_READINESS.md) | Release readiness audit, security controls, and production checklist |
+| [docs/SYSTEM_ARCHITECTURE.md](./docs/SYSTEM_ARCHITECTURE.md) | Modular monolith design and architectural diagrams |
+| [docs/DATABASE_DESIGN.md](./docs/DATABASE_DESIGN.md) | Normalized PostgreSQL 16 schema, constraints, and indexes |
+| [docs/API_SPECIFICATION.md](./docs/API_SPECIFICATION.md) | REST `/api/v1` contracts, RBAC, and RFC 7807 errors |
+| [docs/AI_ML_STRATEGY.md](./docs/AI_ML_STRATEGY.md) | LightGBM + TreeSHAP review authenticity, MCDA ranking, compatibility solver |
+| [docs/PRICE_INTELLIGENCE.md](./docs/PRICE_INTELLIGENCE.md) | Offer normalization, TAC/EMI math, and staleness tiers |
+| [docs/SECURITY_DESIGN.md](./docs/SECURITY_DESIGN.md) | Threat model, auth hardening, DPDP Act 2023, and rate limiting |
+| [docs/phase-10/DEPLOYMENT_GUIDE.md](./docs/phase-10/DEPLOYMENT_GUIDE.md) | Production deployment guide (`docker-compose.prod.yml` + Nginx) |
+
+---
+
+## Repository Structure
+
+```text
+insighted-platform/
+├── backend/
+│   ├── app/modules/          # 12 bounded FastAPI domain modules
+│   ├── alembic/              # Database migrations
+│   ├── ml/                   # LightGBM + TreeSHAP training pipeline
+│   └── tests/                # Pytest unit, security, ML & parity suites
+├── frontend/
+│   ├── public/images/        # Silver InsightEd brand logos & fallbacks
+│   └── src/                  # Next.js 15 App Router pages, components & Vitest tests
+├── deploy/                   # Production Nginx configuration
+├── docs/                     # Architecture docs & product screenshots
+├── scripts/                  # E2E validation & backup scripts
+├── docker-compose.yml        # Local full-stack orchestration
+└── docker-compose.prod.yml   # Hardened production Compose template
+```

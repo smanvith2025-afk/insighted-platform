@@ -610,6 +610,8 @@ def select_best_offer_with_provenance(
 
     # Default (non-multi-source-gated): still filter out severe outliers via consensus cluster
     pool = (consensus_indian if consensus_indian else trusted_indian) + community_refs + intl_refs
+    if not pool:
+        return None, classify_offer_provenance(None), None
     ordered = sorted(pool, key=_rank)
     best_off, best_seller, best_stype, best_sdom = ordered[0]
     best_prov = classify_offer_provenance(best_off, best_seller, best_stype, best_sdom)
