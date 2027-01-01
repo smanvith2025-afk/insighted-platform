@@ -710,7 +710,6 @@ def select_sources_for_intent(
         "flipkart_india",
         "croma_india",
         "reliance_digital_in",
-        "vijay_sales_in",
     }
     for src in sources:
         if src.activation_status == "disabled":
