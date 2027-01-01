@@ -15,7 +15,7 @@
 | S1 `auth_profiles` | Argon2id, JWT + rotating `HttpOnly` refresh cookies, CSRF, DPDP consent, ID verification | Complete | R-19 fail-closed rate limiting in non-dev environments |
 | S2 `academic` | Colleges, branches, semesters, subjects, curriculum checklists | Complete | Role-guarded admin endpoints |
 | S3 `discovery` | Unified search, live official/retail adapters, MCDA ranking, best-recommendation & comparison | Complete | Dynamic query-driven weights, brand-neutral scoring, `0` list-to-detail mismatches |
-| S4 `pricing` | Multi-seller normalization, FX snapshots, 4-winner compare, history, `trusted_indian_only` | Complete | Official Brand Stores + Amazon India, Flipkart, Croma, Reliance Digital, Vijay Sales only |
+| S4 `pricing` | Multi-seller normalization, FX snapshots, 4-winner compare, history, `trusted_indian_only` | Complete | Official Brand Stores + Amazon India, Flipkart, Croma, Reliance Digital only |
 | S5 `reviews` | Multi-source collection, LightGBM + TreeSHAP, commercialized detector, 12-topic sentiment | Complete | Filters sponsored, paid, affiliate, incentivized & hype-spam reviews automatically |
 | S6 `specifications` | Spec extraction, provenance, conflict detection, enrichment | Complete | Canonical verified specs separated by exact configuration |
 | S7 `compatibility` | 10 engineering software profiles, CUDA allowlist, electrical checks | Complete | Deterministic 4-state verdict |
@@ -31,7 +31,7 @@
 
 ## 2. Trusted Data Sources & Hygiene Policy
 
-- **Authorized pricing & retailer sources ONLY:** Official Brand Stores (Apple, ASUS, Lenovo, Dell, HP, Acer, MSI, Samsung, LG, Microsoft, Gigabyte) plus the 5 major Indian retailers: **Amazon India**, **Flipkart**, **Croma**, **Reliance Digital**, and **Vijay Sales**.
+- **Authorized pricing & retailer sources ONLY:** Official Brand Stores (Apple, ASUS, Lenovo, Dell, HP, Acer, MSI, Samsung, LG, Microsoft, Gigabyte) plus the 4 major Indian retailers: **Amazon India**, **Flipkart**, **Croma**, and **Reliance Digital**.
 - **Excluded sellers:** Small/unverified third-party sellers (`Vishal Peripherals`, `PrimeABGB`, `MD Computers`, `Vedant Computers`) and review-site pricing (`Notebookcheck`) are permanently excluded from Indian selling prices.
 - **Price integrity guards:** Hardened EMI/cashback/exchange parsing, non-product URL blocking, refurbished rejection, hardware sanity floors, and optional `2+` source consensus (`≤ 1.35×` spread).
 - **Commercialized review enforcement:** Both heuristic and LightGBM audits override commercialized/sponsored/affiliate/incentivized/promotional-spam reviews to `suspicious` and exclude them from genuine review lists, editorial lists, and topic sentiment aggregates.

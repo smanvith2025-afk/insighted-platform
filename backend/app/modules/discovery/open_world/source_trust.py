@@ -56,7 +56,6 @@ TRUSTED_INDIAN_RETAILER_SOURCE_KEYS: frozenset[str] = frozenset(
         "flipkart_india",
         "croma_india",
         "reliance_digital_in",
-        "vijay_sales_in",
     }
 )
 
@@ -65,7 +64,6 @@ TRUSTED_INDIAN_RETAILER_DOMAINS: tuple[str, ...] = (
     "flipkart.com",
     "croma.com",
     "reliancedigital.in",
-    "vijaysales.com",
 )
 
 EXCLUDED_UNTRUSTED_SOURCE_KEYS: frozenset[str] = frozenset(
@@ -120,7 +118,6 @@ TAVILY_TRUSTED_INDIA_DOMAINS: tuple[str, ...] = (
     "flipkart.com",
     "croma.com",
     "reliancedigital.in",
-    "vijaysales.com",
 )
 
 _CANONICAL_DOMAIN_MERCHANTS: tuple[tuple[str, str, str, str, str, str], ...] = (
@@ -141,7 +138,6 @@ _CANONICAL_DOMAIN_MERCHANTS: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("flipkart.com", "Flipkart", "www.flipkart.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     ("croma.com", "Croma", "www.croma.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     ("reliancedigital.in", "Reliance Digital", "www.reliancedigital.in", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    ("vijaysales.com", "Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
 )
 
 _CANONICAL_NAME_MERCHANTS: dict[str, tuple[str, str, str, str, str]] = {
@@ -191,9 +187,6 @@ _CANONICAL_NAME_MERCHANTS: dict[str, tuple[str, str, str, str, str]] = {
     "reliance digital": ("Reliance Digital", "www.reliancedigital.in", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     "reliancedigital": ("Reliance Digital", "www.reliancedigital.in", "trusted_indian_retailer", "authorized_retailer", "retailer"),
     "reliancedigital.in": ("Reliance Digital", "www.reliancedigital.in", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    "vijay sales": ("Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    "vijaysales": ("Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
-    "vijaysales.com": ("Vijay Sales", "www.vijaysales.com", "trusted_indian_retailer", "authorized_retailer", "retailer"),
 }
 
 TRUSTED_SPEC_LAB_SOURCE_KEYS: frozenset[str] = frozenset(
@@ -328,7 +321,6 @@ def resolve_trusted_indian_merchant(
         # Substring check strictly for unambiguous multi-word trusted Indian retailers
         for alias in (
             "reliance digital",
-            "vijay sales",
             "amazon.in",
             "amazon india",
             "flipkart",

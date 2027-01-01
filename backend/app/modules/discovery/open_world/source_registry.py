@@ -141,7 +141,7 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         notes=(
             "Requires TAVILY_API_KEY in .env. Restricts include_domains strictly to official "
             "brand India sites and trusted Indian retailers (Amazon.in, Flipkart, Croma, "
-            "Reliance Digital, Vijay Sales); excludes Notebookcheck, Vishal Peripherals, "
+            "Reliance Digital); excludes Notebookcheck, Vishal Peripherals, "
             "PrimeABGB, MD Computers, and Vedant Computers."
         ),
     ),
@@ -223,7 +223,7 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         notes=(
             "Requires EXA_API_KEY in .env. Restricts includeDomains strictly to official "
             "brand India sites and trusted Indian retailers (Amazon.in, Flipkart, Croma, "
-            "Reliance Digital, Vijay Sales); excludes Notebookcheck, Vishal Peripherals, "
+            "Reliance Digital); excludes Notebookcheck, Vishal Peripherals, "
             "PrimeABGB, MD Computers, and Vedant Computers."
         ),
     ),
@@ -791,28 +791,6 @@ SOURCE_PROFILES: tuple[SourceProfileSpec, ...] = (
         freshness_ttl_minutes=360,
         activation_status="approval_required",
         notes="WAF & ToS forbid automated harvesting; Cuelinks/EarnKaro intermittent feeds only.",
-    ),
-    SourceProfileSpec(
-        source_key="vijay_sales_in",
-        display_name="Vijay Sales",
-        domain="www.vijaysales.com",
-        allowed_hosts=("www.vijaysales.com",),
-        source_category="retailer",
-        discovery_method="affiliate_feed",
-        extraction_method="xml_feed",
-        permission_status="approval_required",
-        terms_review_status="restricted_by_tos",
-        robots_policy_status="partially_restricted",
-        api_feed_available=True,
-        browser_required=True,
-        supports_product_info=True,
-        supports_offers=True,
-        supports_prices=True,
-        rpm_limit=10,
-        daily_limit=200,
-        freshness_ttl_minutes=360,
-        activation_status="approval_required",
-        notes="No public API; Admitad/Cuelinks/Skimlinks affiliate feeds only.",
     ),
     # --- Smaller Indian PC Retailers (Documented Coverage Gaps Pending Partner Feeds) ---
     SourceProfileSpec(

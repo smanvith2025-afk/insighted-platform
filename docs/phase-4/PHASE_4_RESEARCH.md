@@ -25,7 +25,6 @@
 | **Admitad India / Cuelinks** *(Affiliate Aggregators)* | Network Product Feed APIs & Deeplink Generators | Publisher account + individual merchant campaign approval | **\$0 API fee** (revenue share on commissions; lower payout threshold than direct Flipkart) | Varies by network & merchant (batch XML/CSV/JSON feeds, typically daily updates) | Merchant SKU, title, category, brand (often coarser specs than manufacturer APIs) | Selling price, MRP, discount, stock (feed-snapshot cadence, **rarely real-time <15m**) | Merchant feed image URLs | Feed availability fluctuates by advertiser; merchant approval can be revoked individually | **Post-Approval Fallback (Tier 2 — Disabled in MVP)** |
 | **Croma** (`croma.com`) | **No open public developer API**; in-house affiliate program | Affiliate program / partner network approval | Commission-based (if approved) | Unknown / feed-dependent | Retail titles & SKUs (via feed only) | Snapshot prices via approved feed only | Feed-dependent | No unauthorized scraping; no public REST API documentation found | **Later Phase / Unsuitable as MVP Backbone** |
 | **Reliance Digital** (`reliancedigital.in`) | **No open public developer API**; affiliate campaigns via Admitad / Cuelinks / EarnKaro | Publisher network campaign approval | Commission-based | Unknown / intermittent feeds | Feed-dependent | Snapshot prices via approved feed only | Feed-dependent | No unauthorized scraping; intermittent feed reliability | **Later Phase / Unsuitable as MVP Backbone** |
-| **Vijay Sales** (`vijaysales.com`) | **No open public developer API**; affiliate campaigns via Indian networks | Publisher network campaign approval | Commission-based | Unknown / intermittent feeds | Feed-dependent | Snapshot prices via approved feed only | Feed-dependent | No unauthorized scraping; intermittent feed reliability | **Later Phase / Unsuitable as MVP Backbone** |
 | **Robu.in** (`robu.in`) | **No open public product/pricing API** (has B2B BOM desk & public GitHub docs/libraries) | B2B partnership outreach only | Free if partner feed agreed; unknown otherwise | WAF / bot-protected — **do not scrape** | Public website only (no official feed) | No authorized API offers | No authorized API images | Bot/WAF protection; Terms of Service disallow abusive extraction; **zero CAPTCHA/WAF bypass** | **Unsuitable for Live API — Partner Feed + `community_verified` Only** |
 | **Evelta** (`evelta.com`) | **No open public product/pricing API** (BigCommerce storefront) | B2B partnership outreach only | Unknown | WAF / bot-protected — **do not scrape** | No official public feed | No authorized API offers | No authorized API images | Storefront ToS & anti-bot rules apply | **Unsuitable for Live API — Partner Feed + `community_verified` Only** |
 | **ElectronicsComp** (`electronicscomp.com`) | **No standardized public JSON API**; direct affiliate program exists | Affiliate inquiry / B2B outreach | Commission-based if accepted | Unknown | Unknown | No documented real-time offer API | Unknown | No unauthorized scraping | **Later Phase (Partner Outreach) + `community_verified` Only** |
@@ -75,7 +74,7 @@
 ### Q1. Which providers can legally and practically supply live Indian product prices?
 - **Immediately (Free & Legal, MVP)**: **Digi-Key v4** (`IN`/`INR`), **Mouser Search API** (`mouser.in`), and **Element14 India Partner API** (`in.element14.com`) legally supply live INR pricing for electronics components, dev boards, sensors, tools, and test gear. **Partner campus store feeds** supply authorized local pricing.
 - **After Approval (Commission-Based)**: **Amazon India Creators API** (once Associates sales cliff is cleared) and **Flipkart Affiliate API** / **Admitad** / **Cuelinks** feeds can supply consumer electronics (laptops, calculators, textbooks).
-- **Not Practically Available via Open Live API**: Croma, Reliance Digital, Vijay Sales, Robu.in, Evelta, and ElectronicsComp do **not** offer open public live-pricing APIs.
+- **Not Practically Available via Open Live API**: Croma, Reliance Digital, Robu.in, Evelta, and ElectronicsComp do **not** offer open public live-pricing APIs.
 
 ### Q2. Which providers offer product identifiers and exact variants?
 - **Strong exact identifiers**: **Digi-Key v4**, **Mouser**, and **Element14** all provide **Manufacturer Part Number (MPN)**, distributor SKU, manufacturer name, and often GTIN/EAN alongside structured parametric specs.
@@ -99,7 +98,7 @@
 ### Q5. Which sources require affiliate approval?
 - **Amazon India Creators API** (Associates approval + rolling 30-day qualifying sales requirement).
 - **Flipkart Affiliate API 1.0** (portal registration & quality/traffic review).
-- **Admitad India / Cuelinks** (publisher onboarding + per-merchant approval for Croma, Reliance Digital, Vijay Sales, Flipkart, etc.).
+- **Admitad India / Cuelinks** (publisher onboarding + per-merchant approval for Croma, Reliance Digital, Flipkart, etc.).
 - **ElectronicsComp** direct affiliate program.
 
 ### Q6. Which sources require paid subscriptions?
@@ -159,7 +158,7 @@ Fully achievable in Phase 4 with clean modular design:
 - Deterministic TAC normalization, 4-winner comparison engine, honest price history charts, EMI calculator, basic budget planner, watchlists, and price-drop alerts.
 - Clean Next.js 15 student & admin dashboards.
 
-**Not realistic for a solo developer in Phase 4**: Maintaining reverse-engineered scrapers across Indian retail sites (high legal/maintenance burden), negotiating custom enterprise feeds from Croma/Reliance/Vijay Sales before traction, or building a bespoke search-engine cluster (Elasticsearch).
+**Not realistic for a solo developer in Phase 4**: Maintaining reverse-engineered scrapers across Indian retail sites (high legal/maintenance burden), negotiating custom enterprise feeds from Croma/Reliance before traction, or building a bespoke search-engine cluster (Elasticsearch).
 
 ### Q14. What should be deferred to Phases 5–8?
 - **Phase 5 (Trust & Review Intelligence)**: Fake/paid review ML classifier, SHAP TreeExplainer, verified student reviews, brand reliability & durability scoring (`#21`–`#27`, `#29`–`#30`).

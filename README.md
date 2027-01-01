@@ -27,7 +27,7 @@
 
 ### What makes InsightEd different
 - **Query-driven recommendations** — Natural-language requests (e.g., *"student laptop with good display and battery under 2 lakh"*) are parsed into constraints, primary priorities, and dynamic feature weights without silently inventing requirements or biasing toward any brand.
-- **Trusted-source pricing with strict list-to-detail parity** — Prices are sourced exclusively from **official brand stores** and **5 major Indian retailers** (`Amazon India`, `Flipkart`, `Croma`, `Reliance Digital`, `Vijay Sales`). Hardened EMI/cashback, refurbished, non-product URL, and hardware-floor guards plus optional `2+` source consensus verification (`≤ 1.35×` spread) eliminate bad listings. Both the discovery feed and product detail pages read from the exact same canonical pricing selector (`0` mismatches verified across live queries).
+- **Trusted-source pricing with strict list-to-detail parity** — Prices are sourced exclusively from **official brand stores** and **4 major Indian retailers** (`Amazon India`, `Flipkart`, `Croma`, `Reliance Digital`). Hardened EMI/cashback, refurbished, non-product URL, and hardware-floor guards plus optional `2+` source consensus verification (`≤ 1.35×` spread) eliminate bad listings. Both the discovery feed and product detail pages read from the exact same canonical pricing selector (`0` mismatches verified across live queries).
 - **Genuine-only review intelligence** — Combines a calibrated **LightGBM + exact TreeSHAP** model (trained on Salminen et al., 2022, CC BY 4.0) with a deterministic **commercialized-review detector** that catches and excludes sponsored posts, paid partnerships, free/gifted units, affiliate links/coupon codes, and promotional hype spam while preserving balanced independent reviews.
 - **Exact-variant engineering depth** — Generations, SKUs, GPUs, RAM, and storage are strictly segregated so prices, benchmarks, and reviews never bleed across mismatched configurations.
 - **Full student ecosystem** — Side-by-side comparison workbench, software compatibility solver (`MATLAB`, `SolidWorks`, `PyTorch`, `AutoCAD`, etc.), academic curriculum checklists, price history & alerts, non-custodial campus marketplace, rentals, lab booking, and group purchasing.
@@ -64,7 +64,7 @@ Evaluates 2–4 exact configurations symmetrically with workload-aware trade-off
 | Area | Implemented Capabilities |
 | :--- | :--- |
 | **Discovery & Ranking** | Natural-language Indian budget parsing (`lakh`, `k`, commas), brand-neutral MCDA ranking, dynamic query-based weights, strict hard vs. soft constraints, live search orchestration across official & retail APIs |
-| **Pricing Intelligence** | Official Brand Stores + 5 Trusted Indian Retailers only, EMI/refurbished/URL/hardware-floor cleansing, optional `2+` source consensus verification, Total Acquisition Cost (TAC), EMI calculator, append-only price history & corrections, watchlists, and price alerts |
+| **Pricing Intelligence** | Official Brand Stores + 4 Trusted Indian Retailers only, EMI/refurbished/URL/hardware-floor cleansing, optional `2+` source consensus verification, Total Acquisition Cost (TAC), EMI calculator, append-only price history & corrections, watchlists, and price alerts |
 | **Review Authenticity** | Platt-calibrated LightGBM + exact TreeSHAP attribution, deterministic commercialized/sponsored/affiliate/incentivized review detector (strips independence disclaimers like *"not sponsored"* first), genuine-only filtering across owner & editorial reviews, 12-topic sentiment aggregation, and interactive Paste-to-Audit checker |
 | **Catalogue Coverage** | `362` active products (`618` variants) across `14` engineering & student categories (`12+` laptop brands including Acer `40`, HP `32`, Lenovo `32`, Asus `30`, Dell `26`, Apple `14`, MSI `10`, Samsung `6`, LG `5`, Microsoft `4`) |
 | **Engineering Compatibility** | Deterministic constraint solver for 10 engineering software profiles, CUDA allowlist, electrical/power checks, and 4-state verdict |
@@ -84,7 +84,7 @@ flowchart LR
     RD --> WK["Celery Worker & Beat\nDiscovery · Pricing · Reviews"]
     WK --> PG
     API --> ML["LightGBM + TreeSHAP\n& Commercialized Filter"]
-    WK --> SRC["Trusted Live Sources\nOfficial Brand Stores · 5 IN Retailers\nEditorial Labs · HN · SE · YouTube"]
+    WK --> SRC["Trusted Live Sources\nOfficial Brand Stores · 4 IN Retailers\nEditorial Labs · HN · SE · YouTube"]
 ```
 
 ### Tech Stack

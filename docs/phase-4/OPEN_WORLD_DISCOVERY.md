@@ -27,7 +27,7 @@ All new functionality lives inside the existing FastAPI modular monolith (`backe
 |---|---|---|
 | **`enabled`** (permitted open/hybrid) | `4` | `open_icecat`, `wikidata_catalog`, `manufacturer_sitemap` (allowlisted hosts only), `permitted_structured_web` (allowlisted hosts + `robots_guard`) |
 | **`disabled`** (opt-in) | `3` | `playwright_permitted_browser` (`--profile browser`), `partner_catalog_feed`, `searxng_search` |
-| **`approval_required`** | `18` | `brave_search_api`; OEMs `asus_india`, `lenovo_india`, `hp_india`, `dell_india`, `acer_india`, `msi_india`, `samsung_india`, `lg_india`, `gigabyte_india`; Retailers `amazon_india`, `flipkart_india`, `croma_india`, `reliance_digital_in`, `vijay_sales_in`, `mdcomputers_in`, `vedantcomputers_in`, `primeabgb_in` |
+| **`approval_required`** | `17` | `brave_search_api`; OEMs `asus_india`, `lenovo_india`, `hp_india`, `dell_india`, `acer_india`, `msi_india`, `samsung_india`, `lg_india`, `gigabyte_india`; Retailers `amazon_india`, `flipkart_india`, `croma_india`, `reliance_digital_in`, `mdcomputers_in`, `vedantcomputers_in`, `primeabgb_in` |
 | **`restricted`** | `2` | `apple_india`, `microsoft_surface_in` |
 
 *Public accessibility is never treated as permission for automated extraction. Zero CAPTCHA/WAF bypass, zero unauthorized scraping, zero paid subscriptions enabled.*
