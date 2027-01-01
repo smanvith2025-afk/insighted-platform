@@ -1159,7 +1159,7 @@ async def enrich_catalogue_prices_and_specs(
 
 _TRUSTED_SITE_FILTER = (
     "(site:amazon.in OR site:flipkart.com OR site:croma.com OR site:reliancedigital.in "
-    "OR site:apple.com/in OR site:lenovo.com/in OR site:store.lenovo.com "
+    "OR site:vijaysales.com OR site:apple.com/in OR site:lenovo.com/in OR site:store.lenovo.com "
     "OR site:asus.com/in OR site:in.store.asus.com OR site:dell.com/en-in OR site:hp.com/in-en "
     "OR site:store.acer.com OR site:samsung.com/in OR site:lg.com/in)"
 )
@@ -2138,6 +2138,7 @@ _PREFERRED_RETAILER_IMAGE_HOSTS: tuple[str, ...] = (
     "media-ik.croma.com",
     "www.reliancedigital.in",
     "cdn.jiostore.online",
+    "images.vijaysales.com",
 )
 
 
