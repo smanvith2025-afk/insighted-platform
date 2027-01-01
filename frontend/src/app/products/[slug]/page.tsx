@@ -166,7 +166,12 @@ export default function ProductDetailPage() {
       .then((res) => {
         setProduct(res.data);
         const matchParam = res.data.variants.find((v) => v.id === initialVariantParam);
-        setSelectedVariantId(matchParam?.id ?? res.data.variants[0]?.id ?? "");
+        const firstPriced = res.data.variants.find(
+          (v) => v.price_inr !== null && v.price_inr !== undefined,
+        );
+        setSelectedVariantId(
+          matchParam?.id ?? firstPriced?.id ?? res.data.variants[0]?.id ?? "",
+        );
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Product not found."))
       .finally(() => setLoading(false));
@@ -175,11 +180,14 @@ export default function ProductDetailPage() {
   const loadVariantData = useCallback(async () => {
     if (!selectedVariantId) return;
     setFailedImgUrls([]);
+    setOffers([]);
+    setComparison(null);
     const [offersRes, cmpRes, histRes, revRes] = await Promise.allSettled([
-      listVariantOffers(selectedVariantId, includeStale),
+      listVariantOffers(selectedVariantId, includeStale, true),
       compareVariantOffers(selectedVariantId, {
         budgetCapInr: budgetCapInr.trim() || undefined,
         includeStale,
+        trustedIndianOnly: true,
       }),
       getVariantPriceHistory(selectedVariantId, historyRange),
       getVariantReviews(selectedVariantId),
@@ -388,16 +396,26 @@ export default function ProductDetailPage() {
     failedUrls: failedImgUrls,
   });
 
-  const bestOfferPrice = comparison?.winners.cheapest
-    ? formatINR(
-        Number(
-          comparison.winners.cheapest.offer.comparable_total_inr ??
-            comparison.winners.cheapest.offer.base_known_cost_inr,
-        ),
-      )
-    : offers[0]
-      ? formatINR(Number(offers[0].comparable_total_inr ?? offers[0].base_known_cost_inr))
-      : "Unavailable";
+  const activeProv = activeVariant?.price_provenance ?? null;
+  const secondaryIntlRef = activeVariant?.secondary_price_reference as
+    | { price_inr?: string | null; native_price?: string | null; native_currency?: string | null; seller_name?: string | null }
+    | null
+    | undefined;
+  const bestOfferPrice =
+    activeVariant?.price_inr !== null && activeVariant?.price_inr !== undefined
+      ? formatINR(Number(activeVariant.price_inr))
+      : activeProv?.price_source_kind === "unavailable"
+        ? "Price unavailable"
+        : comparison?.winners.cheapest
+          ? formatINR(
+              Number(
+                comparison.winners.cheapest.offer.comparable_total_inr ??
+                  comparison.winners.cheapest.offer.base_known_cost_inr,
+              ),
+            )
+          : offers[0]
+            ? formatINR(Number(offers[0].comparable_total_inr ?? offers[0].base_known_cost_inr))
+            : "Price unavailable";
 
   return (
     <main id="main-content" className="mx-auto max-w-6xl space-y-6 px-5 py-7 pb-24">
@@ -521,23 +539,70 @@ export default function ProductDetailPage() {
                   <div className="tabular-nums mt-0.5 font-mono text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
                     {bestOfferPrice}
                   </div>
-                  <div className="mt-1">
-                    {comparison?.winners.cheapest ? (
-                      <PriceFreshnessBadge
-                        priceState={comparison.winners.cheapest.offer.price_state}
-                        freshnessTier={comparison.winners.cheapest.offer.freshness_tier}
-                      />
-                    ) : offers[0] ? (
-                      <PriceFreshnessBadge
-                        priceState={offers[0].price_state}
-                        freshnessTier={offers[0].freshness_tier}
-                      />
-                    ) : (
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        No active verified offer yet
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    {activeProv?.source_tier_label && activeProv.price_source_kind !== "unavailable" ? (
+                      <span
+                        className="rounded border px-2 py-0.5 font-medium"
+                        style={
+                          activeProv.is_official_brand
+                            ? { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "var(--ok-border)" }
+                            : activeProv.is_trusted_source
+                              ? { backgroundColor: "var(--accent-soft)", color: "var(--accent)", borderColor: "var(--border-subtle)" }
+                              : { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)", borderColor: "var(--warn-border)" }
+                        }
+                      >
+                        {activeProv.source_tier_label}
+                      </span>
+                    ) : null}
+                    {activeProv?.seller_name && (
+                      activeProv.source_url?.startsWith("https://") ? (
+                        <a
+                          href={activeProv.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline"
+                        >
+                          {activeProv.seller_name}
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <span className="text-[var(--text-secondary)]">{activeProv.seller_name}</span>
+                      )
+                    )}
+                    {activeProv?.is_multi_source_verified && (activeProv.verified_source_count ?? 0) >= 2 && (
+                      <span
+                        className="rounded border px-2 py-0.5 font-medium"
+                        style={{ backgroundColor: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "var(--ok-border)" }}
+                      >
+                        Cross-verified across {activeProv.verified_source_count} trusted sources
                       </span>
                     )}
+                    {!activeProv?.seller_name && (
+                      comparison?.winners.cheapest ? (
+                        <PriceFreshnessBadge
+                          priceState={comparison.winners.cheapest.offer.price_state}
+                          freshnessTier={comparison.winners.cheapest.offer.freshness_tier}
+                        />
+                      ) : offers[0] ? (
+                        <PriceFreshnessBadge
+                          priceState={offers[0].price_state}
+                          freshnessTier={offers[0].freshness_tier}
+                        />
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          No active verified offer yet
+                        </span>
+                      )
+                    )}
                   </div>
+                  {secondaryIntlRef?.price_inr && (
+                    <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+                      Intl. reference: {formatINR(Number(secondaryIntlRef.price_inr))}
+                      {secondaryIntlRef.native_price && secondaryIntlRef.native_currency
+                        ? ` (${secondaryIntlRef.native_price} ${secondaryIntlRef.native_currency})`
+                        : ""}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-2">
@@ -629,8 +694,11 @@ export default function ProductDetailPage() {
                 >
                   {v.variant_label}
                 </div>
-                <div className="mt-1 font-mono text-[10px] text-[var(--text-muted)]">
-                  Model: {v.model_number ?? "Unspecified"} · {v.region_code}
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-[var(--text-muted)]">
+                  <span>Model: {v.model_number ?? "Unspecified"} · {v.region_code}</span>
+                  <span className={v.price_inr ? "font-semibold text-[var(--text-primary)]" : ""}>
+                    {v.price_inr ? formatINR(Number(v.price_inr)) : "Price unavailable"}
+                  </span>
                 </div>
               </button>
             );

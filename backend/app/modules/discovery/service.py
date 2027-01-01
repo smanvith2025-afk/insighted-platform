@@ -224,18 +224,48 @@ async def get_product_detail(
     db: AsyncSession,
     identifier: str,
 ) -> ProductDetailDTO:
+    from app.modules.discovery.open_world.notebookcheck_price import (
+        classify_offer_provenance,
+        find_verified_price_consensus,
+        is_international_reference_offer,
+        is_plausible_laptop_price_inr,
+        select_best_offer_with_provenance,
+    )
+    from app.modules.discovery.open_world.source_trust import classify_source_trust
+    from app.modules.pricing.models import Offer, Seller
+
     found = await repo.get_product_by_id_or_slug(db, identifier)
     if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found.")
     prod, cat, brand = found
     variants = await repo.get_variants_for_product(db, prod.id)
-    specs_map = await repo.get_specs_for_variants(db, [v.id for v in variants])
+    var_ids = [v.id for v in variants]
+    specs_map = await repo.get_specs_for_variants(db, var_ids)
+
+    offers_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None, str | None]]] = {
+        vid: [] for vid in var_ids
+    }
+    if var_ids:
+        offer_rows = (
+            await db.execute(
+                select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+                .join(Seller, Seller.id == Offer.seller_id)
+                .where(
+                    Offer.variant_id.in_(var_ids),
+                    Offer.is_active.is_(True),
+                    Offer.anomaly_flagged.is_(False),
+                )
+            )
+        ).all()
+        for off, sname, stype, sdom in offer_rows:
+            offers_by_var.setdefault(off.variant_id, []).append((off, sname, stype, sdom))
 
     variant_dtos: list[VariantDTO] = []
     available_diffs: dict[str, set[str]] = {}
     for var in variants:
         for k, v in (var.differentiators or {}).items():
             available_diffs.setdefault(str(k), set()).add(str(v))
+        raw_specs = specs_map.get(var.id, [])
         spec_dtos = [
             SpecificationDTO(
                 attr_key=s.attr_key,
@@ -246,8 +276,62 @@ async def get_product_detail(
                 is_verified=s.is_verified,
                 source_type=src_type,
             )
-            for s, src_type in specs_map.get(var.id, [])
+            for s, src_type in raw_specs
         ]
+
+        var_offers = offers_by_var.get(var.id, [])
+        product_ctx = (
+            f"{prod.title} {var.variant_label} "
+            + " ".join(
+                (sp.value_text or f"{sp.value_numeric} {sp.unit or ''}".strip())
+                for sp, _ in raw_specs
+            )
+            if cat.slug == "laptops-workstations"
+            else ""
+        )
+        best_offer, best_prov, secondary_ref = select_best_offer_with_provenance(
+            var_offers,
+            exclude_international_references=True,
+            exclude_untrusted_sellers=True,
+            require_multi_source=False,
+            min_sources=2,
+            max_spread_ratio=Decimal("1.35"),
+            product_context=product_ctx,
+        )
+        valid_alt_offers = [
+            (off, sname, stype, sdom)
+            for off, sname, stype, sdom in var_offers
+            if not is_international_reference_offer(off, sname)
+            and classify_source_trust(
+                url=off.seller_url,
+                seller_name=sname,
+                seller_type=stype,
+                seller_domain=sdom,
+                price_state=off.price_state,
+            )["source_trust_tier"]
+            != "untrusted"
+            and (
+                off.price_state == "community_verified"
+                or not product_ctx
+                or is_plausible_laptop_price_inr(off.current_price, title=product_ctx)
+            )
+        ]
+        if best_prov.get("is_multi_source_verified"):
+            cons_alt, _, _ = find_verified_price_consensus(
+                [o for o in valid_alt_offers if o[0].price_state != "community_verified"],
+                max_spread_ratio=Decimal("1.35"),
+                min_sources=2,
+            )
+            valid_alt_offers = cons_alt
+        all_price_sources = [
+            {
+                "price_inr": str(off.current_price),
+                "price_state": off.price_state,
+                **classify_offer_provenance(off, sname, stype, sdom),
+            }
+            for off, sname, stype, sdom in valid_alt_offers
+        ][:5]
+
         variant_dtos.append(
             VariantDTO(
                 id=var.id,
@@ -264,6 +348,10 @@ async def get_product_detail(
                 primary_image_url=var.primary_image_url,
                 is_demo_seed=var.is_demo_seed,
                 specifications=spec_dtos,
+                price_inr=best_offer.current_price if best_offer is not None else None,
+                price_provenance=best_prov,
+                secondary_price_reference=secondary_ref,
+                all_price_sources=all_price_sources,
             )
         )
 

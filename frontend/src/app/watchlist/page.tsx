@@ -126,7 +126,7 @@ export default function WatchlistPage() {
               >
                 <div className="space-y-1">
                   <Link
-                    href={`/products/${encodeURIComponent(item.product_id)}`}
+                    href={`/products/${encodeURIComponent(item.product_id)}?variant=${encodeURIComponent(item.variant_id)}`}
                     className="text-sm font-medium text-[var(--text-primary)] hover:text-[var(--accent)]"
                   >
                     {item.product_title}

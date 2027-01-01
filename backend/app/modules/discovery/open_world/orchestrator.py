@@ -512,7 +512,7 @@ async def _hydrate_variant_cards(
     cards: list[dict[str, Any]] = []
     for var in variants:
         prod = prods.get(var.product_id)
-        if prod is None:
+        if prod is None or not prod.is_active or prod.deleted_at is not None:
             continue
         brand = brands.get(prod.brand_id) if prod.brand_id else None
         cat_slug = cats_by_id.get(prod.category_id, "")

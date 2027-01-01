@@ -109,6 +109,17 @@ export interface ProductVariant {
   primary_image_url?: string | null;
   is_demo_seed: boolean;
   specifications: VariantSpec[];
+  price_inr?: string | null;
+  price_provenance?: PriceProvenanceInfo | null;
+  secondary_price_reference?: Record<string, unknown> | null;
+  all_price_sources?: Array<{
+    price_inr: string;
+    price_state?: string;
+    seller_name?: string | null;
+    source_tier_label?: string | null;
+    source_url?: string | null;
+    is_official_brand?: boolean;
+  }>;
 }
 
 export interface ProductSearchCard {
@@ -682,19 +693,21 @@ export async function getProductDetail(slugOrId: string): Promise<Envelope<Produ
 export async function listVariantOffers(
   variantId: string,
   includeStale = false,
+  trustedIndianOnly = true,
 ): Promise<Envelope<OfferDTO[]>> {
   return requestJson(
-    `/api/v1/variants/${encodeURIComponent(variantId)}/offers?condition=all&include_stale=${includeStale}&include_unavailable=true`,
+    `/api/v1/variants/${encodeURIComponent(variantId)}/offers?condition=all&include_stale=${includeStale}&include_unavailable=false&trusted_indian_only=${trustedIndianOnly}`,
   );
 }
 
 export async function compareVariantOffers(
   variantId: string,
-  params: { budgetCapInr?: string; includeStale?: boolean } = {},
+  params: { budgetCapInr?: string; includeStale?: boolean; trustedIndianOnly?: boolean } = {},
 ): Promise<Envelope<ComparisonResponse>> {
   const qs = new URLSearchParams();
   if (params.budgetCapInr?.trim()) qs.set("budget_cap_inr", params.budgetCapInr.trim());
   if (params.includeStale) qs.set("include_stale", "true");
+  qs.set("trusted_indian_only", String(params.trustedIndianOnly ?? true));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson(`/api/v1/variants/${encodeURIComponent(variantId)}/compare${suffix}`, {
     auth: Boolean(getAccessToken()),
@@ -1323,6 +1336,11 @@ export interface PriceProvenanceInfo {
   source_tier_label?: string;
   is_official_brand?: boolean;
   is_trusted_source?: boolean;
+  is_multi_source_verified?: boolean;
+  verified_source_count?: number;
+  corroborating_sources?: string[];
+  price_range_inr?: string | null;
+  price_verification_status?: string | null;
   is_reference_price: boolean;
   is_international_reference: boolean;
   is_family_level_price: boolean;

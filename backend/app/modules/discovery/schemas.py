@@ -62,6 +62,10 @@ class VariantDTO(BaseModel):
     primary_image_url: str | None = None
     is_demo_seed: bool
     specifications: list[SpecificationDTO] = Field(default_factory=list)
+    price_inr: Decimal | None = None
+    price_provenance: dict[str, Any] | None = None
+    secondary_price_reference: dict[str, Any] | None = None
+    all_price_sources: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ProductSearchCardDTO(BaseModel):

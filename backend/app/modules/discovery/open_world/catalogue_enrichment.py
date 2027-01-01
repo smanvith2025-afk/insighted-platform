@@ -2165,6 +2165,9 @@ def _is_valid_product_image_url(
         return False
     if any(host == bh or host.endswith(f".{bh}") for bh in _BLOCKED_IMAGE_HOSTS):
         return False
+    # Block Vishal Peripherals Shopify CDN store prefix specifically
+    if host == "cdn.shopify.com" and "/s/files/1/0864/6144/8507/" in lower:
+        return False
     path_lower = (parsed.path or "").lower()
     if any(re.search(rf"(?:^|[/_.-]){tok}(?:[/_.-]|$)", path_lower) for tok in _BLOCKED_IMAGE_PATH_TOKENS):
         return False
@@ -2302,7 +2305,7 @@ async def enrich_product_images(
     for v in variants:
         vars_by_prod.setdefault(v.product_id, []).append(v)
 
-    before_with_img = sum(1 for v in variants if (v.primary_image_url or "").startswith("https://"))
+    before_with_img = sum(1 for v in variants if _is_valid_product_image_url(v.primary_image_url))
 
     # Pass 1: Propagate valid image across sibling variants within the same product
     propagated = 0
@@ -2315,7 +2318,7 @@ async def enrich_product_images(
             (v.primary_image_url for v in p_vars if _is_valid_product_image_url(v.primary_image_url)),
             None,
         )
-        missing = [v for v in p_vars if not (v.primary_image_url or "").startswith("https://")]
+        missing = [v for v in p_vars if not _is_valid_product_image_url(v.primary_image_url)]
         if existing_good and missing:
             for mv in missing:
                 mv.primary_image_url = existing_good
@@ -2589,6 +2592,136 @@ async def enrich_and_audit_reviews(
     }
 
 
+_GARBAGE_LAPTOP_TITLES: frozenset[str] = frozenset(
+    {
+        "acer s at best prices",
+        "customer s: hp omen",
+        "lenovo ideapad s: performance",
+    }
+)
+
+
+async def rectify_catalogue_data(db: AsyncSession) -> dict[str, Any]:
+    """Deactivate non-product rows, strip 'Buy ' prefixes, quarantine outlier offers, and flush caches."""
+    from app.modules.pricing.service import invalidate_variant_pricing_caches
+
+    # 1. Deactivate non-product garbage laptop rows
+    deactivated_titles: list[str] = []
+    prod_rows = (
+        await db.execute(
+            select(Product, Brand.name)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .outerjoin(Brand, Brand.id == Product.brand_id)
+            .where(
+                ProductCategory.slug == "laptops-workstations",
+                Product.is_active.is_(True),
+                Product.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    active_laptop_prods: list[Product] = []
+    for prod, _bname in prod_rows:
+        low_t = (prod.title or "").strip().lower()
+        if low_t in _GARBAGE_LAPTOP_TITLES:
+            prod.is_active = False
+            deactivated_titles.append(prod.title)
+            continue
+        active_laptop_prods.append(prod)
+
+    # 2. Strip leading "Buy " prefix from active laptop titles & family names (keep slug unchanged!)
+    cleaned_titles = 0
+    for prod in active_laptop_prods:
+        t = (prod.title or "").strip()
+        fn = (prod.family_name or "").strip()
+        if re.match(r"^buy\s+", t, re.I):
+            new_t = re.sub(r"^buy\s+", "", t, flags=re.I).strip()
+            new_t = re.sub(r"\bDELL\b", "Dell", new_t)
+            prod.title = new_t
+            cleaned_titles += 1
+        if fn and re.match(r"^buy\s+", fn, re.I):
+            new_fn = re.sub(r"^buy\s+", "", fn, flags=re.I).strip()
+            new_fn = re.sub(r"\bDELL\b", "Dell", new_fn)
+            prod.family_name = new_fn
+
+    await db.commit()
+
+    # 3. Quarantine untrusted, non-product-URL, implausible-floor, and consensus-outlier laptop offers
+    prod_ids = [p.id for p in active_laptop_prods]
+    prod_map = {p.id: p for p in active_laptop_prods}
+    variants = (
+        await db.execute(select(ProductVariant).where(ProductVariant.product_id.in_(prod_ids)))
+    ).scalars().all() if prod_ids else []
+    var_map = {v.id: v for v in variants}
+    var_ids = list(var_map.keys())
+    specs_by_var: dict[uuid.UUID, list[str]] = {}
+    if var_ids:
+        for sp in (
+            await db.execute(select(ProductSpecification).where(ProductSpecification.variant_id.in_(var_ids)))
+        ).scalars().all():
+            specs_by_var.setdefault(sp.variant_id, []).append(
+                sp.value_text or f"{sp.value_numeric} {sp.unit or ''}".strip()
+            )
+
+    active_offers = (
+        await db.execute(
+            select(Offer, Seller.name, Seller.seller_type, Seller.domain)
+            .join(Seller, Seller.id == Offer.seller_id)
+            .where(Offer.variant_id.in_(var_ids), Offer.is_active.is_(True), Offer.anomaly_flagged.is_(False))
+        )
+    ).all() if var_ids else []
+
+    quarantined_by_reason: dict[str, int] = {}
+    affected_var_ids: set[uuid.UUID] = set()
+    valid_by_var: dict[uuid.UUID, list[tuple[Offer, str, str | None, str | None]]] = {}
+
+    def _quar(off: Offer, reason: str) -> None:
+        off.is_active = False
+        off.anomaly_flagged = True
+        affected_var_ids.add(off.variant_id)
+        quarantined_by_reason[reason] = quarantined_by_reason.get(reason, 0) + 1
+
+    for off, sname, stype, sdom in active_offers:
+        if off.price_state == "community_verified" or is_international_reference_offer(off, sname):
+            continue
+        trust = classify_source_trust(
+            url=off.seller_url, seller_name=sname, seller_type=stype, seller_domain=sdom, price_state=off.price_state
+        )
+        if trust["source_trust_tier"] == "untrusted":
+            _quar(off, "untrusted_seller")
+            continue
+        if is_non_product_url(off.seller_url):
+            _quar(off, "non_product_url")
+            continue
+        var = var_map[off.variant_id]
+        prod = prod_map[var.product_id]
+        ctx = f"{prod.title} {var.variant_label} " + " ".join(specs_by_var.get(var.id, []))
+        if not is_plausible_laptop_price_inr(off.current_price, title=ctx):
+            _quar(off, "implausible_hardware_floor")
+            continue
+        valid_by_var.setdefault(off.variant_id, []).append((off, sname, stype, sdom))
+
+    for vid, olist in valid_by_var.items():
+        if len(olist) >= 2:
+            _cons, outliers, has_c = find_verified_price_consensus(
+                olist, max_spread_ratio=Decimal("1.35"), min_sources=2
+            )
+            if has_c and outliers:
+                for out_off, _, _, _ in outliers:
+                    _quar(out_off, "consensus_outlier")
+
+    await db.commit()
+    if affected_var_ids:
+        await invalidate_variant_pricing_caches(affected_var_ids)
+
+    return {
+        "deactivated_garbage_products": deactivated_titles,
+        "cleaned_buy_prefix_titles": cleaned_titles,
+        "quarantined_offers_total": sum(quarantined_by_reason.values()),
+        "quarantined_by_reason": quarantined_by_reason,
+        "affected_variants_cache_invalidated": len(affected_var_ids),
+    }
+
+
 async def _cli_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Bulk enrich catalogue with trusted prices & specs")
     parser.add_argument(
@@ -2601,6 +2734,7 @@ async def _cli_main(argv: list[str]) -> int:
             "verify-prices",
             "enrich-images",
             "enrich-reviews",
+            "rectify-catalogue",
         ),
         default="all",
     )
@@ -2642,6 +2776,8 @@ async def _cli_main(argv: list[str]) -> int:
                 max_products=args.max_products or 140,
                 concurrency=args.concurrency,
             )
+        elif args.mode == "rectify-catalogue":
+            summary = await rectify_catalogue_data(db)
         else:
             summary = await enrich_catalogue_prices_and_specs(
                 db,

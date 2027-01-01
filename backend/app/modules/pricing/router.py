@@ -251,6 +251,7 @@ async def list_variant_offers(
     condition: OfferConditionFilterLiteral = Query(default="new"),
     include_unavailable: bool = Query(default=False),
     include_stale: bool = Query(default=False),
+    trusted_indian_only: bool = Query(default=False),
     sort: OfferSortLiteral = Query(default="tac_asc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=50),
@@ -262,6 +263,7 @@ async def list_variant_offers(
         condition=condition,
         include_unavailable=include_unavailable,
         include_stale=include_stale,
+        trusted_indian_only=trusted_indian_only,
         sort=sort,
         page=page,
         page_size=page_size,
@@ -283,6 +285,7 @@ async def compare_variant_offers(
     budget_cap_inr: Decimal | None = Query(default=None),
     include_stale: bool = Query(default=False),
     allow_unconfirmed_shipping: bool = Query(default=False),
+    trusted_indian_only: bool = Query(default=False),
     _optional_user: User | None = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
@@ -292,6 +295,7 @@ async def compare_variant_offers(
         budget_cap_inr=budget_cap_inr,
         include_stale=include_stale,
         allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+        trusted_indian_only=trusted_indian_only,
     )
     return _envelope(comparison.model_dump(mode="json"), request, {"cache_status": cache_status})
 

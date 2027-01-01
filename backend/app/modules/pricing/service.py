@@ -898,18 +898,110 @@ def _compare_cache_key(
     budget_cap_inr: Decimal | None,
     include_stale: bool,
     allow_unconfirmed_shipping: bool,
+    trusted_indian_only: bool = False,
 ) -> tuple[str, str]:
     canonical = json.dumps(
         {
             "budget_cap_inr": str(budget_cap_inr) if budget_cap_inr is not None else None,
             "include_stale": bool(include_stale),
             "allow_unconfirmed_shipping": bool(allow_unconfirmed_shipping),
+            "trusted_indian_only": bool(trusted_indian_only),
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     params_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
     return f"cache:compare:{variant_id}:{params_hash}", params_hash
+
+
+async def _filter_trusted_indian_joined_rows(
+    db: AsyncSession,
+    variant_id: uuid.UUID,
+    joined_rows: list[Any],
+) -> tuple[list[Any], uuid.UUID | None]:
+    """Filter joined `(offer, seller, prov, cfg)` rows using the exact same rules as discovery cards.
+
+    Excludes international references (Notebookcheck EUR/USD), untrusted sellers,
+    flagged anomalies, implausible laptop prices, and consensus outliers when 2+
+    distinct trusted sellers agree within 1.35x.
+    Returns `(filtered_rows, canonical_best_offer_id)`.
+    """
+    from app.modules.discovery.models import Product, ProductCategory, ProductVariant
+    from app.modules.discovery.open_world.notebookcheck_price import (
+        find_verified_price_consensus,
+        is_international_reference_offer,
+        is_plausible_laptop_price_inr,
+        select_best_offer_with_provenance,
+    )
+    from app.modules.discovery.open_world.source_trust import classify_source_trust
+    from app.modules.specifications.models import ProductSpecification
+
+    row_ctx = (
+        await db.execute(
+            select(Product.title, ProductVariant.variant_label, ProductCategory.slug)
+            .join(ProductVariant, ProductVariant.product_id == Product.id)
+            .join(ProductCategory, ProductCategory.id == Product.category_id)
+            .where(ProductVariant.id == variant_id)
+        )
+    ).first()
+    product_ctx = ""
+    if row_ctx and row_ctx[2] == "laptops-workstations":
+        sp_rows = (
+            await db.execute(
+                select(ProductSpecification).where(ProductSpecification.variant_id == variant_id)
+            )
+        ).scalars().all()
+        product_ctx = f"{row_ctx[0]} {row_ctx[1]} " + " ".join(
+            (sp.value_text or f"{sp.value_numeric} {sp.unit or ''}".strip()) for sp in sp_rows
+        )
+
+    tuples_all = [
+        (offer, seller.name, seller.seller_type, seller.domain)
+        for offer, seller, _prov, _cfg in joined_rows
+        if offer.is_active and not offer.anomaly_flagged
+    ]
+    best_offer, best_prov, _ = select_best_offer_with_provenance(
+        tuples_all,
+        exclude_international_references=True,
+        exclude_untrusted_sellers=True,
+        require_multi_source=False,
+        min_sources=2,
+        max_spread_ratio=Decimal("1.35"),
+        product_context=product_ctx,
+    )
+    if best_offer is None:
+        return [], None
+
+    row_by_offer_id = {offer.id: r for r in joined_rows for offer in (r[0],)}
+    valid_tuples = [
+        (off, sname, stype, sdom)
+        for off, sname, stype, sdom in tuples_all
+        if not is_international_reference_offer(off, sname)
+        and classify_source_trust(
+            url=off.seller_url,
+            seller_name=sname,
+            seller_type=stype,
+            seller_domain=sdom,
+            price_state=off.price_state,
+        )["source_trust_tier"]
+        != "untrusted"
+        and (
+            off.price_state == "community_verified"
+            or not product_ctx
+            or is_plausible_laptop_price_inr(off.current_price, title=product_ctx)
+        )
+    ]
+    if best_prov.get("is_multi_source_verified"):
+        cons_alt, _, _ = find_verified_price_consensus(
+            [o for o in valid_tuples if o[0].price_state != "community_verified"],
+            max_spread_ratio=Decimal("1.35"),
+            min_sources=2,
+        )
+        comm_rows = [o for o in valid_tuples if o[0].price_state == "community_verified"]
+        valid_tuples = [*cons_alt, *comm_rows]
+
+    filtered = [row_by_offer_id[off.id] for off, _, _, _ in valid_tuples if off.id in row_by_offer_id]
+    return filtered, best_offer.id
 
 
 async def invalidate_variant_pricing_caches(variant_ids: set[uuid.UUID]) -> None:
@@ -1033,6 +1125,7 @@ async def compare_variant_offers(
     budget_cap_inr: Decimal | None = None,
     include_stale: bool = False,
     allow_unconfirmed_shipping: bool = False,
+    trusted_indian_only: bool = False,
     now: datetime | None = None,
 ) -> tuple[ComparisonResponseDTO, str]:
     """Compute deterministic four-winner comparison with Redis cache and freshness re-evaluation."""
@@ -1069,6 +1162,7 @@ async def compare_variant_offers(
         budget_cap_inr=budget_q,
         include_stale=include_stale,
         allow_unconfirmed_shipping=allow_unconfirmed_shipping,
+        trusted_indian_only=trusted_indian_only,
     )
     lock_key = f"lock:compare:{variant_id}:{params_hash}"
 
@@ -1149,6 +1243,10 @@ async def compare_variant_offers(
             condition="all",
             include_unavailable=False,
         )
+        if trusted_indian_only:
+            joined_rows, _best_id = await _filter_trusted_indian_joined_rows(
+                db, variant_id, list(joined_rows)
+            )
         snapshots = [
             CachedOfferSnapshot(
                 id=offer.id,
@@ -1237,6 +1335,7 @@ async def list_variant_offers(
     condition: str = "new",
     include_unavailable: bool = False,
     include_stale: bool = False,
+    trusted_indian_only: bool = False,
     sort: str = "tac_asc",
     page: int = 1,
     page_size: int = 20,
@@ -1260,6 +1359,11 @@ async def list_variant_offers(
         condition=condition,
         include_unavailable=include_unavailable,
     )
+    canonical_best_id: uuid.UUID | None = None
+    if trusted_indian_only:
+        joined_rows, canonical_best_id = await _filter_trusted_indian_joined_rows(
+            db, variant_id, list(joined_rows)
+        )
 
     dtos: list[OfferDTO] = []
     has_unknown_shipping = False
@@ -1355,9 +1459,11 @@ async def list_variant_offers(
 
     # Deterministic sort allowlist
     if sort == "tac_asc":
-        # Confirmed comparable totals ALWAYS sort before offers with unknown shipping.
+        # When trusted_indian_only=True, place the canonical discovery winner first so
+        # `offers[0]` matches the main discovery card price 1-for-1.
         dtos.sort(
             key=lambda d: (
+                0 if (canonical_best_id is not None and d.id == canonical_best_id) else 1,
                 d.comparable_total_inr is None,
                 d.comparable_total_inr if d.comparable_total_inr is not None else d.base_known_cost_inr,
                 d.base_known_cost_inr,
